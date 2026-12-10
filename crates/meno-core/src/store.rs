@@ -216,6 +216,20 @@ impl Store {
         self.query_items("WHERE i.deck_id = ?1 ORDER BY i.position, i.id", [deck])
     }
 
+    /// The items with these ids, in the order given; ids that no longer exist are skipped.
+    pub fn items_by_ids(&self, ids: &[ItemId]) -> Result<Vec<Item>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let marks = vec!["?"; ids.len()].join(",");
+        let mut found = self.query_items(
+            &format!("WHERE i.id IN ({marks})"),
+            rusqlite::params_from_iter(ids),
+        )?;
+        found.sort_by_key(|i| ids.iter().position(|id| *id == i.id));
+        Ok(found)
+    }
+
     pub fn item(&self, id: ItemId) -> Result<Option<Item>> {
         Ok(self
             .query_items("WHERE i.id = ?1", [id])?
@@ -398,5 +412,28 @@ mod tests {
             .unwrap();
         assert!(matches!(Store::open(&path), Err(StoreError::TooNew(99))));
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod items_by_ids_tests {
+    use super::*;
+    use crate::format::parse_deck;
+
+    #[test]
+    fn returns_requested_items_in_the_requested_order_skipping_missing() {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = s
+            .import_deck(
+                &parse_deck("# Deck: A\n\nQ: 1?\nA: 1\n\nQ: 2?\nA: 2\n\nQ: 3?\nA: 3\n").unwrap(),
+            )
+            .unwrap();
+        let ids: Vec<_> = s.items(d).unwrap().iter().map(|i| i.id).collect();
+        let got = s.items_by_ids(&[ids[2], 9999, ids[0]]).unwrap();
+        assert_eq!(
+            got.iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![ids[2], ids[0]]
+        );
+        assert!(s.items_by_ids(&[]).unwrap().is_empty());
     }
 }

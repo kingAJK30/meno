@@ -1,0 +1,201 @@
+//! Application state and key handling. Rendering lives in `ui/`.
+//!
+//! `App` owns the data every screen shares; each screen's behaviour (its
+//! state, its keys and its key hint) lives in its own module.
+
+mod deck;
+mod generation;
+mod job_events;
+mod library;
+mod modals;
+mod prefs;
+mod results;
+mod run;
+mod stats;
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use meno_core::config::Config;
+use meno_core::llm::Llm;
+use meno_core::schedule::Scheduler;
+use meno_core::store::{DeckId, Store};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::jobs::{Event, Jobs, LlmFactory};
+use crate::settings::SettingsView;
+
+pub use deck::{DeckView, ItemRow};
+pub use library::Library;
+pub use modals::Modal;
+pub use results::Results;
+#[cfg(test)]
+pub use run::Questions; // tests reach into an endless run's feed
+pub use run::{Active, AnswerState, Explanation, Feedback, Mark, Phase, Run, RunKind, Step};
+
+pub enum Screen {
+    Library(Library),
+    Deck(DeckView),
+    Run(Box<Run>),
+    Results(Box<Results>),
+    Settings(Box<SettingsView>),
+    Stats(Box<meno_core::stats::Stats>),
+}
+
+pub struct Status {
+    pub text: String,
+    pub error: bool,
+}
+
+pub struct App {
+    pub store: Store,
+    pub cfg: Config,
+    pub config_path: Option<PathBuf>,
+    pub screen: Screen,
+    pub modal: Option<Modal>,
+    pub status: Option<Status>,
+    pub quit: bool,
+    pub running_jobs: usize,
+    pub spinner: usize,
+    /// Where the file picker opens: the folder of the last import, else the working directory.
+    pub import_dir: PathBuf,
+    jobs: Jobs,
+    llm: Arc<dyn Llm>,
+    factory: LlmFactory,
+    scheduler: Scheduler,
+    rng: fastrand::Rng,
+    next_token: u64,
+}
+
+impl App {
+    pub fn new(
+        store: Store,
+        cfg: Config,
+        config_path: Option<PathBuf>,
+        jobs: Jobs,
+        factory: LlmFactory,
+    ) -> anyhow::Result<Self> {
+        let llm = factory(&cfg.llm);
+        let scheduler = Scheduler::new(cfg.study.retention);
+        let mut app = App {
+            store,
+            cfg,
+            config_path,
+            screen: Screen::Library(Library::default()),
+            modal: None,
+            status: None,
+            quit: false,
+            running_jobs: 0,
+            spinner: 0,
+            import_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            jobs,
+            llm,
+            factory,
+            scheduler,
+            rng: fastrand::Rng::new(),
+            next_token: 0,
+        };
+        app.show_library(0)?;
+        Ok(app)
+    }
+
+    pub fn set_status(&mut self, text: impl Into<String>) {
+        self.status = Some(Status {
+            text: text.into(),
+            error: false,
+        });
+    }
+
+    pub fn set_error(&mut self, text: impl Into<String>) {
+        self.status = Some(Status {
+            text: text.into(),
+            error: true,
+        });
+    }
+
+    /// Show an error in the status bar and return `None`, or pass the value through.
+    fn report<T, E: Into<anyhow::Error>>(&mut self, r: Result<T, E>) -> Option<T> {
+        match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.set_error(format!("{:#}", e.into()));
+                None
+            }
+        }
+    }
+
+    /// Return to a deck, or to the library when there is none.
+    fn back_to(&mut self, deck: Option<DeckId>) {
+        let r = match deck {
+            Some(d) => self.show_deck(d, 0),
+            None => self.show_library(0),
+        };
+        self.report(r);
+    }
+
+    /// Reload the deck or library screen in place, keeping the selection.
+    fn refresh_current(&mut self) {
+        let r = match &self.screen {
+            Screen::Deck(dv) => self.show_deck(dv.deck.id, dv.sel),
+            Screen::Library(l) => self.show_library(l.sel),
+            _ => Ok(()),
+        };
+        self.report(r);
+    }
+
+    // ------------------------------------------------------------- events
+
+    pub fn on_event(&mut self, ev: Event) {
+        match ev {
+            Event::Key(k) => self.on_key(k),
+            Event::Resize => {}
+            Event::Tick(now) => {
+                if self.running_jobs > 0 {
+                    self.spinner = self.spinner.wrapping_add(1);
+                }
+                self.tick_run(now);
+            }
+            Event::Job(j) => self.on_job(j),
+        }
+    }
+
+    pub fn on_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.quit = true;
+            return;
+        }
+        if self.modal.is_some() {
+            self.on_modal_key(key);
+            return;
+        }
+        // Any key clears a stale status, except while a job is still running.
+        if self.running_jobs == 0 {
+            self.status = None;
+        }
+        match &self.screen {
+            Screen::Library(_) => self.library_key(key),
+            Screen::Deck(_) => self.deck_key(key),
+            Screen::Run(_) => self.run_key(key),
+            Screen::Results(_) => self.results_key(key),
+            Screen::Settings(_) => self.settings_key(key),
+            Screen::Stats(_) => self.stats_key(key),
+        }
+    }
+
+    /// The key hint for whatever is on screen, written next to the handlers it describes.
+    pub fn hint(&self) -> String {
+        if let Some(m) = &self.modal {
+            return modals::hint(m);
+        }
+        match &self.screen {
+            Screen::Library(_) => library::hint(),
+            Screen::Deck(_) => deck::hint(),
+            Screen::Run(r) => r.hint(),
+            Screen::Results(_) => results::hint(),
+            Screen::Settings(sv) => prefs::hint(sv),
+            Screen::Stats(_) => stats::hint(),
+        }
+    }
+}

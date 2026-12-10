@@ -42,6 +42,8 @@ pub struct Stream {
     last_was_premade: bool,
     last_shown: Option<ItemId>,
     attempts: Vec<Attempt>,
+    streak: usize,
+    best_streak: usize,
     baselines: HashMap<ItemId, Baseline>,
     generated_total: usize,
     rng: fastrand::Rng,
@@ -63,6 +65,8 @@ impl Stream {
             last_was_premade: false,
             last_shown: None,
             attempts: Vec::new(),
+            streak: 0,
+            best_streak: 0,
             baselines: HashMap::new(),
             generated_total: 0,
             rng,
@@ -72,6 +76,11 @@ impl Stream {
     /// Number of answers recorded so far.
     pub fn answered(&self) -> usize {
         self.step
+    }
+
+    /// The longest run of correct answers so far.
+    pub fn best_streak(&self) -> usize {
+        self.best_streak
     }
 
     /// Generated questions waiting to be shown.
@@ -194,6 +203,8 @@ impl Stream {
             correct,
         });
         self.step += 1;
+        self.streak = if correct { self.streak + 1 } else { 0 };
+        self.best_streak = self.best_streak.max(self.streak);
         if correct {
             self.retry_counts.remove(&item.id);
             self.retry.retain(|(_, i)| i.id != item.id);
@@ -262,12 +273,7 @@ impl Stream {
                 imp.strengthened += 1;
             }
         }
-        let (mut run, mut best) = (0, 0);
-        for a in &self.attempts {
-            run = if a.correct { run + 1 } else { 0 };
-            best = best.max(run);
-        }
-        imp.best_streak = best;
+        imp.best_streak = self.best_streak;
         imp
     }
 }

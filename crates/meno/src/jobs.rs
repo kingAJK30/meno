@@ -10,6 +10,7 @@ use meno_core::grade::Verdict;
 use meno_core::llm::{Llm, OpenAiClient};
 use meno_core::model::ItemDraft;
 use meno_core::store::DeckId;
+use meno_core::study::SessionId;
 use ratatui::crossterm::event::KeyEvent;
 
 #[derive(Debug)]
@@ -18,8 +19,8 @@ pub enum JobResult {
         deck: DeckId,
         deck_name: String,
         report: Result<Report, String>,
-        /// Requested by an endless session, which feeds the result to its stream.
-        endless: bool,
+        /// The endless session that asked for these, if any: its stream gets them.
+        session: Option<SessionId>,
     },
     Judged {
         token: u64,
@@ -36,7 +37,8 @@ pub enum JobResult {
 pub enum Event {
     Key(KeyEvent),
     Resize,
-    Tick,
+    /// A steady heartbeat; carries the time so timing logic is testable.
+    Tick(std::time::Instant),
     Job(JobResult),
 }
 
@@ -71,7 +73,7 @@ impl Jobs {
             existing,
             misses,
             count,
-            endless,
+            session,
         } = job;
         let gen_cfg = cfg.generation.clone();
         self.spawn(move || {
@@ -87,7 +89,7 @@ impl Jobs {
                 deck,
                 deck_name,
                 report,
-                endless,
+                session,
             }
         });
     }
@@ -124,5 +126,5 @@ pub struct GenerateJob {
     pub existing: Vec<ItemDraft>,
     pub misses: Vec<ItemDraft>,
     pub count: usize,
-    pub endless: bool,
+    pub session: Option<SessionId>,
 }

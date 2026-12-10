@@ -134,7 +134,7 @@ fn run_tui(store: Store, cfg: Config, config_path: PathBuf) -> Result<()> {
                 Ok(_) => continue,
                 Err(_) => return,
             },
-            Ok(false) => Event::Tick,
+            Ok(false) => Event::Tick(std::time::Instant::now()),
             Err(_) => return,
         };
         if tx.send(ev).is_err() {
