@@ -1,0 +1,29 @@
+# Deck: Cell biology
+Tags: biology
+
+Q: What organelle produces most of the cell's ATP?
+A: Mitochondria
+Alt: mitochondrion
+Why: Oxidative phosphorylation happens on the inner membrane.
+
+Q: Which organelle synthesises proteins?
+A: Ribosome
+Alt: ribosomes
+Why: Ribosomes translate mRNA into protein.
+
+C: The {{nucleus}} stores the cell's DNA.
+Why: It is bounded by the nuclear envelope.
+
+Q: Which of these is a prokaryote?
+- [ ] Yeast
+- [x] E. coli
+- [ ] Amoeba
+Why: Prokaryotes have no nucleus.
+
+Q: Where does photosynthesis take place?
+A: Chloroplast
+Alt: chloroplasts
+Why: Chlorophyll in the thylakoid membranes captures the light.
+
+C: Cells divide by {{mitosis}} to make identical copies.
+Why: Meiosis, by contrast, makes gametes.

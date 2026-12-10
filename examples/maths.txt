@@ -1,0 +1,29 @@
+# Deck: Maths and physics
+Tags: maths
+
+Q: What is the area of a circle of radius $r$?
+A: $\pi r^2$
+Why: Integrate circumferences: $A = \int_0^r 2\pi x\,dx = \pi r^2$.
+
+Q: State the quadratic formula for $ax^2 + bx + c = 0$.
+A: $x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$
+
+Q: What is $\sum_{k=1}^{n} k$?
+A: $\frac{n(n+1)}{2}$
+
+Q: What is $\lim_{x \to 0} \frac{\sin x}{x}$?
+A: $1$
+
+Q: Einstein's mass-energy relation?
+A: $E = mc^2$
+Why: $c \approx 3 \times 10^{8}\ \mathrm{m/s}$, so $\Delta E = \Delta m \, c^2$.
+
+C: The derivative of $e^{x}$ is {{$e^{x}$}}.
+
+Q: What is the determinant of $\begin{pmatrix} a & b \\ c & d \end{pmatrix}$?
+A: $ad - bc$
+
+Q: Which set contains all real numbers?
+- [x] $\mathbb{R}$
+- [ ] $\mathbb{N}$
+- [ ] $\mathbb{Z}$
