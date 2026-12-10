@@ -49,6 +49,22 @@ pub struct Status {
     pub error: bool,
 }
 
+/// Everything that follows from the configuration. It is built in exactly one
+/// place, so a setting that changes it cannot be applied to only some of it.
+struct Derived {
+    llm: Arc<dyn Llm>,
+    scheduler: Scheduler,
+}
+
+impl Derived {
+    fn from(cfg: &Config, factory: &LlmFactory) -> Self {
+        Derived {
+            llm: factory(&cfg.llm),
+            scheduler: Scheduler::new(cfg.study.retention),
+        }
+    }
+}
+
 pub struct App {
     pub store: Store,
     pub cfg: Config,
@@ -62,9 +78,8 @@ pub struct App {
     /// Where the file picker opens: the folder of the last import, else the working directory.
     pub import_dir: PathBuf,
     jobs: Jobs,
-    llm: Arc<dyn Llm>,
     factory: LlmFactory,
-    scheduler: Scheduler,
+    derived: Derived,
     rng: fastrand::Rng,
     next_token: u64,
 }
@@ -77,8 +92,7 @@ impl App {
         jobs: Jobs,
         factory: LlmFactory,
     ) -> anyhow::Result<Self> {
-        let llm = factory(&cfg.llm);
-        let scheduler = Scheduler::new(cfg.study.retention);
+        let derived = Derived::from(&cfg, &factory);
         let mut app = App {
             store,
             cfg,
@@ -91,9 +105,8 @@ impl App {
             spinner: 0,
             import_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             jobs,
-            llm,
             factory,
-            scheduler,
+            derived,
             rng: fastrand::Rng::new(),
             next_token: 0,
         };

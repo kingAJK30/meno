@@ -136,3 +136,26 @@ fn a_symlinked_config_is_left_alone_and_the_user_is_told_why() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_saved_retention_reaches_the_scheduler_that_records_reviews() {
+    use chrono::Utc;
+    use meno_core::schedule::{Rating, Scheduler};
+
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
+    let gap_after_two_goods = |s: &Scheduler| {
+        let now = Utc::now();
+        let first = s.review(None, Rating::Good, now);
+        let second = s.review(Some(&first), Rating::Good, first.due);
+        second.due - first.due
+    };
+    let before = gap_after_two_goods(&t.app.derived.scheduler);
+    t.key('s');
+    select(&mut t, "Target retention");
+    edit(&mut t, "0.97");
+    t.key('s');
+    assert!(
+        gap_after_two_goods(&t.app.derived.scheduler) < before,
+        "higher retention means shorter intervals, so the new value is live"
+    );
+}

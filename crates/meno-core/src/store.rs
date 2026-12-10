@@ -158,11 +158,13 @@ impl Store {
         Ok(deck_id)
     }
 
-    pub fn decks(&self) -> Result<Vec<DeckSummary>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT d.id, d.name, d.tags, (SELECT COUNT(*) FROM items i WHERE i.deck_id = d.id) FROM decks d ORDER BY d.name",
-        )?;
-        let rows = stmt.query_map([], |r| {
+    /// Run `SELECT <deck columns> FROM decks d <tail>`; the one place deck rows are read.
+    fn query_decks(&self, tail: &str, params: impl rusqlite::Params) -> Result<Vec<DeckSummary>> {
+        let sql = format!(
+            "SELECT d.id, d.name, d.tags, (SELECT COUNT(*) FROM items i WHERE i.deck_id = d.id) FROM decks d {tail}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params, |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -181,6 +183,17 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    pub fn decks(&self) -> Result<Vec<DeckSummary>> {
+        self.query_decks("ORDER BY d.name", [])
+    }
+
+    pub fn deck(&self, id: DeckId) -> Result<Option<DeckSummary>> {
+        Ok(self
+            .query_decks("WHERE d.id = ?1", [id])?
+            .into_iter()
+            .next())
     }
 
     pub fn delete_deck(&mut self, id: DeckId) -> Result<()> {
@@ -435,5 +448,30 @@ mod items_by_ids_tests {
             vec![ids[2], ids[0]]
         );
         assert!(s.items_by_ids(&[]).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod deck_lookup_tests {
+    use super::*;
+    use crate::format::parse_deck;
+
+    #[test]
+    fn a_deck_is_found_by_id_with_its_count_and_a_missing_one_is_none() {
+        let mut s = Store::open_in_memory().unwrap();
+        let a = s
+            .import_deck(&parse_deck("# Deck: A\nTags: x\n\nQ: 1?\nA: 1\n\nQ: 2?\nA: 2\n").unwrap())
+            .unwrap();
+        let b = s
+            .import_deck(&parse_deck("# Deck: B\n\nQ: 3?\nA: 3\n").unwrap())
+            .unwrap();
+        let found = s.deck(a).unwrap().unwrap();
+        assert_eq!(
+            (found.name.as_str(), found.item_count, found.tags.clone()),
+            ("A", 2, vec!["x".to_string()])
+        );
+        assert_eq!(s.deck(b).unwrap().unwrap().item_count, 1);
+        assert!(s.deck(9999).unwrap().is_none());
+        assert_eq!(s.decks().unwrap().len(), 2, "listing is unchanged");
     }
 }

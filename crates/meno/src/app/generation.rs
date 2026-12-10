@@ -37,7 +37,7 @@ impl App {
         };
         self.running_jobs += 1;
         self.jobs.generate(
-            self.llm.clone(),
+            self.derived.llm.clone(),
             &self.cfg,
             GenerateJob {
                 deck,

@@ -29,7 +29,7 @@ fn file_stem(name: &str) -> String {
 
 impl App {
     pub(super) fn show_deck(&mut self, id: DeckId, sel: usize) -> anyhow::Result<()> {
-        let Some(deck) = self.store.decks()?.into_iter().find(|d| d.id == id) else {
+        let Some(deck) = self.store.deck(id)? else {
             return self.show_library(0);
         };
         let mut rows = Vec::new();

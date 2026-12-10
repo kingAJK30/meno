@@ -162,7 +162,7 @@ impl App {
         };
         if let Err(e) = self
             .store
-            .record_review(&input, &self.scheduler, Utc::now())
+            .record_review(&input, &self.derived.scheduler, Utc::now())
         {
             self.set_error(e.to_string());
             return;

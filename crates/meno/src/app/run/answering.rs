@@ -108,7 +108,7 @@ impl App {
             Mark::Judging => {
                 self.running_jobs += 1;
                 self.jobs.judge(
-                    self.llm.clone(),
+                    self.derived.llm.clone(),
                     token,
                     draft.clone(),
                     given_text(&draft, &given),
@@ -121,7 +121,7 @@ impl App {
 
     /// For a wrong answer with no explanation yet, ask the model for one.
     pub(in crate::app) fn maybe_explain(&mut self) {
-        let llm = self.llm.clone();
+        let llm = self.derived.llm.clone();
         let Screen::Run(run) = &mut self.screen else {
             return;
         };

@@ -1,11 +1,10 @@
 //! The settings screen: saving, applying and testing the connection.
 //! The form itself (fields, validation, editing keys) is `crate::settings`.
 
-use meno_core::schedule::Scheduler;
 use ratatui::crossterm::event::KeyEvent;
 
 use super::modals::Purpose;
-use super::{App, Modal, Screen};
+use super::{App, Derived, Modal, Screen};
 use crate::settings::{self, SettingsView};
 
 pub fn hint(sv: &SettingsView) -> String {
@@ -65,8 +64,7 @@ impl App {
                 return;
             }
         }
-        self.llm = (self.factory)(&draft.llm);
-        self.scheduler = Scheduler::new(draft.study.retention);
+        self.derived = Derived::from(&draft, &self.factory);
         self.cfg = draft;
         if let Screen::Settings(sv) = &mut self.screen {
             sv.dirty = false;
