@@ -4,7 +4,6 @@
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{params, OptionalExtension};
 
-use crate::model::ItemDraft;
 use crate::schedule::{interleave, Confidence, MemoryState, Rating, Scheduler};
 use crate::store::{DeckId, Item, ItemId, Result, Store};
 
@@ -151,26 +150,17 @@ impl Store {
     ) -> Result<Vec<Item>> {
         let mut groups = Vec::new();
         for &deck in decks {
-            let mut ids: Vec<ItemId> = Vec::new();
-            let mut due = self.conn().prepare(
-                "SELECT i.id FROM items i JOIN memory_state m ON m.item_id = i.id
+            let mut items = self.query_items(
+                "JOIN memory_state m ON m.item_id = i.id
                  WHERE i.deck_id = ?1 AND i.flagged = 0 AND m.due <= ?2 ORDER BY m.due, i.id",
+                params![deck, ts(now)],
             )?;
-            for id in due.query_map(params![deck, ts(now)], |r| r.get(0))? {
-                ids.push(id?);
-            }
-            let mut new = self.conn().prepare(
-                "SELECT i.id FROM items i WHERE i.deck_id = ?1 AND i.flagged = 0
+            items.extend(self.query_items(
+                "WHERE i.deck_id = ?1 AND i.flagged = 0
                  AND NOT EXISTS (SELECT 1 FROM memory_state m WHERE m.item_id = i.id)
                  ORDER BY i.position, i.id LIMIT ?2",
-            )?;
-            for id in new.query_map(params![deck, opts.new_per_deck as i64], |r| r.get(0))? {
-                ids.push(id?);
-            }
-            let items = ids
-                .into_iter()
-                .filter_map(|id| self.item(id).transpose())
-                .collect::<Result<Vec<_>>>()?;
+                params![deck, opts.new_per_deck as i64],
+            )?);
             groups.push(items);
         }
         Ok(if opts.interleave {
@@ -243,22 +233,14 @@ impl Store {
         })
     }
 
-    /// Items answered wrongly in a session, in the order they were missed.
+    /// Items answered wrongly in a session, each once, in the order first missed.
     pub fn missed_items(&self, session: SessionId) -> Result<Vec<Item>> {
-        let mut stmt = self.conn().prepare(
-            "SELECT item_id FROM reviews WHERE session_id = ?1 AND correct = 0 ORDER BY id",
-        )?;
-        let ids = stmt
-            .query_map([session], |r| r.get::<_, ItemId>(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        ids.into_iter()
-            .filter_map(|id| self.item(id).transpose())
-            .collect()
-    }
-
-    /// Drafts of every item in a deck, for building generation prompts and dedupe.
-    pub fn deck_drafts(&self, deck: DeckId) -> Result<Vec<ItemDraft>> {
-        Ok(self.items(deck)?.into_iter().map(|i| i.draft).collect())
+        self.query_items(
+            "JOIN (SELECT item_id, MIN(id) AS first_miss FROM reviews
+                   WHERE session_id = ?1 AND correct = 0 GROUP BY item_id) r ON r.item_id = i.id
+             ORDER BY r.first_miss",
+            [session],
+        )
     }
 }
 

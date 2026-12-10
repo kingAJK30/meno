@@ -1224,7 +1224,13 @@ impl App {
         e.generating = true;
         let misses = e.stream.recent_misses(8);
         let name = run.title.trim_start_matches("Endless: ").to_string();
-        let existing = self.store.deck_drafts(deck).unwrap_or_default();
+        let existing: Vec<ItemDraft> = self
+            .store
+            .items(deck)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|i| i.draft)
+            .collect();
         self.running_jobs += 1;
         self.jobs.generate(
             self.llm.clone(),
@@ -1276,7 +1282,14 @@ impl App {
                 .find(|d| d.id == deck)
                 .map(|d| d.name)
                 .unwrap_or_default();
-            Ok((name, self.store.deck_drafts(deck)?))
+            Ok((
+                name,
+                self.store
+                    .items(deck)?
+                    .into_iter()
+                    .map(|i| i.draft)
+                    .collect(),
+            ))
         })();
         let Some((name, existing)) = self.report(r) else {
             return false;
@@ -1767,7 +1780,6 @@ mod tests {
         h.job();
         let items = h.app.store.items(1).unwrap();
         assert_eq!(items.len(), 2);
-        assert_eq!(items[1].source, Source::Ai);
         assert_eq!(items[1].draft.prompt, "Which organelle holds DNA?");
         assert!(h
             .app

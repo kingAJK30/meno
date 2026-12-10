@@ -14,7 +14,7 @@ pub enum Kind {
     Short { answers: Vec<String> },
     /// Cloze: the prompt contains `{{blank}}` markers.
     Cloze,
-    /// Multiple choice. May be empty when distractors are to be generated.
+    /// Multiple choice; always has at least two options, exactly one correct.
     Choice { options: Vec<Choice> },
 }
 

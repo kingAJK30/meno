@@ -4,7 +4,7 @@ use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::model::{DeckDraft, ItemDraft, Kind};
+use crate::model::{DeckDraft, ItemDraft};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -23,7 +23,7 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 pub type DeckId = i64;
 pub type ItemId = i64;
 
-/// Where an item came from.
+/// Where an item came from. Recorded for provenance; not shown or filtered on yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Human,
@@ -36,7 +36,6 @@ pub struct Item {
     pub id: ItemId,
     pub deck_id: DeckId,
     pub draft: ItemDraft,
-    pub source: Source,
     pub flagged: bool,
 }
 
@@ -189,20 +188,39 @@ impl Store {
         Ok(())
     }
 
+    /// Run `SELECT <item columns> FROM items i <tail>`; the one place item rows are read.
+    pub(crate) fn query_items(
+        &self,
+        tail: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<Item>> {
+        let sql = format!(
+            "SELECT i.id, i.deck_id, i.prompt, i.kind, i.explanation, i.tags, i.flagged FROM items i {tail}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params, |r| {
+            Ok(RawItem {
+                id: r.get(0)?,
+                deck_id: r.get(1)?,
+                prompt: r.get(2)?,
+                kind: r.get(3)?,
+                explanation: r.get(4)?,
+                tags: r.get(5)?,
+                flagged: r.get(6)?,
+            })
+        })?;
+        rows.map(|r| r?.into_item()).collect()
+    }
+
     pub fn items(&self, deck: DeckId) -> Result<Vec<Item>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, deck_id, prompt, kind, explanation, tags, source, flagged FROM items WHERE deck_id = ?1 ORDER BY position, id",
-        )?;
-        let rows = stmt.query_map([deck], row_to_raw)?;
-        rows.map(|r| raw_to_item(r?)).collect()
+        self.query_items("WHERE i.deck_id = ?1 ORDER BY i.position, i.id", [deck])
     }
 
     pub fn item(&self, id: ItemId) -> Result<Option<Item>> {
-        let raw = self
-            .conn
-            .query_row("SELECT id, deck_id, prompt, kind, explanation, tags, source, flagged FROM items WHERE id = ?1", [id], row_to_raw)
-            .optional()?;
-        raw.map(raw_to_item).transpose()
+        Ok(self
+            .query_items("WHERE i.id = ?1", [id])?
+            .into_iter()
+            .next())
     }
 
     /// Append an item to a deck (used by generation).
@@ -216,21 +234,6 @@ impl Store {
         let id = insert_item(&tx, deck, pos, item, source)?;
         tx.commit()?;
         Ok(id)
-    }
-
-    pub fn update_item(&mut self, id: ItemId, item: &ItemDraft) -> Result<()> {
-        let kind = kind_to_json(&item.kind)?;
-        self.conn.execute(
-            "UPDATE items SET prompt = ?1, kind = ?2, explanation = ?3, tags = ?4 WHERE id = ?5",
-            params![
-                item.prompt,
-                kind,
-                item.explanation,
-                serde_json::to_string(&item.tags)?,
-                id
-            ],
-        )?;
-        Ok(())
     }
 
     pub fn set_flagged(&mut self, id: ItemId, flagged: bool) -> Result<()> {
@@ -266,10 +269,6 @@ impl Store {
     }
 }
 
-fn kind_to_json(kind: &Kind) -> Result<String> {
-    Ok(serde_json::to_string(kind)?)
-}
-
 fn insert_item(
     tx: &rusqlite::Transaction,
     deck: DeckId,
@@ -277,7 +276,7 @@ fn insert_item(
     item: &ItemDraft,
     source: Source,
 ) -> Result<ItemId> {
-    let kind = kind_to_json(&item.kind)?;
+    let kind = serde_json::to_string(&item.kind)?;
     tx.execute(
         "INSERT INTO items (deck_id, position, prompt, kind, explanation, tags, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
@@ -296,49 +295,31 @@ fn insert_item(
     Ok(tx.last_insert_rowid())
 }
 
-type Raw = (
-    i64,
-    i64,
-    String,
-    String,
-    Option<String>,
-    String,
-    String,
-    bool,
-);
-
-fn row_to_raw(r: &rusqlite::Row) -> rusqlite::Result<Raw> {
-    Ok((
-        r.get(0)?,
-        r.get(1)?,
-        r.get(2)?,
-        r.get(3)?,
-        r.get(4)?,
-        r.get(5)?,
-        r.get(6)?,
-        r.get(7)?,
-    ))
+/// An item row as stored: JSON columns still encoded.
+struct RawItem {
+    id: ItemId,
+    deck_id: DeckId,
+    prompt: String,
+    kind: String,
+    explanation: Option<String>,
+    tags: String,
+    flagged: bool,
 }
 
-fn raw_to_item(
-    (id, deck_id, prompt, kind, explanation, tags, source, flagged): Raw,
-) -> Result<Item> {
-    Ok(Item {
-        id,
-        deck_id,
-        draft: ItemDraft {
-            prompt,
-            kind: serde_json::from_str(&kind)?,
-            explanation,
-            tags: serde_json::from_str(&tags)?,
-        },
-        source: if source == "ai" {
-            Source::Ai
-        } else {
-            Source::Human
-        },
-        flagged,
-    })
+impl RawItem {
+    fn into_item(self) -> Result<Item> {
+        Ok(Item {
+            id: self.id,
+            deck_id: self.deck_id,
+            draft: ItemDraft {
+                prompt: self.prompt,
+                kind: serde_json::from_str(&self.kind)?,
+                explanation: self.explanation,
+                tags: serde_json::from_str(&self.tags)?,
+            },
+            flagged: self.flagged,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -373,20 +354,20 @@ mod tests {
     }
 
     #[test]
-    fn ai_items_flag_edit_delete() {
+    fn added_items_record_their_source_and_can_be_flagged_and_deleted() {
         let mut s = Store::open_in_memory().unwrap();
         let d = s.import_deck(&deck()).unwrap();
         let mut draft = deck().items[0].clone();
         draft.prompt = "generated?".into();
         let id = s.add_item(d, &draft, Source::Ai).unwrap();
-        let it = s.item(id).unwrap().unwrap();
-        assert_eq!(it.source, Source::Ai);
-        assert!(!it.flagged);
+        let source: String = s
+            .conn()
+            .query_row("SELECT source FROM items WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(source, "ai", "provenance is recorded");
+        assert!(!s.item(id).unwrap().unwrap().flagged);
         s.set_flagged(id, true).unwrap();
         assert!(s.item(id).unwrap().unwrap().flagged);
-        draft.prompt = "edited?".into();
-        s.update_item(id, &draft).unwrap();
-        assert_eq!(s.item(id).unwrap().unwrap().draft.prompt, "edited?");
         s.delete_item(id).unwrap();
         assert!(s.item(id).unwrap().is_none());
         assert_eq!(s.items(d).unwrap().len(), 2);

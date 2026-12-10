@@ -308,7 +308,6 @@ impl Improvement {
 mod tests {
     use super::*;
     use crate::model::Kind;
-    use crate::store::Source;
 
     fn item(id: i64, q: &str) -> Item {
         Item {
@@ -322,7 +321,6 @@ mod tests {
                 explanation: None,
                 tags: vec![],
             },
-            source: Source::Human,
             flagged: false,
         }
     }

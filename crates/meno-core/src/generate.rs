@@ -1,6 +1,5 @@
 //! LLM-backed features: question generation with a quality gate (verifier
-//! pass plus text-similarity dedupe), answer judging, explanations and
-//! multiple-choice distractors. All of it is pure with respect to the
+//! pass plus text-similarity dedupe), answer judging and explanations. All of it is pure with respect to the
 //! database: callers pass items in and insert the accepted drafts themselves.
 
 use std::collections::HashSet;
@@ -297,15 +296,22 @@ fn nearest<'a>(item: &ItemDraft, known: &'a [ItemDraft]) -> Vec<&'a ItemDraft> {
         .collect()
 }
 
+/// The verifier's decision on one candidate.
+enum Review {
+    Pass,
+    Reject(String),
+}
+
 /// Ask the model to grade a candidate and to say whether it repeats one of
 /// `neighbours`. Text similarity cannot see paraphrases ("which organelle
 /// makes proteins" vs "what synthesises proteins"), so the model does.
-/// Err only for connection-level failures.
+/// Err only for connection-level failures; an unusable reply is a `Reject`.
 fn verify(
     llm: &dyn Llm,
     item: &ItemDraft,
     neighbours: &[&ItemDraft],
-) -> Result<Result<Scores, String>, LlmError> {
+    min_score: u8,
+) -> Result<Review, LlmError> {
     let existing = if neighbours.is_empty() {
         "(none)".to_string()
     } else {
@@ -331,10 +337,22 @@ fn verify(
     let reply = match llm.complete(&msgs) {
         Ok(r) => r,
         Err(e @ LlmError::Unreachable(_)) => return Err(e),
-        Err(e) => return Ok(Err(format!("verifier failed: {e}"))),
+        Err(e) => return Ok(Review::Reject(format!("verifier failed: {e}"))),
     };
-    let parsed = extract(&reply, '{', '}').and_then(|j| serde_json::from_str::<Scores>(j).ok());
-    Ok(parsed.ok_or_else(|| "verifier reply was not valid JSON".to_string()))
+    let Some(s) = extract(&reply, '{', '}').and_then(|j| serde_json::from_str::<Scores>(j).ok())
+    else {
+        return Ok(Review::Reject("verifier reply was not valid JSON".into()));
+    };
+    Ok(if s.duplicate {
+        Review::Reject(format!("repeats an existing question: {}", s.reason))
+    } else if s.correct.min(s.clear).min(s.answerable) < min_score {
+        Review::Reject(format!(
+            "failed quality check (correct {}, clear {}, answerable {}): {}",
+            s.correct, s.clear, s.answerable, s.reason
+        ))
+    } else {
+        Review::Pass
+    })
 }
 
 /// Generate, dedupe and verify new items. Returns at most `req.count` accepted.
@@ -371,20 +389,9 @@ pub fn generate(
             continue;
         }
         let neighbours = nearest(&cand, &known);
-        match verify(llm, &cand, &neighbours)? {
-            Err(reason) => report.rejected.push(Rejected { item: cand, reason }),
-            Ok(s) if s.duplicate => {
-                let reason = format!("repeats an existing question: {}", s.reason);
-                report.rejected.push(Rejected { item: cand, reason });
-            }
-            Ok(s) if s.correct.min(s.clear).min(s.answerable) < cfg.min_score => {
-                let reason = format!(
-                    "failed quality check (correct {}, clear {}, answerable {}): {}",
-                    s.correct, s.clear, s.answerable, s.reason
-                );
-                report.rejected.push(Rejected { item: cand, reason });
-            }
-            Ok(_) => {
+        match verify(llm, &cand, &neighbours, cfg.min_score)? {
+            Review::Reject(reason) => report.rejected.push(Rejected { item: cand, reason }),
+            Review::Pass => {
                 known.push(cand.clone());
                 report.accepted.push(cand);
             }
@@ -419,36 +426,6 @@ pub fn explain_wrong(llm: &dyn Llm, item: &ItemDraft, given: &str) -> Result<Str
         Message::user(format!("{}\nLearner's answer: {}", describe(item), given)),
     ];
     llm.complete(&msgs)
-}
-
-/// Plausible wrong options for a short-answer item, to turn it into multiple choice.
-pub fn distractors(llm: &dyn Llm, item: &ItemDraft, n: usize) -> Result<Vec<String>, LlmError> {
-    let msgs = [
-        Message::system(format!("Write {n} plausible but WRONG answers to the question, similar in form to the right answer. Reply with ONLY a JSON array of strings.")),
-        Message::user(describe(item)),
-    ];
-    let reply = llm.complete(&msgs)?;
-    let right = match &item.kind {
-        Kind::Short { answers } => answers.clone(),
-        _ => vec![],
-    };
-    let parsed: Vec<String> = extract(&reply, '[', ']')
-        .and_then(|j| serde_json::from_str(j).ok())
-        .unwrap_or_default();
-    let mut out: Vec<String> = Vec::new();
-    for d in parsed
-        .into_iter()
-        .map(|d| clean(&d))
-        .filter(|d| !d.is_empty())
-    {
-        let same_as_right = right.iter().any(|r| normalise(r) == normalise(&d));
-        let dup = out.iter().any(|o| normalise(o) == normalise(&d));
-        if !same_as_right && !dup {
-            out.push(d);
-        }
-    }
-    out.truncate(n);
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -619,16 +596,6 @@ mod tests {
         assert_eq!(
             judge_answer(&FakeLlm::ok(["hmm, maybe"]), &it, "a").unwrap(),
             Verdict::Incorrect
-        );
-    }
-
-    #[test]
-    fn distractors_drop_the_right_answer_and_duplicates() {
-        let it = short("Capital of France?", "Paris");
-        let llm = FakeLlm::ok([r#"Here: ["paris", "Lyon", "lyon", "Marseille", "Nice"]"#]);
-        assert_eq!(
-            distractors(&llm, &it, 2).unwrap(),
-            vec!["Lyon", "Marseille"]
         );
     }
 }

@@ -4,7 +4,7 @@
 
 use meno_core::config::{GenerationConfig, LlmConfig};
 use meno_core::format::parse_deck;
-use meno_core::generate::{distractors, generate, judge_answer, GenRequest};
+use meno_core::generate::{generate, judge_answer, GenRequest};
 use meno_core::grade::Verdict;
 use meno_core::llm::{Llm, Message, OpenAiClient};
 
@@ -68,7 +68,7 @@ fn generates_verified_questions_from_a_deck() {
 
 #[test]
 #[ignore]
-fn judges_and_distractors() {
+fn judges_answers() {
     let deck = parse_deck("Q: What organelle produces most of the cell's ATP?\nA: Mitochondria\n")
         .unwrap();
     let it = &deck.items[0];
@@ -81,9 +81,6 @@ fn judges_and_distractors() {
         judge_answer(&c, it, "the ribosome").unwrap(),
         Verdict::Incorrect
     );
-    let d = distractors(&c, it, 3).unwrap();
-    println!("distractors: {d:?}");
-    assert!(d.len() >= 2);
 }
 
 /// HTTPS works (TLS provider is wired up). A 401 from a real endpoint proves

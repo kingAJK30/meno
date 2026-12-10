@@ -121,11 +121,6 @@ pub fn spans(text: &str) -> Vec<Span> {
     out
 }
 
-/// True if the text contains any math.
-pub fn has_math(text: &str) -> bool {
-    spans(text).iter().any(|s| matches!(s, Span::Math { .. }))
-}
-
 fn render_with(text: &str, mode: Mode) -> String {
     if !text.contains('$') && !text.contains('\\') {
         return text.to_string();
@@ -1027,8 +1022,12 @@ mod tests {
         ] {
             assert_eq!(u(s), s, "{s}");
         }
-        assert!(!has_math("between $5 and $10"));
-        assert!(has_math("area is $\\pi r^2$"));
+        assert!(spans("between $5 and $10")
+            .iter()
+            .all(|s| matches!(s, Span::Text(_))));
+        assert!(spans("area is $\\pi r^2$")
+            .iter()
+            .any(|s| matches!(s, Span::Math { .. })));
     }
 
     #[test]
