@@ -6,6 +6,8 @@
 use crate::model::{DeckDraft, ItemDraft, Kind};
 
 fn html(s: &str) -> String {
+    // Anki renders math itself, written as \(...\) and \[...\].
+    let s = crate::tex::to_anki_math(s);
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -127,5 +129,23 @@ mod tests {
             assert_eq!(row.split('\t').count(), 4, "{row}");
         }
         assert!(t.contains("line one<br>line two with tab"));
+    }
+}
+
+#[cfg(test)]
+mod math_tests {
+    use super::*;
+    use crate::format::parse_deck;
+
+    #[test]
+    fn dollar_math_becomes_anki_mathjax_and_everything_else_is_escaped() {
+        let d = parse_deck("Q: Area of a circle of radius $r$ & more <b>?\nA: $\\pi r^2$\nWhy: because $$A=\\pi r^2$$\n\nC: The root is $\\sqrt{x}$ and {{pi}}.\n").unwrap();
+        let t = to_anki_tsv(&d);
+        let rows: Vec<&str> = t.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(rows[0], "Basic\tArea of a circle of radius \\(r\\) &amp; more &lt;b&gt;?\t\\(\\pi r^2\\)<br><br>because \\[A=\\pi r^2\\]\t");
+        assert_eq!(
+            rows[1],
+            "Cloze\tThe root is \\(\\sqrt{x}\\) and {{c1::pi}}.\t\t"
+        );
     }
 }

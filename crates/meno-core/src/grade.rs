@@ -14,7 +14,18 @@ pub enum Verdict {
 
 /// Lowercase, strip punctuation and leading articles, collapse whitespace.
 pub fn normalise(s: &str) -> String {
-    let spaced: String = s
+    // Math compares as a person would type it: `$x^2$`, `x^2`, `x2` and `x²` agree.
+    let mut folded = String::new();
+    for c in crate::tex::render_plain(s).chars() {
+        match c {
+            '^' | '_' | '{' | '}' => {}
+            c => match crate::tex::fold_for_grading(c) {
+                Some(f) => folded.push_str(&f),
+                None => folded.push(c),
+            },
+        }
+    }
+    let spaced: String = folded
         .chars()
         .map(|c| {
             if c.is_alphanumeric() {
@@ -245,6 +256,79 @@ mod given_tests {
         assert_eq!(
             grade_given(&d.items[2], &Given::Text("yes".into())),
             Verdict::Incorrect
+        );
+    }
+}
+
+#[cfg(test)]
+mod math_grading_tests {
+    use super::*;
+
+    fn acc(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn typed_math_matches_however_it_is_written() {
+        let expected = acc(&["$x^2$"]);
+        for typed in ["x^2", "x²", "x2", "$x^2$", "X^2", "x^{2}"] {
+            assert_eq!(grade_short(typed, &expected), Verdict::Correct, "{typed}");
+        }
+        assert_eq!(
+            grade_short("x^3", &expected),
+            Verdict::Incorrect,
+            "digits must still match exactly"
+        );
+        assert_eq!(grade_short("x", &expected), Verdict::Incorrect);
+    }
+
+    #[test]
+    fn fractions_roots_and_greek() {
+        assert_eq!(
+            grade_short("1/2", &acc(&["$\\frac{1}{2}$"])),
+            Verdict::Correct
+        );
+        assert_eq!(
+            grade_short("1/3", &acc(&["$\\frac{1}{2}$"])),
+            Verdict::Incorrect
+        );
+        assert_eq!(
+            grade_short("sqrt(x)", &acc(&["$\\sqrt{x}$"])),
+            Verdict::Correct
+        );
+        assert_eq!(grade_short("√x", &acc(&["$\\sqrt{x}$"])), Verdict::Correct);
+        assert_eq!(grade_short("pi", &acc(&["$\\pi$"])), Verdict::Correct);
+        assert_eq!(grade_short("π", &acc(&["$\\pi$"])), Verdict::Correct);
+        assert_eq!(
+            grade_short("pi r^2", &acc(&["$\\pi r^2$"])),
+            Verdict::Correct
+        );
+        assert_eq!(grade_short("πr²", &acc(&["$\\pi r^2$"])), Verdict::Correct);
+    }
+
+    #[test]
+    fn math_inside_prose_and_ordinary_answers_are_unaffected() {
+        assert_eq!(
+            grade_short("the area is pi r^2", &acc(&["the area is $\\pi r^2$"])),
+            Verdict::Correct
+        );
+        assert_eq!(
+            grade_short("Mitochondria", &acc(&["mitochondria"])),
+            Verdict::Correct
+        );
+        assert_eq!(
+            grade_short("it costs 5", &acc(&["it costs $5"])),
+            Verdict::Correct
+        );
+        assert_eq!(grade_short("1950", &acc(&["1950"])), Verdict::Correct);
+        assert_eq!(grade_short("1951", &acc(&["1950"])), Verdict::Incorrect);
+    }
+
+    #[test]
+    fn cloze_blanks_can_be_math() {
+        assert_eq!(
+            grade_cloze(&acc(&["pi"]), &acc(&["$\\pi$"])),
+            Verdict::Correct
         );
     }
 }

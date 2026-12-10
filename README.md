@@ -6,6 +6,7 @@ A terminal study tool for preparing for tests. Write questions in a plain-text f
 - **Retrieval practice first.** Tests give no feedback until you answer; you can rate how sure you were, and a lucky guess is scheduled sooner than a confident answer.
 - **Endless mode.** Press `n` on a deck and questions just keep coming: your own, mixed with freshly generated ones written in the background from what you are getting wrong. Missed questions return until you get them right. End it with `Esc` and you are scored on how much you improved.
 - **Auto-generated questions with a quality gate.** After each test (and continuously in endless mode), new questions are generated in the background, checked by a second model pass (correctness, clarity, answerability, and *paraphrase-duplicates of questions you already have*), and added to the deck. They are not visibly marked, so flag (`x`) or delete (`d`) any that are wrong.
+- **Math.** Write TeX between dollar signs and it is shown as Unicode (`x²`, `½`, `√x`, `∑`), and typed answers like `x^2` or `1/2` are accepted.
 - **Works offline.** If the model server is down, everything except generation, model grading and explanations still works.
 
 ## Install
@@ -106,6 +107,25 @@ Open a deck and press `n`. There is no length and no confirmation between questi
 - No confidence prompt. Correct answers move on by themselves; wrong answers wait so you can read the explanation.
 
 When you end the session you are scored on **improvement**: the share of the questions you got wrong that you later got right. You also see how many new questions you learned, how many weak spots you strengthened, how many you got right first time, and your best streak, plus a list of what is still wrong. Every answer also updates the same spaced-repetition schedule as tests and flashcards.
+
+## Math (TeX)
+
+Write mathematics as TeX between dollar signs and Meno shows it as Unicode text:
+
+```text
+Q: Solve $ax^2 + bx + c = 0$.
+A: $x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$
+```
+
+appears as `x = (−b ± √(b² − 4ac))/2a`. `$…$` is inline, `$$…$$` is display, and `\(…\)` and `\[…\]` work too. Use `\$` for a literal dollar sign; ordinary prices such as "$5 and $10" are left alone.
+
+Supported: superscripts and subscripts (`x^2`, `a_{i+1}`, ² ₙ), fractions (`\frac`, with ½ ¾ for simple ones), roots, Greek letters, `\sum \int \prod \lim` with limits, relations and arrows (`\leq \neq \approx \to \Rightarrow`), set and logic symbols, `\mathbb{R}`, accents (`\vec \hat \bar`), `\text{…}`, `\left…\right`, and matrices/`cases`/`aligned` laid out inline. A command Meno does not know is shown as written, never dropped.
+
+- Your TeX is stored untouched, so exports and edits are lossless. Only the display converts.
+- **Typing answers:** you type math the way you would in a chat: `x^2`, `x²`, `1/2`, `sqrt(x)`, `pi r^2` all match. Digits must match exactly.
+- **Anki export** converts to Anki's own math syntax, so Anki typesets it properly.
+- Generated questions are asked to use TeX for math, so they render the same way.
+- **Limit:** this is Unicode approximation, not typesetting. There is no stacked two-dimensional layout, so a fraction reads `(a+b)/c` and a matrix `(a b; c d)`.
 ## How grading works
 
 Typed answers are compared after ignoring case, punctuation and leading articles. Small typos are forgiven in longer words, and numbers must match exactly. If the answer is close but not clearly right (for example it adds extra words), the model is asked to judge; if it is unreachable you are asked to mark it yourself. You can always override with `y`/`n`.

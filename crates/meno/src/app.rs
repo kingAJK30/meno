@@ -2756,3 +2756,158 @@ mod endless_enter_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod math_ui_tests {
+    use super::*;
+    use crate::jobs::Event;
+    use meno_core::format::parse_deck;
+    use meno_core::llm::FakeLlm;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use std::sync::mpsc::channel;
+
+    const DECK: &str = "# Deck: Maths\n\n\
+        Q: What is the area of a circle of radius $r$?\nA: $\\pi r^2$\nWhy: Because $A = \\pi r^2$, from $\\int_0^r 2\\pi x\\,dx$.\n\n\
+        Q: What is $\\frac{1}{2} + \\frac{1}{4}$?\nA: $\\frac{3}{4}$\n\n\
+        C: The solutions of $ax^2+bx+c=0$ are $x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}$ for {{$a \\neq 0$}}.\n";
+
+    fn app() -> App {
+        let (tx, _rx) = channel::<Event>();
+        let llm = Arc::new(FakeLlm::ok([]));
+        let factory: LlmFactory = Box::new(move |_| llm.clone() as Arc<dyn Llm>);
+        let mut store = Store::open_in_memory().unwrap();
+        store.import_deck(&parse_deck(DECK).unwrap()).unwrap();
+        let mut cfg = Config::default();
+        cfg.generation.count = 0;
+        cfg.study.ask_confidence = false;
+        cfg.study.test_length = 10;
+        App::new(store, cfg, None, Jobs::new(tx), factory).unwrap()
+    }
+
+    fn screen(a: &App) -> String {
+        let mut t = Terminal::new(TestBackend::new(120, 34)).unwrap();
+        t.draw(|f| crate::ui::draw(f, a)).unwrap();
+        let buf = t.backend().buffer().clone();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn key(a: &mut App, c: KeyCode) {
+        a.on_key(KeyEvent::new(c, KeyModifiers::NONE));
+    }
+    fn typ(a: &mut App, s: &str) {
+        for c in s.chars() {
+            key(a, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn the_deck_screen_shows_math_not_tex_source() {
+        let mut a = app();
+        key(&mut a, KeyCode::Enter);
+        let s = screen(&a);
+        assert!(
+            s.contains("What is the area of a circle of radius r?"),
+            "{s}"
+        );
+        assert!(s.contains("What is ½ + ¼?"), "{s}");
+        assert!(
+            !s.contains("\\frac") && !s.contains('$'),
+            "no TeX source on screen: {s}"
+        );
+        // The detail pane for the selected question shows answer and explanation rendered.
+        assert!(s.contains("Answer: πr²"), "{s}");
+        assert!(s.contains("Because A = πr², from ∫₀ʳ 2πx dx."), "{s}");
+    }
+
+    #[test]
+    fn a_test_shows_rendered_questions_and_accepts_plain_typed_math() {
+        let mut a = app();
+        key(&mut a, KeyCode::Enter);
+        key(&mut a, KeyCode::Char('t'));
+        let mut seen_area = false;
+        let mut seen_fraction = false;
+        for _ in 0..3 {
+            let prompt = match &a.screen {
+                Screen::Run(r) => r.item().draft.prompt.clone(),
+                _ => panic!("not in a run"),
+            };
+            let s = screen(&a);
+            assert!(
+                !s.contains('$') && !s.contains("\\frac") && !s.contains("\\pi"),
+                "TeX leaked onto the question screen: {s}"
+            );
+            if prompt.starts_with("What is the area") {
+                seen_area = true;
+                typ(&mut a, "pi r^2"); // how a person types it
+            } else if prompt.starts_with("What is $\\frac") {
+                seen_fraction = true;
+                assert!(s.contains("What is ½ + ¼?"), "{s}");
+                typ(&mut a, "3/4");
+            } else {
+                assert!(
+                    s.contains("for […]."),
+                    "cloze blank masked, math rendered: {s}"
+                );
+                assert!(
+                    s.contains("x = (−b ± √(b²−4ac))/2a"),
+                    "quadratic formula renders: {s}"
+                );
+                typ(&mut a, "a != 0");
+            }
+            key(&mut a, KeyCode::Enter);
+            let fb = screen(&a);
+            assert!(
+                fb.contains("Correct"),
+                "typed plain math should be accepted: {fb}"
+            );
+            assert!(fb.contains("Expected:"), "{fb}");
+            key(&mut a, KeyCode::Enter);
+        }
+        assert!(seen_area && seen_fraction);
+        assert!(matches!(a.screen, Screen::Results(_)));
+    }
+
+    #[test]
+    fn a_wrong_math_answer_shows_the_rendered_expectation() {
+        let mut a = app();
+        key(&mut a, KeyCode::Enter);
+        key(&mut a, KeyCode::Char('t'));
+        loop {
+            let is_area = matches!(&a.screen, Screen::Run(r) if r.item().draft.prompt.starts_with("What is the area"));
+            if is_area {
+                break;
+            }
+            key(&mut a, KeyCode::Enter); // answer nothing, get marked wrong, move on
+            key(&mut a, KeyCode::Enter);
+        }
+        typ(&mut a, "pi r^3");
+        key(&mut a, KeyCode::Enter);
+        let s = screen(&a);
+        assert!(
+            s.contains("Incorrect") && s.contains("Expected:     πr²"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn flashcards_render_math_on_both_sides() {
+        let mut a = app();
+        key(&mut a, KeyCode::Char('f'));
+        let front = screen(&a);
+        assert!(!front.contains('$'), "{front}");
+        key(&mut a, KeyCode::Char(' '));
+        let back = screen(&a);
+        assert!(
+            back.contains("Answer:") && !back.contains('$') && !back.contains("\\"),
+            "{back}"
+        );
+    }
+}

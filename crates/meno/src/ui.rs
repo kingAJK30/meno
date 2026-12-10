@@ -27,9 +27,14 @@ fn bold() -> Style {
     Style::new().add_modifier(Modifier::BOLD)
 }
 
-/// The answer as plain text, for showing what was expected.
+/// TeX math rendered as Unicode, for display. The stored text stays TeX.
+pub fn tx(s: &str) -> String {
+    meno_core::tex::render(s)
+}
+
+/// The answer as text, for showing what was expected.
 pub fn expected_text(d: &ItemDraft) -> String {
-    match &d.kind {
+    tx(&match &d.kind {
         Kind::Short { answers } => answers.join("  /  "),
         Kind::Cloze => d.cloze_blanks().join(", "),
         Kind::Choice { options } => options
@@ -37,19 +42,19 @@ pub fn expected_text(d: &ItemDraft) -> String {
             .find(|o| o.correct)
             .map(|o| o.text.clone())
             .unwrap_or_default(),
-    }
+    })
 }
 
 /// A cloze prompt with blanks filled in, braces removed.
 pub fn cloze_filled(d: &ItemDraft) -> String {
-    d.prompt.replace("{{", "").replace("}}", "")
+    tx(&d.prompt.replace("{{", "").replace("}}", ""))
 }
 
 fn prompt_text(d: &ItemDraft) -> String {
-    match d.kind {
+    tx(&match d.kind {
         Kind::Cloze => d.cloze_masked(),
         _ => d.prompt.clone(),
-    }
+    })
 }
 
 fn first_line(s: &str, max: usize) -> String {
@@ -227,7 +232,7 @@ fn draw_deck(f: &mut Frame, area: Rect, dv: &crate::app::DeckView) {
                     lines.push(Line::from(format!(
                         "  {} {}",
                         if o.correct { "✓" } else { "·" },
-                        o.text
+                        tx(&o.text)
                     )));
                 }
             } else {
@@ -239,7 +244,7 @@ fn draw_deck(f: &mut Frame, area: Rect, dv: &crate::app::DeckView) {
             if let Some(w) = &d.explanation {
                 lines.push(Line::from(vec![
                     Span::styled("Why: ", dim()),
-                    Span::raw(w.clone()),
+                    Span::raw(tx(w)),
                 ]));
             }
             if r.item.flagged {
@@ -394,7 +399,7 @@ fn draw_run(f: &mut Frame, area: Rect, app: &App, run: &Run) {
                 lines.push(Line::from(""));
                 lines.push(Line::from(vec![
                     Span::styled("Why: ", dim()),
-                    Span::raw(e.clone()),
+                    Span::raw(tx(e)),
                 ]));
             } else if fb.explaining {
                 lines.push(Line::from(""));
@@ -417,7 +422,7 @@ fn draw_run(f: &mut Frame, area: Rect, app: &App, run: &Run) {
                 let lines: Vec<Line> = options
                     .iter()
                     .enumerate()
-                    .map(|(i, o)| Line::from(format!("  {}. {}", i + 1, o.text)))
+                    .map(|(i, o)| Line::from(format!("  {}. {}", i + 1, tx(&o.text))))
                     .collect();
                 f.render_widget(Paragraph::new(lines), rest);
             } else {
@@ -443,7 +448,7 @@ fn draw_run(f: &mut Frame, area: Rect, app: &App, run: &Run) {
                 lines.push(Line::from(""));
                 lines.push(Line::from(vec![
                     Span::styled("Why: ", dim()),
-                    Span::raw(w.clone()),
+                    Span::raw(tx(w)),
                 ]));
             }
             lines.push(Line::from(""));
@@ -475,7 +480,7 @@ fn given_display(d: &ItemDraft, g: &Given) -> String {
             .collect::<Vec<_>>()
             .join("  ·  "),
         Given::Choice(i) => match &d.kind {
-            Kind::Choice { options } => options.get(*i).map(|o| o.text.clone()).unwrap_or_default(),
+            Kind::Choice { options } => options.get(*i).map(|o| tx(&o.text)).unwrap_or_default(),
             _ => String::new(),
         },
     }
@@ -505,7 +510,7 @@ fn draw_answer(f: &mut Frame, area: Rect, d: &ItemDraft, a: &AnswerState) {
             let items: Vec<ListItem> = options
                 .iter()
                 .enumerate()
-                .map(|(i, o)| ListItem::new(format!("{}. {}", i + 1, o.text)))
+                .map(|(i, o)| ListItem::new(format!("{}. {}", i + 1, tx(&o.text))))
                 .collect();
             let mut st = ListState::default().with_selected(Some(a.choice));
             f.render_stateful_widget(
@@ -656,6 +661,8 @@ const HELP: &str = "Deck file format
 A new Q: or C: starts an item; other lines continue the field above.
 CSV/TSV files: question,answer[,tags separated by ;]
 
+Math: TeX between dollar signs is shown as Unicode, e.g. $\\frac{1}{2}$ is ½.
+
 Press any key to close.";
 
 fn draw_modal(f: &mut Frame, m: &Modal) {
@@ -663,7 +670,7 @@ fn draw_modal(f: &mut Frame, m: &Modal) {
     match m {
         Modal::FilePicker(p) => draw_picker(f, p),
         Modal::Help => {
-            let r = centered(area, 72, 28);
+            let r = centered(area, 72, 30);
             f.render_widget(Clear, r);
             f.render_widget(
                 Paragraph::new(HELP)

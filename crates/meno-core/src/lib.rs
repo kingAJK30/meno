@@ -12,6 +12,7 @@ pub mod schedule;
 pub mod stats;
 pub mod store;
 pub mod study;
+pub mod tex;
 
 /// Crate version, exposed for the front-end's `--version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
