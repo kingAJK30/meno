@@ -169,12 +169,19 @@ fn answer_state_for(item: &Item) -> AnswerState {
     }
 }
 
-/// The answer as text, for prompts to the judge.
-fn given_text(g: &Given) -> String {
+/// The answer as text, for prompts to the model and for review history.
+/// A multiple-choice pick is resolved to the option's text.
+fn given_text(d: &ItemDraft, g: &Given) -> String {
     match g {
         Given::Text(t) => t.clone(),
         Given::Blanks(b) => b.join("; "),
-        Given::Choice(i) => format!("option {}", i + 1),
+        Given::Choice(i) => match &d.kind {
+            Kind::Choice { options } => options
+                .get(*i)
+                .map(|o| o.text.clone())
+                .unwrap_or_else(|| format!("option {}", i + 1)),
+            _ => format!("option {}", i + 1),
+        },
     }
 }
 
@@ -763,8 +770,12 @@ impl App {
         if verdict == Verdict::Ambiguous {
             fb.judging = true;
             self.running_jobs += 1;
-            self.jobs
-                .judge(self.llm.clone(), token, item.clone(), given_text(&given));
+            self.jobs.judge(
+                self.llm.clone(),
+                token,
+                item.clone(),
+                given_text(&item, &given),
+            );
         }
         let wrong = fb.verdict == Some(false);
         if let Some(run) = self.run_mut() {
@@ -790,7 +801,7 @@ impl App {
             return;
         }
         fb.explaining = true;
-        let (token, given) = (fb.token, given_text(&fb.given));
+        let (token, given) = (fb.token, given_text(&item, &fb.given));
         self.running_jobs += 1;
         self.jobs.explain(llm, token, item, given);
     }
@@ -847,7 +858,7 @@ impl App {
             mode: Mode::Test,
             rating,
             correct,
-            answer: Some(given_text(&fb.given)),
+            answer: Some(given_text(&run.items[run.idx].draft, &fb.given)),
             confidence: fb.confidence,
         };
         let r = self.store.record_review(&input, sched, Utc::now());
@@ -1359,6 +1370,27 @@ mod tests {
     }
 
     #[test]
+    fn wrong_choice_explanation_prompt_names_the_option_picked() {
+        let mut cfg = no_gen();
+        cfg.study.ask_confidence = false;
+        let mut h = harness(
+            "# Deck: D\n\nQ: Which is a prokaryote?\n- [ ] Yeast\n- [x] E. coli\n",
+            cfg,
+            vec!["Yeast is a fungus."],
+        );
+        h.code(KeyCode::Enter);
+        h.key('t');
+        h.key('1');
+        h.job();
+        let seen = h.llm.seen.lock().unwrap();
+        assert!(
+            seen[0][1].content.contains("Learner's answer: Yeast"),
+            "{}",
+            seen[0][1].content
+        );
+    }
+
+    #[test]
     fn wrong_answer_without_stored_explanation_asks_the_model() {
         let mut cfg = no_gen();
         cfg.study.ask_confidence = false;
@@ -1580,5 +1612,31 @@ mod tests {
         h.key('s');
         let mut t = Terminal::new(TestBackend::new(40, 10)).unwrap();
         t.draw(|f| crate::ui::draw(f, &h.app)).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod choice_text_tests {
+    use super::*;
+    use meno_core::format::parse_deck;
+
+    #[test]
+    fn multiple_choice_answers_are_described_by_their_text() {
+        let d = parse_deck("Q: Pick\n- [ ] Yeast\n- [x] E. coli\n")
+            .unwrap()
+            .items
+            .remove(0);
+        assert_eq!(given_text(&d, &Given::Choice(0)), "Yeast");
+        assert_eq!(given_text(&d, &Given::Choice(1)), "E. coli");
+        assert_eq!(
+            given_text(&d, &Given::Choice(9)),
+            "option 10",
+            "out of range falls back safely"
+        );
+        let cloze = parse_deck("C: {{a}} and {{b}}\n").unwrap().items.remove(0);
+        assert_eq!(
+            given_text(&cloze, &Given::Blanks(vec!["a".into(), "b".into()])),
+            "a; b"
+        );
     }
 }

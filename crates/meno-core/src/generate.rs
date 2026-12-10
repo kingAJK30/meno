@@ -221,7 +221,7 @@ fn generation_prompt(req: &GenRequest, n: usize) -> Vec<Message> {
     );
     if !req.misses.is_empty() {
         let missed: Vec<String> = req.misses.iter().take(10).map(describe).collect();
-        user.push_str(&format!("\nThe learner just got these wrong. Write questions that probe the same underlying ideas from a different angle:\n{}\n", missed.join("\n")));
+        user.push_str(&format!("\nThe learner just got these wrong. Write questions on the same topics that test DIFFERENT facts: causes, consequences, comparisons, examples or related terms. Never restate a missed question in other words.\n{}\n", missed.join("\n")));
     }
     user.push_str(&format!("\nWrite {n} new questions. Mix question types where it fits. Every answer must be factually correct and unambiguous."));
     vec![
@@ -239,18 +239,57 @@ struct Scores {
     answerable: u8,
     #[serde(default)]
     reason: String,
+    /// The question tests the same fact as one of the listed existing questions.
+    #[serde(default)]
+    duplicate: bool,
 }
 
-/// Ask the model to grade a candidate. Err only for connection-level failures.
-fn verify(llm: &dyn Llm, item: &ItemDraft) -> Result<Result<Scores, String>, LlmError> {
+/// How many of the closest existing questions the verifier is shown.
+const NEIGHBOURS: usize = 4;
+
+/// The existing items most similar to `item` by text, closest first.
+fn nearest<'a>(item: &ItemDraft, known: &'a [ItemDraft]) -> Vec<&'a ItemDraft> {
+    let t = item_text(item);
+    let mut scored: Vec<(f64, &ItemDraft)> = known
+        .iter()
+        .map(|k| (similarity(&t, &item_text(k)), k))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored
+        .into_iter()
+        .take(NEIGHBOURS)
+        .map(|(_, k)| k)
+        .collect()
+}
+
+/// Ask the model to grade a candidate and to say whether it repeats one of
+/// `neighbours`. Text similarity cannot see paraphrases ("which organelle
+/// makes proteins" vs "what synthesises proteins"), so the model does.
+/// Err only for connection-level failures.
+fn verify(
+    llm: &dyn Llm,
+    item: &ItemDraft,
+    neighbours: &[&ItemDraft],
+) -> Result<Result<Scores, String>, LlmError> {
+    let existing = if neighbours.is_empty() {
+        "(none)".to_string()
+    } else {
+        neighbours
+            .iter()
+            .map(|n| describe(n))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let msgs = [
         Message::system(
             "You are a strict reviewer of study questions. Score the question from 1 to 5 on: \
              correct (the stated answer is factually right), clear (unambiguous wording), \
              answerable (a learner can answer from the question alone, and exactly one answer fits). \
-             Reply with ONLY JSON: {\"correct\":n,\"clear\":n,\"answerable\":n,\"reason\":\"short\"}",
+             Also set duplicate to true if it tests the same fact or idea as ANY existing question \
+             listed, even when worded differently or in another format (cloze vs short answer). \
+             Reply with ONLY JSON: {\"correct\":n,\"clear\":n,\"answerable\":n,\"duplicate\":false,\"reason\":\"short\"}",
         ),
-        Message::user(describe(item)),
+        Message::user(format!("Existing questions:\n{existing}\n\nQuestion to review:\n{}", describe(item))),
     ];
     let reply = match llm.complete(&msgs) {
         Ok(r) => r,
@@ -280,11 +319,12 @@ pub fn generate(
     let (candidates, malformed) = parse_candidates(&reply);
     report.malformed = malformed;
 
-    let mut seen: Vec<String> = req.existing.iter().map(item_text).collect();
+    let mut known: Vec<ItemDraft> = req.existing.to_vec();
     for cand in candidates {
         if report.accepted.len() >= req.count {
             break;
         }
+        let seen: Vec<String> = known.iter().map(item_text).collect();
         let dup = max_similarity(&cand, &seen);
         if dup >= cfg.duplicate_threshold {
             report.rejected.push(Rejected {
@@ -293,8 +333,13 @@ pub fn generate(
             });
             continue;
         }
-        match verify(llm, &cand)? {
+        let neighbours = nearest(&cand, &known);
+        match verify(llm, &cand, &neighbours)? {
             Err(reason) => report.rejected.push(Rejected { item: cand, reason }),
+            Ok(s) if s.duplicate => {
+                let reason = format!("repeats an existing question: {}", s.reason);
+                report.rejected.push(Rejected { item: cand, reason });
+            }
             Ok(s) if s.correct.min(s.clear).min(s.answerable) < cfg.min_score => {
                 let reason = format!(
                     "failed quality check (correct {}, clear {}, answerable {}): {}",
@@ -303,7 +348,7 @@ pub fn generate(
                 report.rejected.push(Rejected { item: cand, reason });
             }
             Ok(_) => {
-                seen.push(item_text(&cand));
+                known.push(cand.clone());
                 report.accepted.push(cand);
             }
         }
@@ -565,6 +610,82 @@ mod answer_dedupe_tests {
             Kind::Short {
                 answers: vec!["Nucleus".into()]
             }
+        );
+    }
+}
+
+#[cfg(test)]
+mod semantic_dedupe_tests {
+    use super::*;
+    use crate::llm::FakeLlm;
+
+    fn short(q: &str, a: &str) -> ItemDraft {
+        ItemDraft {
+            prompt: q.into(),
+            kind: Kind::Short {
+                answers: vec![a.into()],
+            },
+            explanation: None,
+            tags: vec![],
+        }
+    }
+
+    #[test]
+    fn paraphrase_flagged_by_the_verifier_is_rejected_and_sees_neighbours() {
+        let existing = vec![
+            short("Which organelle synthesises proteins?", "Ribosome"),
+            short("Capital of France?", "Paris"),
+        ];
+        let gen = r#"[
+          {"type":"short","question":"Which organelle is involved in protein synthesis?","answers":["Ribosome"]},
+          {"type":"short","question":"What carries oxygen in blood?","answers":["Haemoglobin"]}
+        ]"#;
+        let dup = r#"{"correct":5,"clear":5,"answerable":5,"duplicate":true,"reason":"same as the ribosome question"}"#;
+        let fine = r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#;
+        let llm = FakeLlm::ok([gen, dup, fine]);
+        let req = GenRequest {
+            deck_name: "Bio",
+            existing: &existing,
+            misses: &[],
+            count: 5,
+        };
+        let r = generate(&llm, &req, &GenerationConfig::default()).unwrap();
+        assert_eq!(r.accepted.len(), 1);
+        assert_eq!(r.accepted[0].prompt, "What carries oxygen in blood?");
+        assert!(r.rejected[0]
+            .reason
+            .contains("repeats an existing question"));
+        // The verifier was shown the closest existing question, ribosome first.
+        let seen = llm.seen.lock().unwrap();
+        let first_verify = &seen[1][1].content;
+        assert!(
+            first_verify.contains("Which organelle synthesises proteins?"),
+            "{first_verify}"
+        );
+        assert!(first_verify.find("synthesises").unwrap() < first_verify.find("Capital").unwrap());
+    }
+
+    #[test]
+    fn accepted_items_become_neighbours_for_later_candidates() {
+        let gen = r#"[
+          {"type":"short","question":"Largest planet?","answers":["Jupiter"]},
+          {"type":"short","question":"Which planet is biggest?","answers":["Jupiter"]}
+        ]"#;
+        let ok = r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false}"#;
+        let dup = r#"{"correct":5,"clear":5,"answerable":5,"duplicate":true,"reason":"same"}"#;
+        let llm = FakeLlm::ok([gen, ok, dup]);
+        let req = GenRequest {
+            deck_name: "S",
+            existing: &[],
+            misses: &[],
+            count: 5,
+        };
+        let r = generate(&llm, &req, &GenerationConfig::default()).unwrap();
+        assert_eq!(r.accepted.len(), 1);
+        let seen = llm.seen.lock().unwrap();
+        assert!(
+            seen[2][1].content.contains("Largest planet?"),
+            "second candidate is checked against the first"
         );
     }
 }
