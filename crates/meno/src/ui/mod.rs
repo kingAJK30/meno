@@ -87,7 +87,7 @@ pub fn draw(f: &mut Frame, app: &App) {
 
 fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     let mut spans = Vec::new();
-    if app.running_jobs > 0 {
+    if app.running_jobs() > 0 {
         spans.push(Span::styled(
             format!("{} ", SPINNER[app.spinner % SPINNER.len()]),
             accent(),

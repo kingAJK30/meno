@@ -71,7 +71,7 @@ impl App {
                     0 => 5,
                     n => n,
                 };
-                if self.spawn_generation(deck_id, vec![], count, None) {
+                if self.spawn_generation(deck_id, vec![], count) {
                     self.set_status(format!(
                         "Generating {count} new questions in the background…"
                     ));

@@ -11,6 +11,7 @@ mod modals;
 mod prefs;
 mod results;
 mod run;
+mod run_host;
 mod stats;
 #[cfg(test)]
 mod tests;
@@ -31,8 +32,6 @@ pub use deck::{DeckView, ItemRow};
 pub use library::Library;
 pub use modals::Modal;
 pub use results::Results;
-#[cfg(test)]
-pub use run::Questions; // tests reach into an endless run's feed
 pub use run::{Active, AnswerState, Explanation, Feedback, Mark, Phase, Run, RunKind, Step};
 
 pub enum Screen {
@@ -73,7 +72,6 @@ pub struct App {
     pub modal: Option<Modal>,
     pub status: Option<Status>,
     pub quit: bool,
-    pub running_jobs: usize,
     pub spinner: usize,
     /// Where the file picker opens: the folder of the last import, else the working directory.
     pub import_dir: PathBuf,
@@ -81,7 +79,6 @@ pub struct App {
     factory: LlmFactory,
     derived: Derived,
     rng: fastrand::Rng,
-    next_token: u64,
 }
 
 impl App {
@@ -101,17 +98,20 @@ impl App {
             modal: None,
             status: None,
             quit: false,
-            running_jobs: 0,
             spinner: 0,
             import_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             jobs,
             factory,
             derived,
             rng: fastrand::Rng::new(),
-            next_token: 0,
         };
         app.show_library(0)?;
         Ok(app)
+    }
+
+    /// Background jobs started whose reply has not been handled yet.
+    pub fn running_jobs(&self) -> usize {
+        self.jobs.pending()
     }
 
     pub fn set_status(&mut self, text: impl Into<String>) {
@@ -165,7 +165,7 @@ impl App {
             Event::Key(k) => self.on_key(k),
             Event::Resize => {}
             Event::Tick(now) => {
-                if self.running_jobs > 0 {
+                if self.running_jobs() > 0 {
                     self.spinner = self.spinner.wrapping_add(1);
                 }
                 self.tick_run(now);
@@ -184,7 +184,7 @@ impl App {
             return;
         }
         // Any key clears a stale status, except while a job is still running.
-        if self.running_jobs == 0 {
+        if self.running_jobs() == 0 {
             self.status = None;
         }
         match &self.screen {

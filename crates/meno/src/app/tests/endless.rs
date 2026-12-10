@@ -31,7 +31,7 @@ fn it_never_ends_flows_without_friction_and_shares_the_schedule() {
     for _ in 0..12 {
         t.answer(true); // far more answers than the deck has questions
     }
-    assert_eq!(t.run().answered, 12);
+    assert_eq!(t.run().answered(), 12);
     assert!(!t.waiting() && !t.in_feedback(), "still asking");
     assert!(
         t.app.store.memory_state(1).unwrap().unwrap().reps >= 5,
@@ -164,7 +164,7 @@ fn generated_questions_stream_in_silently_and_stay_in_the_deck() {
     ]"#;
     let mut t = start(4, 2, vec![gen, GOOD, GOOD, gen, GOOD, GOOD]);
     assert!(
-        t.app.running_jobs >= 1,
+        t.app.running_jobs() >= 1,
         "generation was requested the moment the session began"
     );
     t.job();
@@ -249,7 +249,7 @@ fn an_empty_batch_backs_off_and_then_tries_again() {
     for _ in 0..4 {
         t.answer(true);
     }
-    assert_eq!(t.app.running_jobs, 1, "asked again after a short pause");
+    assert_eq!(t.app.running_jobs(), 1, "asked again after a short pause");
     t.job();
     assert_eq!(t.app.store.items(1).unwrap().len(), 4);
 }
@@ -258,22 +258,60 @@ fn an_empty_batch_backs_off_and_then_tries_again() {
 fn when_the_deck_runs_dry_it_waits_for_generated_questions_then_carries_on() {
     let gen = r#"[{"type":"short","question":"Fresh one?","answers":["f1"]}]"#;
     let mut t = start(1, 1, vec!["[]", gen, GOOD]);
-    t.job(); // an empty batch
+    t.job(); // an empty batch: the run backs off
     t.ctrl('f'); // flag the only question: nothing is left to ask
     assert!(t.waiting());
     assert!(t.text().contains("Writing more questions"), "{}", t.text());
     t.key('q'); // typing does nothing while waiting
     assert!(t.waiting());
-    // Let the back-off pass and ask again; the reply brings the session back to life.
-    if let Screen::Run(r) = &mut t.app.screen {
-        if let crate::app::Questions::Stream(feed) = &mut r.questions {
-            feed.paused_until = 0;
-        }
-    }
-    t.app.top_up_generation();
+    // No answer can pass while waiting, so the back-off is by time: not yet...
+    t.tick(0);
+    t.tick(2_000);
+    assert_eq!(
+        t.llm.seen.lock().unwrap().len(),
+        1,
+        "it has not asked again yet"
+    );
+    // ...and then it asks again by itself, and the reply brings the session back to life.
+    t.tick(1_500);
     t.job();
     assert!(!t.waiting(), "the new question appears by itself");
     assert_eq!(t.prompt(), "Fresh one?");
+}
+
+#[test]
+fn a_run_stuck_waiting_with_the_model_down_retries_slowly_and_does_not_hammer_it() {
+    let mut t = start(1, 1, vec![]); // every model call fails
+    t.job();
+    t.ctrl('f');
+    assert!(t.waiting());
+    for _ in 0..3 {
+        t.tick(0);
+        t.tick(3_100); // one retry interval
+        t.job();
+    }
+    assert_eq!(
+        t.llm.seen.lock().unwrap().len(),
+        4,
+        "the first request plus one per retry interval, not a storm"
+    );
+    assert!(t.waiting(), "and it keeps waiting without crashing");
+}
+
+#[test]
+fn a_run_with_nothing_left_to_ask_and_generation_off_ends_instead_of_waiting_forever() {
+    let mut t = start(1, 0, vec![]);
+    t.ctrl('f'); // flag the only question; no model to write more
+    assert_ne!(
+        t.screen_name(),
+        "run",
+        "it finishes rather than waiting for questions that cannot come"
+    );
+    assert!(
+        t.status_text().contains("No questions are left"),
+        "{}",
+        t.status_text()
+    );
 }
 
 #[test]
@@ -288,20 +326,10 @@ fn a_late_reply_from_an_ended_session_does_not_feed_the_next_one() {
     assert_ne!(t.run().session, first_session);
     let b_reply = t.take_job();
     t.apply(a_reply); // A's reply lands while B is on screen
-                      // A's question was kept in the deck, but B's feed is untouched: its own request
-                      // is still outstanding and it has been given nothing it did not ask for.
-    let Screen::Run(run) = &t.app.screen else {
-        panic!("not in a run")
-    };
-    let crate::app::Questions::Stream(feed) = &run.questions else {
-        panic!("not a stream")
-    };
-    assert!(feed.generating, "B's own request is still outstanding");
-    assert_eq!(
-        feed.stream.generated_total(),
-        0,
-        "nothing from A leaked into B"
-    );
+                      // A's question was kept in the deck, but B was given nothing it did not ask for
+                      // and its own request is still outstanding.
+    assert!(t.run().generating(), "B's own request is still outstanding");
+    assert_eq!(t.run().generated_kept(), 0, "nothing from A leaked into B");
     assert_eq!(
         t.app.store.items(1).unwrap().len(),
         4,
@@ -309,19 +337,13 @@ fn a_late_reply_from_an_ended_session_does_not_feed_the_next_one() {
     );
     // B's own reply is then delivered to B as usual.
     t.apply(b_reply);
-    let Screen::Run(run) = &t.app.screen else {
-        panic!("not in a run")
-    };
-    let crate::app::Questions::Stream(feed) = &run.questions else {
-        panic!("not a stream")
-    };
     assert_eq!(
-        feed.stream.generated_total(),
+        t.run().generated_kept(),
         1,
         "B received exactly the question it asked for"
     );
     assert!(
-        feed.generating,
+        t.run().generating(),
         "and, with one waiting and two wanted, asked for more"
     );
 }

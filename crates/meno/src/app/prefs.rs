@@ -45,7 +45,6 @@ impl App {
             settings::Action::TestConnection => {
                 sv.conn_status = Some("Testing connection…".into());
                 let llm_cfg = sv.draft.llm.clone();
-                self.running_jobs += 1;
                 self.jobs.test_connection(llm_cfg);
             }
         }

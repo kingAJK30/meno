@@ -296,7 +296,7 @@ fn everything_but_the_model_features_works_with_the_server_down() {
         "{}",
         t.status_text()
     );
-    assert_eq!(t.app.running_jobs, 0, "no stuck spinner");
+    assert_eq!(t.app.running_jobs(), 0, "no stuck spinner");
     assert!(matches!(&t.app.screen, Screen::Results(r) if !r.generating));
     assert_eq!(
         t.app.store.items(1).unwrap().len(),

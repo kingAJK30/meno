@@ -7,8 +7,8 @@ use crate::app::{Active, AnswerState, Explanation, Feedback, Mark, Phase, Run, S
 
 fn header(run: &Run) -> Line<'static> {
     let progress = match (run.total(), run.best_streak()) {
-        (Some(total), _) => format!("· {}/{total}  ", run.answered + 1),
-        (None, _) => format!("· {} answered  ", run.answered),
+        (Some(total), _) => format!("· {}/{total}  ", run.answered() + 1),
+        (None, _) => format!("· {} answered  ", run.answered()),
     };
     let mut spans = vec![
         Span::styled(format!(" {} ", run.title), bold()),
