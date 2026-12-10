@@ -1,195 +1,255 @@
 //! The settings screen: a form over `Config`.
+//!
+//! Each setting is one entry in [`all`]: its label, help text, and how to read
+//! and write it. Adding a setting means adding one entry there.
+
+use std::fmt::Display;
+use std::str::FromStr;
+use std::sync::LazyLock;
 
 use meno_core::config::Config;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::input::TextInput;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Field {
-    BaseUrl,
-    Model,
-    ApiKeyEnv,
-    ApiKey,
-    Temperature,
-    MaxTokens,
-    Reasoning,
-    Timeout,
-    GenCount,
-    GenMinScore,
-    GenDup,
-    Retention,
-    NewPerDeck,
-    Interleave,
-    TestLength,
-    AskConfidence,
-    AutoAdvance,
+type Getter = Box<dyn Fn(&Config) -> String + Send + Sync>;
+type Setter = Box<dyn Fn(&mut Config, &str) -> Result<(), String> + Send + Sync>;
+
+pub struct Setting {
+    pub label: &'static str,
+    pub help: &'static str,
+    /// On/off: Enter flips it instead of opening an editor.
+    pub toggle: bool,
+    /// Shown masked.
+    pub secret: bool,
+    get: Getter,
+    set: Setter,
 }
 
-pub const FIELDS: &[(Field, &str, &str)] = &[
-    (Field::BaseUrl, "Server URL", "OpenAI-compatible base URL"),
-    (Field::Model, "Model", "model id as the server lists it"),
-    (
-        Field::ApiKeyEnv,
-        "API key variable",
-        "name of an environment variable holding the key",
-    ),
-    (
-        Field::ApiKey,
-        "API key",
-        "literal key (prefer the variable); blank for local servers",
-    ),
-    (Field::Temperature, "Temperature", "0.0 to 2.0"),
-    (
-        Field::MaxTokens,
-        "Max tokens",
-        "reply budget; raise for reasoning models",
-    ),
-    (
-        Field::Reasoning,
-        "Reasoning effort",
-        "none / low / medium / high; blank to omit",
-    ),
-    (Field::Timeout, "Timeout (s)", "per request"),
-    (
-        Field::GenCount,
-        "Questions per test",
-        "auto-generated after each test; 0 turns it off",
-    ),
-    (
-        Field::GenMinScore,
-        "Quality threshold",
-        "verifier score 1-5 required on every criterion",
-    ),
-    (
-        Field::GenDup,
-        "Duplicate threshold",
-        "text similarity 0-1 at which a question is a duplicate",
-    ),
-    (
-        Field::Retention,
-        "Target retention",
-        "0.70-0.99; higher means more frequent reviews",
-    ),
-    (
-        Field::NewPerDeck,
-        "New cards per deck",
-        "introduced per flashcard session",
-    ),
-    (
-        Field::Interleave,
-        "Interleave decks",
-        "mix decks in flashcard sessions",
-    ),
-    (Field::TestLength, "Test length", "questions per test"),
-    (
-        Field::AskConfidence,
-        "Ask confidence",
-        "rate how sure you are before seeing the result",
-    ),
-    (
-        Field::AutoAdvance,
-        "Endless auto-advance (ms)",
-        "pause before a correct answer moves on in endless mode; 0 waits for Enter",
-    ),
-];
+impl Setting {
+    pub fn get(&self, c: &Config) -> String {
+        (self.get)(c)
+    }
 
-pub fn is_bool(f: Field) -> bool {
-    matches!(f, Field::Interleave | Field::AskConfidence)
-}
+    /// Set from typed text. For a toggle the text is ignored and the value flips.
+    pub fn set(&self, c: &mut Config, text: &str) -> Result<(), String> {
+        (self.set)(c, text.trim())
+    }
 
-pub fn get(c: &Config, f: Field) -> String {
-    match f {
-        Field::BaseUrl => c.llm.base_url.clone(),
-        Field::Model => c.llm.model.clone(),
-        Field::ApiKeyEnv => c.llm.api_key_env.clone(),
-        Field::ApiKey => c.llm.api_key.clone(),
-        Field::Temperature => c.llm.temperature.to_string(),
-        Field::MaxTokens => c.llm.max_tokens.to_string(),
-        Field::Reasoning => c.llm.reasoning_effort.clone(),
-        Field::Timeout => c.llm.timeout_secs.to_string(),
-        Field::GenCount => c.generation.count.to_string(),
-        Field::GenMinScore => c.generation.min_score.to_string(),
-        Field::GenDup => c.generation.duplicate_threshold.to_string(),
-        Field::Retention => c.study.retention.to_string(),
-        Field::NewPerDeck => c.study.new_per_deck.to_string(),
-        Field::Interleave => if c.study.interleave { "yes" } else { "no" }.into(),
-        Field::TestLength => c.study.test_length.to_string(),
-        Field::AskConfidence => if c.study.ask_confidence { "yes" } else { "no" }.into(),
-        Field::AutoAdvance => c.study.endless_auto_advance_ms.to_string(),
+    fn secret(mut self) -> Self {
+        self.secret = true;
+        self
     }
 }
 
-fn num<T: std::str::FromStr>(s: &str, what: &str) -> Result<T, String> {
-    s.trim()
-        .parse()
-        .map_err(|_| format!("{what}: \"{s}\" is not a valid number"))
-}
-
-fn range<T: PartialOrd + std::fmt::Display>(v: T, lo: T, hi: T, what: &str) -> Result<T, String> {
-    if v < lo || v > hi {
-        Err(format!("{what} must be between {lo} and {hi}"))
-    } else {
-        Ok(v)
+fn text(
+    label: &'static str,
+    help: &'static str,
+    get: fn(&Config) -> &str,
+    set: fn(&mut Config, String),
+) -> Setting {
+    Setting {
+        label,
+        help,
+        toggle: false,
+        secret: false,
+        get: Box::new(move |c| get(c).to_string()),
+        set: Box::new(move |c, s| {
+            set(c, s.to_string());
+            Ok(())
+        }),
     }
 }
 
-pub fn set(c: &mut Config, f: Field, s: &str) -> Result<(), String> {
-    let s = s.trim();
-    match f {
-        Field::BaseUrl => {
-            if !(s.starts_with("http://") || s.starts_with("https://")) {
-                return Err("Server URL must start with http:// or https://".into());
+fn number<T>(
+    label: &'static str,
+    help: &'static str,
+    (lo, hi): (T, T),
+    get: fn(&Config) -> T,
+    set: fn(&mut Config, T),
+) -> Setting
+where
+    T: FromStr + Display + PartialOrd + Copy + Send + Sync + 'static,
+{
+    Setting {
+        label,
+        help,
+        toggle: false,
+        secret: false,
+        get: Box::new(move |c| get(c).to_string()),
+        set: Box::new(move |c, s| {
+            let v: T = s
+                .parse()
+                .map_err(|_| format!("{label}: \"{s}\" is not a valid number"))?;
+            if v < lo || v > hi {
+                return Err(format!("{label} must be between {lo} and {hi}"));
             }
-            c.llm.base_url = s.to_string();
-        }
-        Field::Model => c.llm.model = s.to_string(),
-        Field::ApiKeyEnv => c.llm.api_key_env = s.to_string(),
-        Field::ApiKey => c.llm.api_key = s.to_string(),
-        Field::Temperature => {
-            c.llm.temperature = range(num(s, "Temperature")?, 0.0, 2.0, "Temperature")?
-        }
-        Field::MaxTokens => {
-            c.llm.max_tokens = range(num(s, "Max tokens")?, 16, 200_000, "Max tokens")?
-        }
-        Field::Reasoning => c.llm.reasoning_effort = s.to_string(),
-        Field::Timeout => c.llm.timeout_secs = range(num(s, "Timeout")?, 1, 3600, "Timeout")?,
-        Field::GenCount => {
-            c.generation.count = range(num(s, "Questions per test")?, 0, 50, "Questions per test")?
-        }
-        Field::GenMinScore => {
-            c.generation.min_score = range(num(s, "Quality threshold")?, 1, 5, "Quality threshold")?
-        }
-        Field::GenDup => {
-            c.generation.duplicate_threshold = range(
-                num(s, "Duplicate threshold")?,
-                0.1,
-                1.0,
-                "Duplicate threshold",
-            )?
-        }
-        Field::Retention => {
-            c.study.retention = range(num(s, "Target retention")?, 0.7, 0.99, "Target retention")?
-        }
-        Field::NewPerDeck => {
-            c.study.new_per_deck =
-                range(num(s, "New cards per deck")?, 0, 500, "New cards per deck")?
-        }
-        Field::TestLength => {
-            c.study.test_length = range(num(s, "Test length")?, 1, 500, "Test length")?
-        }
-        Field::AutoAdvance => {
-            c.study.endless_auto_advance_ms = range(
-                num(s, "Endless auto-advance")?,
-                0,
-                10_000,
-                "Endless auto-advance",
-            )?
-        }
-        Field::Interleave => c.study.interleave = !c.study.interleave,
-        Field::AskConfidence => c.study.ask_confidence = !c.study.ask_confidence,
+            set(c, v);
+            Ok(())
+        }),
     }
-    Ok(())
+}
+
+fn toggle(
+    label: &'static str,
+    help: &'static str,
+    get: fn(&Config) -> bool,
+    set: fn(&mut Config, bool),
+) -> Setting {
+    Setting {
+        label,
+        help,
+        toggle: true,
+        secret: false,
+        get: Box::new(move |c| if get(c) { "yes" } else { "no" }.into()),
+        set: Box::new(move |c, _| {
+            let flipped = !get(c);
+            set(c, flipped);
+            Ok(())
+        }),
+    }
+}
+
+fn url(
+    label: &'static str,
+    help: &'static str,
+    get: fn(&Config) -> &str,
+    set: fn(&mut Config, String),
+) -> Setting {
+    let plain = text(label, help, get, set);
+    let inner = plain.set;
+    Setting {
+        set: Box::new(move |c, s| {
+            if !(s.starts_with("http://") || s.starts_with("https://")) {
+                return Err(format!("{label} must start with http:// or https://"));
+            }
+            inner(c, s)
+        }),
+        ..plain
+    }
+}
+
+static ALL: LazyLock<Vec<Setting>> = LazyLock::new(|| {
+    vec![
+        url(
+            "Server URL",
+            "OpenAI-compatible base URL",
+            |c| &c.llm.base_url,
+            |c, v| c.llm.base_url = v,
+        ),
+        text(
+            "Model",
+            "model id as the server lists it",
+            |c| &c.llm.model,
+            |c, v| c.llm.model = v,
+        ),
+        text(
+            "API key variable",
+            "name of an environment variable holding the key",
+            |c| &c.llm.api_key_env,
+            |c, v| c.llm.api_key_env = v,
+        ),
+        text(
+            "API key",
+            "literal key (prefer the variable); blank for local servers",
+            |c| &c.llm.api_key,
+            |c, v| c.llm.api_key = v,
+        )
+        .secret(),
+        number(
+            "Temperature",
+            "0.0 to 2.0",
+            (0.0, 2.0),
+            |c| c.llm.temperature,
+            |c, v| c.llm.temperature = v,
+        ),
+        number(
+            "Max tokens",
+            "reply budget; raise for reasoning models",
+            (16, 200_000),
+            |c| c.llm.max_tokens,
+            |c, v| c.llm.max_tokens = v,
+        ),
+        text(
+            "Reasoning effort",
+            "none / low / medium / high; blank to omit",
+            |c| &c.llm.reasoning_effort,
+            |c, v| c.llm.reasoning_effort = v,
+        ),
+        number(
+            "Timeout (s)",
+            "per request",
+            (1, 3600),
+            |c| c.llm.timeout_secs,
+            |c, v| c.llm.timeout_secs = v,
+        ),
+        number(
+            "Questions per test",
+            "auto-generated after each test; 0 turns it off",
+            (0, 50),
+            |c| c.generation.count,
+            |c, v| c.generation.count = v,
+        ),
+        number(
+            "Quality threshold",
+            "verifier score 1-5 required on every criterion",
+            (1, 5),
+            |c| c.generation.min_score,
+            |c, v| c.generation.min_score = v,
+        ),
+        number(
+            "Duplicate threshold",
+            "text similarity 0-1 at which a question is a duplicate",
+            (0.1, 1.0),
+            |c| c.generation.duplicate_threshold,
+            |c, v| c.generation.duplicate_threshold = v,
+        ),
+        number(
+            "Target retention",
+            "0.70-0.99; higher means more frequent reviews",
+            (0.7, 0.99),
+            |c| c.study.retention,
+            |c, v| c.study.retention = v,
+        ),
+        number(
+            "New cards per deck",
+            "introduced per flashcard session",
+            (0, 500),
+            |c| c.study.new_per_deck,
+            |c, v| c.study.new_per_deck = v,
+        ),
+        toggle(
+            "Interleave decks",
+            "mix decks in flashcard sessions",
+            |c| c.study.interleave,
+            |c, v| c.study.interleave = v,
+        ),
+        number(
+            "Test length",
+            "questions per test",
+            (1, 500),
+            |c| c.study.test_length,
+            |c, v| c.study.test_length = v,
+        ),
+        toggle(
+            "Ask confidence",
+            "rate how sure you are before seeing the result",
+            |c| c.study.ask_confidence,
+            |c, v| c.study.ask_confidence = v,
+        ),
+        number(
+            "Endless auto-advance (ms)",
+            "pause before a correct answer moves on in endless mode; 0 waits for Enter",
+            (0, 10_000),
+            |c| c.study.endless_auto_advance_ms,
+            |c, v| c.study.endless_auto_advance_ms = v,
+        ),
+    ]
+});
+
+/// Every setting, in display order.
+pub fn all() -> &'static [Setting] {
+    &ALL
 }
 
 pub struct SettingsView {
@@ -210,6 +270,18 @@ impl SettingsView {
             conn_status: None,
         }
     }
+
+    pub fn selected(&self) -> &'static Setting {
+        &all()[self.sel]
+    }
+
+    /// Apply `text` to the selected setting, tracking whether anything changed.
+    fn apply(&mut self, text: &str) -> Result<(), String> {
+        let before = self.draft.clone();
+        self.selected().set(&mut self.draft, text)?;
+        self.dirty |= self.draft != before;
+        Ok(())
+    }
 }
 
 pub enum Action {
@@ -221,19 +293,14 @@ pub enum Action {
 }
 
 pub fn handle_key(sv: &mut SettingsView, key: KeyEvent) -> Action {
-    let field = FIELDS[sv.sel].0;
     if let Some(input) = &mut sv.editing {
         match key.code {
             KeyCode::Esc => sv.editing = None,
             KeyCode::Enter => {
                 let value = input.value().to_string();
                 sv.editing = None;
-                let before = sv.draft.clone();
-                return match set(&mut sv.draft, field, &value) {
-                    Ok(()) => {
-                        sv.dirty |= sv.draft != before;
-                        Action::None
-                    }
+                return match sv.apply(&value) {
+                    Ok(()) => Action::None,
                     Err(e) => Action::Error(e),
                 };
             }
@@ -243,21 +310,19 @@ pub fn handle_key(sv: &mut SettingsView, key: KeyEvent) -> Action {
         }
         return Action::None;
     }
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let n = all().len();
     match key.code {
-        KeyCode::Down | KeyCode::Char('j') => sv.sel = (sv.sel + 1) % FIELDS.len(),
-        KeyCode::Up | KeyCode::Char('k') => sv.sel = (sv.sel + FIELDS.len() - 1) % FIELDS.len(),
+        KeyCode::Down | KeyCode::Char('j') => sv.sel = (sv.sel + 1) % n,
+        KeyCode::Up | KeyCode::Char('k') => sv.sel = (sv.sel + n - 1) % n,
         KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('e') => {
-            if is_bool(field) {
-                let _ = set(&mut sv.draft, field, "");
-                sv.dirty = true;
+            if sv.selected().toggle {
+                let _ = sv.apply("");
             } else {
-                sv.editing = Some(TextInput::new(&get(&sv.draft, field)));
+                sv.editing = Some(TextInput::new(&sv.selected().get(&sv.draft)));
             }
         }
         KeyCode::Char('s') => return Action::Save,
         KeyCode::Char('t') => return Action::TestConnection,
-        KeyCode::Char('c') if ctrl => {}
         KeyCode::Esc | KeyCode::Char('q') => return Action::Back,
         _ => {}
     }
@@ -268,29 +333,81 @@ pub fn handle_key(sv: &mut SettingsView, key: KeyEvent) -> Action {
 mod tests {
     use super::*;
 
+    fn by_label(l: &str) -> &'static Setting {
+        all()
+            .iter()
+            .find(|s| s.label == l)
+            .unwrap_or_else(|| panic!("no setting {l}"))
+    }
+
     #[test]
-    fn every_field_round_trips_through_get_and_set() {
+    fn every_setting_round_trips_its_own_value() {
         let original = Config::default();
-        for (f, label, _) in FIELDS {
+        for s in all() {
             let mut c = original.clone();
-            if is_bool(*f) {
-                set(&mut c, *f, "").unwrap();
-                assert_ne!(get(&c, *f), get(&original, *f), "{label}");
+            if s.toggle {
+                s.set(&mut c, "").unwrap();
+                assert_ne!(s.get(&c), s.get(&original), "{} should flip", s.label);
+                s.set(&mut c, "").unwrap();
+                assert_eq!(c, original, "{} should flip back", s.label);
             } else {
-                set(&mut c, *f, &get(&original, *f)).unwrap_or_else(|e| panic!("{label}: {e}"));
-                assert_eq!(c, original, "{label}");
+                s.set(&mut c, &s.get(&original))
+                    .unwrap_or_else(|e| panic!("{}: {e}", s.label));
+                assert_eq!(c, original, "{}", s.label);
             }
         }
     }
 
     #[test]
+    fn labels_are_unique_and_documented() {
+        let mut seen = std::collections::HashSet::new();
+        for s in all() {
+            assert!(seen.insert(s.label), "duplicate label {}", s.label);
+            assert!(!s.help.is_empty(), "{} has no help", s.label);
+        }
+        assert_eq!(
+            all().iter().filter(|s| s.secret).count(),
+            1,
+            "only the API key is masked"
+        );
+    }
+
+    #[test]
     fn rejects_bad_values_without_changing_config() {
         let mut c = Config::default();
-        assert!(set(&mut c, Field::BaseUrl, "localhost:11434").is_err());
-        assert!(set(&mut c, Field::Temperature, "hot").is_err());
-        assert!(set(&mut c, Field::Temperature, "9").is_err());
-        assert!(set(&mut c, Field::Retention, "1.5").is_err());
-        assert!(set(&mut c, Field::GenMinScore, "0").is_err());
+        assert!(by_label("Server URL")
+            .set(&mut c, "localhost:11434")
+            .is_err());
+        assert!(by_label("Temperature").set(&mut c, "hot").is_err());
+        assert!(by_label("Temperature").set(&mut c, "9").is_err());
+        assert!(by_label("Target retention").set(&mut c, "1.5").is_err());
+        assert!(by_label("Quality threshold").set(&mut c, "0").is_err());
+        assert!(by_label("Endless auto-advance (ms)")
+            .set(&mut c, "-1")
+            .is_err());
         assert_eq!(c, Config::default());
+        // And good ones land where they should.
+        by_label("Endless auto-advance (ms)")
+            .set(&mut c, "1500")
+            .unwrap();
+        assert_eq!(c.study.endless_auto_advance_ms, 1500);
+        by_label("Server URL")
+            .set(&mut c, " https://api.example.com/v1 ")
+            .unwrap();
+        assert_eq!(c.llm.base_url, "https://api.example.com/v1");
+    }
+
+    #[test]
+    fn error_messages_name_the_setting() {
+        let mut c = Config::default();
+        let t = by_label("Temperature");
+        assert_eq!(
+            t.set(&mut c, "hot").unwrap_err(),
+            "Temperature: \"hot\" is not a valid number"
+        );
+        assert_eq!(
+            t.set(&mut c, "9").unwrap_err(),
+            "Temperature must be between 0 and 2"
+        );
     }
 }

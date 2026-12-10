@@ -11,7 +11,7 @@ use ratatui::Frame;
 
 use crate::app::{AnswerState, App, Modal, Phase, Run, RunKind, Screen};
 use crate::input::TextInput;
-use crate::settings::{self, FIELDS};
+use crate::settings;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -592,12 +592,13 @@ fn draw_results(f: &mut Frame, area: Rect, r: &crate::app::Results) {
 
 fn draw_settings(f: &mut Frame, area: Rect, sv: &settings::SettingsView) {
     let [form, help] = Layout::vertical([Constraint::Min(8), Constraint::Length(5)]).areas(area);
-    let items: Vec<ListItem> = FIELDS
+    let items: Vec<ListItem> = settings::all()
         .iter()
         .enumerate()
-        .map(|(i, (field, label, _))| {
-            let mut value = settings::get(&sv.draft, *field);
-            if *field == settings::Field::ApiKey && !value.is_empty() {
+        .map(|(i, setting)| {
+            let label = setting.label;
+            let mut value = setting.get(&sv.draft);
+            if setting.secret && !value.is_empty() {
                 value = "•".repeat(value.chars().count().min(24));
             }
             if let (true, Some(input)) = (i == sv.sel, &sv.editing) {
@@ -618,7 +619,7 @@ fn draw_settings(f: &mut Frame, area: Rect, sv: &settings::SettingsView) {
         form,
         &mut st,
     );
-    let mut lines = vec![Line::from(FIELDS[sv.sel].2).style(dim())];
+    let mut lines = vec![Line::from(sv.selected().help).style(dim())];
     if let Some(c) = &sv.conn_status {
         lines.push(Line::from(c.clone()).style(accent()));
     }
