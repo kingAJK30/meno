@@ -409,7 +409,7 @@ Issues and pull requests are welcome at [github.com/kingAJK30/meno](https://gith
 
 ## License
 
-MIT, as declared in the workspace `Cargo.toml`.
+Meno is released under the [MIT License](LICENSE).
 
 ## Acknowledgements
 
