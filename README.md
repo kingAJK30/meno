@@ -2,7 +2,7 @@
 
 A terminal study tool for preparing for tests. Write questions in a plain-text file, take tests, review flashcards on a spaced-repetition schedule, and let a local LLM (any OpenAI-compatible server, such as Ollama or llama.cpp) write more questions from what you got wrong.
 
-- **Tests and flashcards share one memory.** Every answer, from either mode, updates the same [FSRS](https://github.com/open-spaced-repetition/fs-rs) schedule for that question.
+- **Tests and flashcards share one memory.** Every answer, from either mode, updates the same [FSRS](https://github.com/open-spaced-repetition/rs-fsrs) schedule for that question.
 - **Retrieval practice first.** Tests give no feedback until you answer; you can rate how sure you were, and a lucky guess is scheduled sooner than a confident answer.
 - **Auto-generated questions with a quality gate.** After each test, new questions are generated in the background, checked by a second model pass (correctness, clarity, answerability, and *paraphrase-duplicates of questions you already have*), and added with an `AI` badge.
 - **Works offline.** If the model server is down, everything except generation, model grading and explanations still works.
