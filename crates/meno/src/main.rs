@@ -51,6 +51,9 @@ enum Cmd {
         /// Output file (defaults to "<deck>.txt").
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Write an Anki-importable tab-separated file instead of the Meno format.
+        #[arg(long)]
+        anki: bool,
     },
     /// List decks.
     List,
@@ -88,7 +91,7 @@ fn main() -> Result<()> {
             println!("Imported \"{name}\": {n} questions");
             Ok(())
         }
-        Some(Cmd::Export { deck, output }) => {
+        Some(Cmd::Export { deck, output, anki }) => {
             let d = store
                 .decks()?
                 .into_iter()
@@ -97,7 +100,11 @@ fn main() -> Result<()> {
             let out = output.unwrap_or_else(|| {
                 PathBuf::from(format!("{}.txt", d.name.replace(['/', ' '], "_")))
             });
-            let n = files::export_file(&store, d.id, &out)?;
+            let n = if anki {
+                files::export_anki_file(&store, d.id, &out)?
+            } else {
+                files::export_file(&store, d.id, &out)?
+            };
             println!("Exported {n} questions to {}", out.display());
             Ok(())
         }

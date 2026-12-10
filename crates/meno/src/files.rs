@@ -61,6 +61,15 @@ pub fn expand(path: &str) -> std::path::PathBuf {
     }
 }
 
+/// Export a deck as an Anki-importable tab-separated text file.
+pub fn export_anki_file(store: &Store, deck: DeckId, path: &Path) -> Result<usize> {
+    let d = store
+        .export_deck(deck)?
+        .ok_or_else(|| anyhow!("no such deck"))?;
+    std::fs::write(path, meno_core::anki::to_anki_tsv(&d))
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(d.items.len())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

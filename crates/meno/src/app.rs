@@ -106,12 +106,14 @@ pub enum Screen {
     Run(Box<Run>),
     Results(Box<Results>),
     Settings(Box<SettingsView>),
+    Stats(Box<meno_core::stats::Stats>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Purpose {
     Import,
     Export(DeckId),
+    ExportAnki(DeckId),
     TestTag(DeckId),
     DeleteDeck(DeckId),
     DeleteItem(ItemId),
@@ -313,6 +315,12 @@ impl App {
             Screen::Run(_) => self.run_key(key),
             Screen::Results(_) => self.results_key(key),
             Screen::Settings(_) => self.settings_key(key),
+            Screen::Stats(_) => {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter) {
+                    let r = self.show_library(0);
+                    self.report(r);
+                }
+            }
         }
     }
 
@@ -359,6 +367,7 @@ impl App {
                 });
             }
             KeyCode::Char('s') => self.open_settings(),
+            KeyCode::Char('S') => self.open_stats(),
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
             _ => {}
         }
@@ -406,6 +415,14 @@ impl App {
                     title: "Export deck to file".into(),
                     input: TextInput::new(&default),
                     purpose: Purpose::Export(deck_id),
+                });
+            }
+            KeyCode::Char('E') => {
+                let default = format!("{}-anki.txt", dv.deck.name.replace(['/', ' '], "_"));
+                self.modal = Some(Modal::Prompt {
+                    title: "Export for Anki import (tab-separated)".into(),
+                    input: TextInput::new(&default),
+                    purpose: Purpose::ExportAnki(deck_id),
                 });
             }
             KeyCode::Char('x') if n > 0 => {
@@ -504,6 +521,15 @@ impl App {
                 }
                 match files::export_file(&self.store, deck, &files::expand(&value)) {
                     Ok(n) => self.set_status(format!("Exported {n} questions to {value}")),
+                    Err(e) => self.set_error(format!("{e:#}")),
+                }
+            }
+            Purpose::ExportAnki(deck) => {
+                if value.is_empty() {
+                    return;
+                }
+                match files::export_anki_file(&self.store, deck, &files::expand(&value)) {
+                    Ok(n) => self.set_status(format!("Exported {n} notes for Anki to {value}")),
                     Err(e) => self.set_error(format!("{e:#}")),
                 }
             }
@@ -1121,6 +1147,17 @@ impl App {
 
     // ----------------------------------------------------------- settings
 
+    fn open_stats(&mut self) {
+        let offset = chrono::Local::now().offset().local_minus_utc();
+        let r = self
+            .store
+            .stats(Utc::now(), offset)
+            .map_err(anyhow::Error::from);
+        if let Some(stats) = self.report(r) {
+            self.screen = Screen::Stats(Box::new(stats));
+        }
+    }
+
     fn open_settings(&mut self) {
         self.screen = Screen::Settings(Box::new(SettingsView::new(self.cfg.clone())));
     }
@@ -1247,6 +1284,7 @@ mod tests {
                 Screen::Run(_) => "run",
                 Screen::Results(_) => "results",
                 Screen::Settings(_) => "settings",
+                Screen::Stats(_) => "stats",
             }
         }
         fn text(&self) -> String {
@@ -1638,5 +1676,95 @@ mod choice_text_tests {
             given_text(&cloze, &Given::Blanks(vec!["a".into(), "b".into()])),
             "a; b"
         );
+    }
+}
+
+#[cfg(test)]
+mod stats_and_anki_tests {
+    use super::*;
+    use crate::jobs::Event;
+    use meno_core::format::parse_deck;
+    use meno_core::llm::FakeLlm;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use std::sync::mpsc::channel;
+
+    fn app() -> App {
+        let (tx, _rx) = channel::<Event>();
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .import_deck(
+                &parse_deck("# Deck: Bio\nTags: cells\n\nQ: a?\nA: a\n\nC: {{x}} marks\n").unwrap(),
+            )
+            .unwrap();
+        let llm = Arc::new(FakeLlm::ok([]));
+        let factory: LlmFactory = Box::new(move |_| llm.clone() as Arc<dyn Llm>);
+        App::new(store, Config::default(), None, Jobs::new(tx), factory).unwrap()
+    }
+
+    fn key(app: &mut App, c: char) {
+        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+
+    fn screen_text(app: &App) -> String {
+        let mut t = Terminal::new(TestBackend::new(110, 40)).unwrap();
+        t.draw(|f| crate::ui::draw(f, app)).unwrap();
+        let buf = t.backend().buffer().clone();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn stats_screen_shows_decks_streak_and_returns() {
+        let mut a = app();
+        key(&mut a, 'f');
+        for _ in 0..2 {
+            key(&mut a, ' '); // reveal
+            key(&mut a, '3'); // good
+        }
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)); // results -> deck
+        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)); // -> library
+        key(&mut a, 'S');
+        assert!(matches!(a.screen, Screen::Stats(_)));
+        let text = screen_text(&a);
+        assert!(text.contains("1 day streak"), "{text}");
+        assert!(text.contains("Bio") && text.contains("100%"), "{text}");
+        assert!(
+            text.contains("cells"),
+            "deck tag appears in accuracy by tag: {text}"
+        );
+        assert!(text.contains("due, next 7 days"));
+        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(a.screen, Screen::Library(_)));
+    }
+
+    #[test]
+    fn exports_for_anki_from_the_deck_screen() {
+        let mut a = app();
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        key(&mut a, 'E');
+        assert!(matches!(a.modal, Some(Modal::Prompt { .. })));
+        let out = std::env::temp_dir().join(format!("meno-anki-{}.txt", std::process::id()));
+        // Replace the default file name with our temp path.
+        a.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        for c in out.to_str().unwrap().chars() {
+            key(&mut a, c);
+        }
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            a.status.as_ref().unwrap().text.contains("2 notes"),
+            "{:?}",
+            a.status.as_ref().map(|s| &s.text)
+        );
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(text.starts_with("#separator:tab"));
+        assert!(text.contains("Cloze\t{{c1::x}} marks"));
+        std::fs::remove_file(&out).ok();
     }
 }

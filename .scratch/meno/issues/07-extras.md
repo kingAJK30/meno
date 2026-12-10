@@ -1,5 +1,5 @@
 # Stats, confidence, interleaving, Anki export
 
-Status: ready-for-agent
+Status: resolved
 
 See spec.md.
