@@ -442,3 +442,89 @@ mod tests {
         assert!(s.memory_state(items[0].id).unwrap().is_none());
     }
 }
+
+/// How much of a deck is waiting for study.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeckProgress {
+    pub total: usize,
+    /// Never studied.
+    pub new: usize,
+    /// Studied and due now.
+    pub due: usize,
+}
+
+impl Store {
+    /// Counts exclude flagged items.
+    pub fn deck_progress(&self, deck: DeckId, now: DateTime<Utc>) -> Result<DeckProgress> {
+        let (total, new, due): (i64, i64, i64) = self.conn().query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(m.item_id IS NULL), 0),
+                    COALESCE(SUM(m.item_id IS NOT NULL AND m.due <= ?2), 0)
+             FROM items i LEFT JOIN memory_state m ON m.item_id = i.id
+             WHERE i.deck_id = ?1 AND i.flagged = 0",
+            params![deck, ts(now)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        Ok(DeckProgress {
+            total: total as usize,
+            new: new as usize,
+            due: due as usize,
+        })
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    use crate::format::parse_deck;
+
+    #[test]
+    fn counts_new_due_and_ignores_flagged() {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = s
+            .import_deck(
+                &parse_deck("# Deck: A\n\nQ: 1?\nA: 1\n\nQ: 2?\nA: 2\n\nQ: 3?\nA: 3\n").unwrap(),
+            )
+            .unwrap();
+        let items = s.items(d).unwrap();
+        let now = Utc::now();
+        assert_eq!(
+            s.deck_progress(d, now).unwrap(),
+            DeckProgress {
+                total: 3,
+                new: 3,
+                due: 0
+            }
+        );
+        let input = |id| ReviewInput {
+            item: id,
+            session: None,
+            mode: Mode::Flashcard,
+            rating: Rating::Again,
+            correct: false,
+            answer: None,
+            confidence: None,
+        };
+        let st = s
+            .record_review(&input(items[0].id), &Scheduler::default(), now)
+            .unwrap();
+        s.set_flagged(items[2].id, true).unwrap();
+        assert_eq!(
+            s.deck_progress(d, now).unwrap(),
+            DeckProgress {
+                total: 2,
+                new: 1,
+                due: 0
+            }
+        );
+        let later = st.due + chrono::Duration::seconds(1);
+        assert_eq!(
+            s.deck_progress(d, later).unwrap(),
+            DeckProgress {
+                total: 2,
+                new: 1,
+                due: 1
+            }
+        );
+    }
+}

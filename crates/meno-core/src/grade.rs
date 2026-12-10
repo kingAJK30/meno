@@ -199,3 +199,52 @@ mod tests {
         assert_eq!(grade_choice(9, &opts), Incorrect);
     }
 }
+
+/// What the learner gave as an answer, whatever the item kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Given {
+    Text(String),
+    /// One entry per cloze blank, in order.
+    Blanks(Vec<String>),
+    /// Index of the chosen multiple-choice option.
+    Choice(usize),
+}
+
+/// Grade a given answer against an item, whatever its kind.
+pub fn grade_given(item: &crate::model::ItemDraft, given: &Given) -> Verdict {
+    use crate::model::Kind;
+    match (&item.kind, given) {
+        (Kind::Short { answers }, Given::Text(t)) => grade_short(t, answers),
+        (Kind::Cloze, Given::Blanks(b)) => grade_cloze(b, &item.cloze_blanks()),
+        (Kind::Choice { options }, Given::Choice(i)) => grade_choice(*i, options),
+        _ => Verdict::Incorrect,
+    }
+}
+
+#[cfg(test)]
+mod given_tests {
+    use super::*;
+    use crate::format::parse_deck;
+
+    #[test]
+    fn dispatches_on_kind_and_rejects_mismatches() {
+        let d = parse_deck("Q: a?\nA: yes\n\nC: {{x}} marks\n\nQ: pick\n- [ ] no\n- [x] yes\n")
+            .unwrap();
+        assert_eq!(
+            grade_given(&d.items[0], &Given::Text("Yes".into())),
+            Verdict::Correct
+        );
+        assert_eq!(
+            grade_given(&d.items[1], &Given::Blanks(vec!["x".into()])),
+            Verdict::Correct
+        );
+        assert_eq!(
+            grade_given(&d.items[2], &Given::Choice(1)),
+            Verdict::Correct
+        );
+        assert_eq!(
+            grade_given(&d.items[2], &Given::Text("yes".into())),
+            Verdict::Incorrect
+        );
+    }
+}

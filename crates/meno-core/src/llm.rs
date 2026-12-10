@@ -60,6 +60,7 @@ impl OpenAiClient {
         static TLS: std::sync::Once = std::sync::Once::new();
         // Ignore the error: another provider may already be installed process-wide.
         TLS.call_once(|| {
+            #[allow(deprecated)] // ring is the only provider that builds without cmake/clang
             let _ = rustls::crypto::ring::default_provider().install_default();
         });
         let agent = ureq::Agent::config_builder()

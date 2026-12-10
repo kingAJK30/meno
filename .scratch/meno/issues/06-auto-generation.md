@@ -1,5 +1,5 @@
 # Background auto-generation after tests
 
-Status: ready-for-agent
+Status: resolved
 
 See spec.md.

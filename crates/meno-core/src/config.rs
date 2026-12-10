@@ -69,6 +69,8 @@ pub struct StudyConfig {
     pub new_per_deck: usize,
     pub interleave: bool,
     pub test_length: usize,
+    /// Ask "how sure are you?" after each test answer, before showing the result.
+    pub ask_confidence: bool,
 }
 
 impl Default for StudyConfig {
@@ -78,6 +80,7 @@ impl Default for StudyConfig {
             new_per_deck: 10,
             interleave: true,
             test_length: 20,
+            ask_confidence: true,
         }
     }
 }

@@ -1,5 +1,5 @@
 # TUI screens: library, test, flashcards, settings
 
-Status: ready-for-agent
+Status: resolved
 
 See spec.md.
