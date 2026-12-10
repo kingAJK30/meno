@@ -49,3 +49,40 @@ impl ItemDraft {
         out
     }
 }
+
+impl ItemDraft {
+    /// The prompt with each `{{blank}}` replaced by `[…]`, for display.
+    pub fn cloze_masked(&self) -> String {
+        let mut out = String::new();
+        let mut rest = self.prompt.as_str();
+        while let Some(start) = rest.find("{{") {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + 2..];
+            let Some(end) = after.find("}}") else {
+                out.push_str(&rest[start..]);
+                return out;
+            };
+            out.push_str("[…]");
+            rest = &after[end + 2..];
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_and_lists_blanks() {
+        let d = ItemDraft {
+            prompt: "A {{b}} and {{c}}.".into(),
+            kind: Kind::Cloze,
+            explanation: None,
+            tags: vec![],
+        };
+        assert_eq!(d.cloze_masked(), "A […] and […].");
+        assert_eq!(d.cloze_blanks(), vec!["b", "c"]);
+    }
+}

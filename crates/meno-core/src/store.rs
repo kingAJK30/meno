@@ -48,7 +48,8 @@ pub struct DeckSummary {
     pub item_count: usize,
 }
 
-const MIGRATIONS: &[&str] = &["CREATE TABLE decks (
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE decks (
         id INTEGER PRIMARY KEY,
         name TEXT NOT NULL UNIQUE,
         tags TEXT NOT NULL DEFAULT '[]',
@@ -66,13 +67,51 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE decks (
         flagged INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
     );
-    CREATE INDEX items_deck ON items(deck_id, position);"];
+    CREATE INDEX items_deck ON items(deck_id, position);",
+    "CREATE TABLE memory_state (
+        item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+        due INTEGER NOT NULL,
+        stability REAL NOT NULL,
+        difficulty REAL NOT NULL,
+        elapsed_days INTEGER NOT NULL,
+        scheduled_days INTEGER NOT NULL,
+        reps INTEGER NOT NULL,
+        lapses INTEGER NOT NULL,
+        phase INTEGER NOT NULL,
+        last_review INTEGER NOT NULL
+    );
+    CREATE INDEX memory_due ON memory_state(due);
+    CREATE TABLE sessions (
+        id INTEGER PRIMARY KEY,
+        mode TEXT NOT NULL,
+        deck_ids TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER
+    );
+    CREATE TABLE reviews (
+        id INTEGER PRIMARY KEY,
+        item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+        mode TEXT NOT NULL,
+        rating INTEGER NOT NULL,
+        correct INTEGER NOT NULL,
+        answer TEXT,
+        confidence INTEGER,
+        reviewed_at INTEGER NOT NULL
+    );
+    CREATE INDEX reviews_item ON reviews(item_id);
+    CREATE INDEX reviews_session ON reviews(session_id);",
+];
 
 pub struct Store {
     conn: Connection,
 }
 
 impl Store {
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         Self::init(Connection::open(path)?)
     }

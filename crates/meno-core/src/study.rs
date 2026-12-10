@@ -1,0 +1,444 @@
+//! Study sessions: recording reviews (tests and flashcards share one memory
+//! state per item, see ADR 0004) and building queues of items to study.
+
+use chrono::{DateTime, TimeZone, Utc};
+use rusqlite::{params, OptionalExtension};
+
+use crate::model::ItemDraft;
+use crate::schedule::{interleave, Confidence, MemoryState, Rating, Scheduler};
+use crate::store::{DeckId, Item, ItemId, Result, Store};
+
+pub type SessionId = i64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Test,
+    Flashcard,
+}
+
+impl Mode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Mode::Test => "test",
+            Mode::Flashcard => "flashcard",
+        }
+    }
+}
+
+/// One recall attempt to record.
+#[derive(Debug, Clone)]
+pub struct ReviewInput {
+    pub item: ItemId,
+    pub session: Option<SessionId>,
+    pub mode: Mode,
+    pub rating: Rating,
+    pub correct: bool,
+    pub answer: Option<String>,
+    pub confidence: Option<Confidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSummary {
+    pub total: usize,
+    pub correct: usize,
+}
+
+/// Options for [`Store::study_queue`].
+#[derive(Debug, Clone)]
+pub struct QueueOptions {
+    /// Maximum never-seen items to introduce per deck.
+    pub new_per_deck: usize,
+    /// Mix decks round-robin instead of one deck after another.
+    pub interleave: bool,
+}
+
+impl Default for QueueOptions {
+    fn default() -> Self {
+        Self {
+            new_per_deck: 10,
+            interleave: true,
+        }
+    }
+}
+
+fn ts(t: DateTime<Utc>) -> i64 {
+    t.timestamp()
+}
+
+fn from_ts(n: i64) -> DateTime<Utc> {
+    Utc.timestamp_opt(n, 0).single().unwrap_or_default()
+}
+
+impl Store {
+    pub fn memory_state(&self, item: ItemId) -> Result<Option<MemoryState>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT due, stability, difficulty, elapsed_days, scheduled_days, reps, lapses, phase, last_review FROM memory_state WHERE item_id = ?1",
+                [item],
+                |r| {
+                    Ok(MemoryState {
+                        due: from_ts(r.get(0)?),
+                        stability: r.get(1)?,
+                        difficulty: r.get(2)?,
+                        elapsed_days: r.get(3)?,
+                        scheduled_days: r.get(4)?,
+                        reps: r.get(5)?,
+                        lapses: r.get(6)?,
+                        phase: r.get(7)?,
+                        last_review: from_ts(r.get(8)?),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Record a review and advance the item's memory state, atomically.
+    pub fn record_review(
+        &mut self,
+        input: &ReviewInput,
+        scheduler: &Scheduler,
+        now: DateTime<Utc>,
+    ) -> Result<MemoryState> {
+        let prev = self.memory_state(input.item)?;
+        let next = scheduler.review(prev.as_ref(), input.rating, now);
+        let tx = self.conn().unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO memory_state (item_id, due, stability, difficulty, elapsed_days, scheduled_days, reps, lapses, phase, last_review)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(item_id) DO UPDATE SET due=?2, stability=?3, difficulty=?4, elapsed_days=?5, scheduled_days=?6,
+                 reps=?7, lapses=?8, phase=?9, last_review=?10",
+            params![
+                input.item,
+                ts(next.due),
+                next.stability,
+                next.difficulty,
+                next.elapsed_days,
+                next.scheduled_days,
+                next.reps,
+                next.lapses,
+                next.phase,
+                ts(next.last_review)
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO reviews (item_id, session_id, mode, rating, correct, answer, confidence, reviewed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                input.item,
+                input.session,
+                input.mode.as_str(),
+                input.rating as i64,
+                input.correct,
+                input.answer,
+                input.confidence.map(|c| c as i64),
+                ts(now)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(next)
+    }
+
+    /// Items to study now: due items (oldest first), then new items, per deck.
+    /// Flagged items are skipped.
+    pub fn study_queue(
+        &self,
+        decks: &[DeckId],
+        now: DateTime<Utc>,
+        opts: &QueueOptions,
+    ) -> Result<Vec<Item>> {
+        let mut groups = Vec::new();
+        for &deck in decks {
+            let mut ids: Vec<ItemId> = Vec::new();
+            let mut due = self.conn().prepare(
+                "SELECT i.id FROM items i JOIN memory_state m ON m.item_id = i.id
+                 WHERE i.deck_id = ?1 AND i.flagged = 0 AND m.due <= ?2 ORDER BY m.due, i.id",
+            )?;
+            for id in due.query_map(params![deck, ts(now)], |r| r.get(0))? {
+                ids.push(id?);
+            }
+            let mut new = self.conn().prepare(
+                "SELECT i.id FROM items i WHERE i.deck_id = ?1 AND i.flagged = 0
+                 AND NOT EXISTS (SELECT 1 FROM memory_state m WHERE m.item_id = i.id)
+                 ORDER BY i.position, i.id LIMIT ?2",
+            )?;
+            for id in new.query_map(params![deck, opts.new_per_deck as i64], |r| r.get(0))? {
+                ids.push(id?);
+            }
+            let items = ids
+                .into_iter()
+                .filter_map(|id| self.item(id).transpose())
+                .collect::<Result<Vec<_>>>()?;
+            groups.push(items);
+        }
+        Ok(if opts.interleave {
+            interleave(groups)
+        } else {
+            groups.into_iter().flatten().collect()
+        })
+    }
+
+    /// Pick items for a test: unflagged items from the decks, optionally
+    /// filtered by tag (item or deck tag), shuffled, at most `count`.
+    pub fn test_items(
+        &self,
+        decks: &[DeckId],
+        tag: Option<&str>,
+        count: usize,
+        rng: &mut fastrand::Rng,
+    ) -> Result<Vec<Item>> {
+        let deck_tags: std::collections::HashMap<DeckId, Vec<String>> =
+            self.decks()?.into_iter().map(|d| (d.id, d.tags)).collect();
+        let mut pool = Vec::new();
+        for &d in decks {
+            for it in self.items(d)? {
+                let matches = tag.is_none_or(|t| {
+                    it.draft.tags.iter().any(|x| x.eq_ignore_ascii_case(t))
+                        || deck_tags
+                            .get(&d)
+                            .is_some_and(|ts| ts.iter().any(|x| x.eq_ignore_ascii_case(t)))
+                });
+                if !it.flagged && matches {
+                    pool.push(it);
+                }
+            }
+        }
+        rng.shuffle(&mut pool);
+        pool.truncate(count);
+        Ok(pool)
+    }
+
+    pub fn start_session(
+        &mut self,
+        mode: Mode,
+        decks: &[DeckId],
+        now: DateTime<Utc>,
+    ) -> Result<SessionId> {
+        self.conn().execute(
+            "INSERT INTO sessions (mode, deck_ids, started_at) VALUES (?1, ?2, ?3)",
+            params![mode.as_str(), serde_json::to_string(decks)?, ts(now)],
+        )?;
+        Ok(self.conn().last_insert_rowid())
+    }
+
+    pub fn finish_session(&mut self, id: SessionId, now: DateTime<Utc>) -> Result<SessionSummary> {
+        self.conn().execute(
+            "UPDATE sessions SET finished_at = ?1 WHERE id = ?2",
+            params![ts(now), id],
+        )?;
+        self.session_summary(id)
+    }
+
+    pub fn session_summary(&self, id: SessionId) -> Result<SessionSummary> {
+        let (total, correct): (i64, Option<i64>) = self.conn().query_row(
+            "SELECT COUNT(*), SUM(correct) FROM reviews WHERE session_id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(SessionSummary {
+            total: total as usize,
+            correct: correct.unwrap_or(0) as usize,
+        })
+    }
+
+    /// Items answered wrongly in a session, in the order they were missed.
+    pub fn missed_items(&self, session: SessionId) -> Result<Vec<Item>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT item_id FROM reviews WHERE session_id = ?1 AND correct = 0 ORDER BY id",
+        )?;
+        let ids = stmt
+            .query_map([session], |r| r.get::<_, ItemId>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        ids.into_iter()
+            .filter_map(|id| self.item(id).transpose())
+            .collect()
+    }
+
+    /// Drafts of every item in a deck, for building generation prompts and dedupe.
+    pub fn deck_drafts(&self, deck: DeckId) -> Result<Vec<ItemDraft>> {
+        Ok(self.items(deck)?.into_iter().map(|i| i.draft).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::parse_deck;
+    use chrono::Duration;
+
+    fn setup() -> (Store, DeckId, Vec<Item>) {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = s
+            .import_deck(
+                &parse_deck(
+                    "# Deck: A\nTags: bio\n\nQ: 1?\nA: 1\nTags: x\n\nQ: 2?\nA: 2\n\nQ: 3?\nA: 3\n",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let items = s.items(d).unwrap();
+        (s, d, items)
+    }
+
+    fn input(
+        item: ItemId,
+        session: Option<SessionId>,
+        mode: Mode,
+        rating: Rating,
+        correct: bool,
+    ) -> ReviewInput {
+        ReviewInput {
+            item,
+            session,
+            mode,
+            rating,
+            correct,
+            answer: Some("x".into()),
+            confidence: None,
+        }
+    }
+
+    #[test]
+    fn reviewing_removes_an_item_from_the_queue_until_due() {
+        let (mut s, d, items) = setup();
+        let now = Utc::now();
+        let sched = Scheduler::default();
+        let opts = QueueOptions::default();
+        assert_eq!(s.study_queue(&[d], now, &opts).unwrap().len(), 3);
+        let st = s
+            .record_review(
+                &input(items[0].id, None, Mode::Flashcard, Rating::Good, true),
+                &sched,
+                now,
+            )
+            .unwrap();
+        assert_eq!(s.study_queue(&[d], now, &opts).unwrap().len(), 2);
+        let later = st.due + Duration::seconds(1);
+        let q = s.study_queue(&[d], later, &opts).unwrap();
+        assert_eq!(q.len(), 3);
+        assert_eq!(q[0].id, items[0].id, "due items come before new ones");
+    }
+
+    #[test]
+    fn tests_and_flashcards_share_one_memory_state() {
+        let (mut s, _, items) = setup();
+        let sched = Scheduler::default();
+        let now = Utc::now();
+        s.record_review(
+            &input(items[0].id, None, Mode::Test, Rating::Good, true),
+            &sched,
+            now,
+        )
+        .unwrap();
+        let st = s
+            .record_review(
+                &input(items[0].id, None, Mode::Flashcard, Rating::Good, true),
+                &sched,
+                now + Duration::days(1),
+            )
+            .unwrap();
+        assert_eq!(st.reps, 2);
+        assert_eq!(s.memory_state(items[0].id).unwrap().unwrap().reps, 2);
+    }
+
+    #[test]
+    fn new_per_deck_limit_and_flagged_items_are_respected() {
+        let (mut s, d, items) = setup();
+        s.set_flagged(items[1].id, true).unwrap();
+        let q = s
+            .study_queue(
+                &[d],
+                Utc::now(),
+                &QueueOptions {
+                    new_per_deck: 1,
+                    interleave: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(q.len(), 1);
+        let q = s
+            .study_queue(&[d], Utc::now(), &QueueOptions::default())
+            .unwrap();
+        assert_eq!(
+            q.iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![items[0].id, items[2].id]
+        );
+    }
+
+    #[test]
+    fn interleaving_alternates_decks() {
+        let (mut s, d1, _) = setup();
+        let d2 = s
+            .import_deck(&parse_deck("# Deck: B\nQ: b1?\nA: 1\n\nQ: b2?\nA: 2\n").unwrap())
+            .unwrap();
+        let q = s
+            .study_queue(&[d1, d2], Utc::now(), &QueueOptions::default())
+            .unwrap();
+        let decks: Vec<_> = q.iter().map(|i| i.deck_id).collect();
+        assert_eq!(decks, vec![d1, d2, d1, d2, d1]);
+    }
+
+    #[test]
+    fn session_summary_and_missed_items() {
+        let (mut s, d, items) = setup();
+        let sched = Scheduler::default();
+        let now = Utc::now();
+        let sid = s.start_session(Mode::Test, &[d], now).unwrap();
+        s.record_review(
+            &input(items[0].id, Some(sid), Mode::Test, Rating::Good, true),
+            &sched,
+            now,
+        )
+        .unwrap();
+        s.record_review(
+            &input(items[1].id, Some(sid), Mode::Test, Rating::Again, false),
+            &sched,
+            now,
+        )
+        .unwrap();
+        let sum = s.finish_session(sid, now).unwrap();
+        assert_eq!(
+            sum,
+            SessionSummary {
+                total: 2,
+                correct: 1
+            }
+        );
+        let missed = s.missed_items(sid).unwrap();
+        assert_eq!(missed.len(), 1);
+        assert_eq!(missed[0].id, items[1].id);
+    }
+
+    #[test]
+    fn test_items_filter_by_tag_shuffle_and_cap() {
+        let (s, d, _) = setup();
+        let mut rng = fastrand::Rng::with_seed(7);
+        assert_eq!(
+            s.test_items(&[d], Some("x"), 10, &mut rng).unwrap().len(),
+            1,
+            "item tag"
+        );
+        assert_eq!(
+            s.test_items(&[d], Some("bio"), 10, &mut rng).unwrap().len(),
+            3,
+            "deck tag"
+        );
+        assert_eq!(s.test_items(&[d], None, 2, &mut rng).unwrap().len(), 2);
+        assert!(s
+            .test_items(&[d], Some("nope"), 10, &mut rng)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn deleting_an_item_removes_its_history() {
+        let (mut s, _, items) = setup();
+        s.record_review(
+            &input(items[0].id, None, Mode::Test, Rating::Good, true),
+            &Scheduler::default(),
+            Utc::now(),
+        )
+        .unwrap();
+        s.delete_item(items[0].id).unwrap();
+        assert!(s.memory_state(items[0].id).unwrap().is_none());
+    }
+}

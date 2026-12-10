@@ -1,5 +1,5 @@
 # FSRS scheduling and grading
 
-Status: ready-for-agent
+Status: resolved
 
 See spec.md.
