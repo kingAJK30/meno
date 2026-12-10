@@ -1,0 +1,205 @@
+//! User configuration (TOML) and standard paths.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("reading config: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("parsing config: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("writing config: {0}")]
+    Write(#[from] toml::ser::Error),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlmConfig {
+    /// OpenAI-compatible base URL, e.g. `http://localhost:11434/v1`.
+    pub base_url: String,
+    pub model: String,
+    /// Name of an environment variable holding the API key. Preferred over
+    /// `api_key` so the secret stays out of the file.
+    pub api_key_env: String,
+    /// Literal API key. Optional; local servers usually need none.
+    pub api_key: String,
+    pub temperature: f32,
+    pub max_tokens: u32,
+    /// Sent as `reasoning_effort` ("none", "low", "medium", "high"). Reasoning
+    /// models otherwise spend their token budget thinking. Set to "" to omit
+    /// the field for servers that reject it.
+    pub reasoning_effort: String,
+    pub timeout_secs: u64,
+}
+
+impl Default for LlmConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "http://localhost:11434/v1".into(),
+            model: "qwen3:8b".into(),
+            api_key_env: "MENO_API_KEY".into(),
+            api_key: String::new(),
+            temperature: 0.7,
+            max_tokens: 4096,
+            reasoning_effort: "none".into(),
+            timeout_secs: 120,
+        }
+    }
+}
+
+impl LlmConfig {
+    /// The API key to send, if any: the env var if set and non-empty, else the literal.
+    pub fn resolved_api_key(&self) -> Option<String> {
+        let from_env = (!self.api_key_env.is_empty())
+            .then(|| std::env::var(&self.api_key_env).ok())
+            .flatten();
+        from_env
+            .filter(|k| !k.is_empty())
+            .or_else(|| Some(self.api_key.clone()).filter(|k| !k.is_empty()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StudyConfig {
+    /// Target probability of recall when an item comes up for review.
+    pub retention: f64,
+    pub new_per_deck: usize,
+    pub interleave: bool,
+    pub test_length: usize,
+}
+
+impl Default for StudyConfig {
+    fn default() -> Self {
+        Self {
+            retention: 0.9,
+            new_per_deck: 10,
+            interleave: true,
+            test_length: 20,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GenerationConfig {
+    /// New questions generated after each test. 0 disables auto-generation.
+    pub count: usize,
+    /// Minimum verifier score (1 to 5) on every criterion.
+    pub min_score: u8,
+    /// Text similarity (0 to 1) at or above which a candidate is a duplicate.
+    pub duplicate_threshold: f64,
+}
+
+impl Default for GenerationConfig {
+    fn default() -> Self {
+        Self {
+            count: 5,
+            min_score: 4,
+            duplicate_threshold: 0.8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub llm: LlmConfig,
+    pub study: StudyConfig,
+    pub generation: GenerationConfig,
+}
+
+impl Config {
+    /// Load from `path`; a missing file yields the defaults.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        match std::fs::read_to_string(path) {
+            Ok(s) => Ok(toml::from_str(&s)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, toml::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+/// Where meno keeps its files (XDG on Linux).
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub config_file: PathBuf,
+    pub database: PathBuf,
+}
+
+impl Paths {
+    pub fn standard() -> Option<Self> {
+        let dirs = directories::ProjectDirs::from("", "", "meno")?;
+        Some(Self {
+            config_file: dirs.config_dir().join("config.toml"),
+            database: dirs.data_dir().join("meno.db"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_gives_defaults_and_partial_files_fill_in() {
+        let dir = std::env::temp_dir().join(format!("meno-cfg-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        assert_eq!(Config::load(&path).unwrap(), Config::default());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            "[llm]\nmodel = \"llama3\"\n[generation]\ncount = 0\n",
+        )
+        .unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.llm.model, "llama3");
+        assert_eq!(c.llm.base_url, LlmConfig::default().base_url);
+        assert_eq!(c.generation.count, 0);
+        assert_eq!(c.study, StudyConfig::default());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_then_load_round_trips() {
+        let dir = std::env::temp_dir().join(format!("meno-cfg2-{}", std::process::id()));
+        let path = dir.join("nested/config.toml");
+        let mut c = Config::default();
+        c.llm.temperature = 0.2;
+        c.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), c);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn invalid_toml_is_an_error_not_defaults() {
+        let dir = std::env::temp_dir().join(format!("meno-cfg3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "llm = = =").unwrap();
+        assert!(matches!(Config::load(&path), Err(ConfigError::Parse(_))));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn api_key_prefers_env_var() {
+        let mut c = LlmConfig {
+            api_key: "literal".into(),
+            api_key_env: "MENO_TEST_KEY_UNSET".into(),
+            ..Default::default()
+        };
+        assert_eq!(c.resolved_api_key().as_deref(), Some("literal"));
+        c.api_key.clear();
+        assert_eq!(c.resolved_api_key(), None);
+    }
+}

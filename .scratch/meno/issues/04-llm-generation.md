@@ -1,5 +1,5 @@
 # LLM client and generation pipeline
 
-Status: ready-for-agent
+Status: resolved
 
 See spec.md.
