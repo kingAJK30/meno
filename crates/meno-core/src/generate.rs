@@ -12,7 +12,7 @@ use crate::llm::{Llm, LlmError, Message};
 use crate::model::{Choice, ItemDraft, Kind};
 
 /// Text used to compare items for duplication: the prompt plus the answers.
-pub fn item_text(item: &ItemDraft) -> String {
+fn item_text(item: &ItemDraft) -> String {
     let answers = match &item.kind {
         Kind::Short { answers } => answers.join(" "),
         Kind::Cloze => item.cloze_blanks().join(" "),
@@ -37,11 +37,6 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
         return 1.0;
     }
     a.intersection(b).count() as f64 / union as f64
-}
-
-/// Jaccard similarity of character trigrams, 0.0 to 1.0.
-pub fn similarity(a: &str, b: &str) -> f64 {
-    jaccard(&trigrams(a), &trigrams(b))
 }
 
 /// The deck's questions with each one's trigrams worked out once, so checking a
@@ -211,7 +206,7 @@ fn wire_to_item(w: WireItem) -> Option<ItemDraft> {
 
 /// Parse a model reply into items; entries that are malformed are skipped.
 /// The count of skipped entries is returned alongside.
-pub fn parse_candidates(reply: &str) -> (Vec<ItemDraft>, usize) {
+fn parse_candidates(reply: &str) -> (Vec<ItemDraft>, usize) {
     let Some(json) = extract(reply, '[', ']') else {
         return (vec![], 0);
     };
@@ -470,6 +465,10 @@ mod tests {
 
     const GOOD: &str = r#"{"correct":5,"clear":5,"answerable":5,"reason":"fine"}"#;
     const BAD: &str = r#"{"correct":2,"clear":5,"answerable":5,"reason":"answer is wrong"}"#;
+
+    fn similarity(a: &str, b: &str) -> f64 {
+        jaccard(&trigrams(a), &trigrams(b))
+    }
 
     #[test]
     fn similarity_basics() {
