@@ -1181,7 +1181,12 @@ impl App {
             }
             settings::Action::Save => {
                 let draft = sv.draft.clone();
-                if let Some(path) = &self.config_path {
+                // A symlinked config is managed elsewhere (e.g. Home Manager,
+                // which links into the read-only Nix store).
+                let managed = self.config_path.as_ref().is_some_and(|p| {
+                    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+                });
+                if let (Some(path), false) = (&self.config_path, managed) {
                     if let Err(e) = draft.save(path) {
                         self.set_error(format!("Could not save settings: {e}"));
                         return;
@@ -1193,7 +1198,13 @@ impl App {
                 if let Screen::Settings(sv) = &mut self.screen {
                     sv.dirty = false;
                 }
-                self.set_status("Settings saved");
+                if managed {
+                    self.set_status(
+                        "Applied for this session only: config.toml is a symlink (managed by Nix?). Edit your Nix configuration to make it permanent.",
+                    );
+                } else {
+                    self.set_status("Settings saved");
+                }
             }
             settings::Action::TestConnection => {
                 sv.conn_status = Some("Testing connection…".into());
@@ -1766,5 +1777,120 @@ mod stats_and_anki_tests {
         assert!(text.starts_with("#separator:tab"));
         assert!(text.contains("Cloze\t{{c1::x}} marks"));
         std::fs::remove_file(&out).ok();
+    }
+}
+
+#[cfg(test)]
+mod managed_config_tests {
+    use super::*;
+    use meno_core::llm::FakeLlm;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn symlinked_config_is_left_alone_and_the_user_is_told_why() {
+        let dir = std::env::temp_dir().join(format!("meno-managed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("store-config.toml");
+        std::fs::write(&target, "[llm]\nmodel = \"managed\"\n").unwrap();
+        let link = dir.join("config.toml");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let (tx, _rx) = channel();
+        let llm = Arc::new(FakeLlm::ok([]));
+        let factory: LlmFactory = Box::new(move |_| llm.clone() as Arc<dyn Llm>);
+        let mut app = App::new(
+            Store::open_in_memory().unwrap(),
+            Config::load(&link).unwrap(),
+            Some(link.clone()),
+            Jobs::new(tx),
+            factory,
+        )
+        .unwrap();
+        let key = |app: &mut App, c: KeyCode| app.on_key(KeyEvent::new(c, KeyModifiers::NONE));
+        key(&mut app, KeyCode::Char('s')); // settings
+        key(&mut app, KeyCode::Char('j')); // Model
+        key(&mut app, KeyCode::Enter);
+        app.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        for c in "session-only".chars() {
+            key(&mut app, KeyCode::Char(c));
+        }
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Char('s')); // save
+
+        let status = app.status.as_ref().unwrap();
+        assert!(
+            !status.error && status.text.contains("this session only"),
+            "{}",
+            status.text
+        );
+        assert_eq!(app.cfg.llm.model, "session-only", "applied in memory");
+        assert!(
+            std::fs::read_to_string(&target)
+                .unwrap()
+                .contains("managed"),
+            "the managed file is untouched"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "still a symlink"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod offline_tests {
+    use super::*;
+    use meno_core::format::parse_deck;
+    use meno_core::llm::FakeLlm;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    #[test]
+    fn everything_but_the_model_features_works_with_the_server_down() {
+        let (tx, rx) = channel();
+        let llm = Arc::new(FakeLlm::ok([])); // every call fails as unreachable
+        let factory: LlmFactory = Box::new(move |_| llm.clone() as Arc<dyn Llm>);
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .import_deck(&parse_deck("# Deck: D\n\nQ: 2+2?\nA: 4\n").unwrap())
+            .unwrap();
+        let mut cfg = Config::default();
+        cfg.study.ask_confidence = false;
+        cfg.generation.count = 3;
+        let mut app = App::new(store, cfg, None, Jobs::new(tx), factory).unwrap();
+        let key = |app: &mut App, c: KeyCode| app.on_key(KeyEvent::new(c, KeyModifiers::NONE));
+
+        key(&mut app, KeyCode::Enter); // open deck
+        key(&mut app, KeyCode::Char('t'));
+        key(&mut app, KeyCode::Char('4'));
+        key(&mut app, KeyCode::Enter); // submit
+        key(&mut app, KeyCode::Enter); // next -> results
+        assert!(
+            matches!(app.screen, Screen::Results(_)),
+            "the test finished normally"
+        );
+        assert_eq!(
+            app.store.session_summary(1).unwrap().correct,
+            1,
+            "and was recorded"
+        );
+
+        let ev = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("generation attempt reports back");
+        app.on_event(ev);
+        let status = app.status.as_ref().unwrap();
+        assert!(
+            status.error && status.text.starts_with("Generation skipped:"),
+            "{}",
+            status.text
+        );
+        assert_eq!(app.running_jobs, 0, "no stuck spinner");
+        assert!(matches!(&app.screen, Screen::Results(r) if !r.generating));
+        assert_eq!(app.store.items(1).unwrap().len(), 1, "deck unchanged");
     }
 }

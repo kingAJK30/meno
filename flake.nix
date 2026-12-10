@@ -31,10 +31,17 @@
       });
 
       apps = forAll (pkgs: {
-        default = { type = "app"; program = "${self.packages.${pkgs.system}.default}/bin/meno"; };
+        default = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/meno";
+          meta.description = "Meno study tool";
+        };
       });
 
       overlays.default = final: _prev: { meno = self.lib.mkMeno final; };
+
+      homeModules.default = import ./nix/home-manager-module.nix self;
+      nixosModules.default = import ./nix/nixos-module.nix self;
 
       lib.mkMeno = meno;
 
@@ -45,7 +52,7 @@
         };
       });
 
-      checks = forAll (pkgs: { meno = self.packages.${pkgs.system}.default; });
+      checks = forAll (pkgs: { meno = self.packages.${pkgs.stdenv.hostPlatform.system}.default; });
 
       formatter = forAll (pkgs: pkgs.nixpkgs-fmt);
     };
