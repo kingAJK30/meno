@@ -13,17 +13,7 @@ use crate::model::{Choice, ItemDraft, Kind};
 
 /// Text used to compare items for duplication: the prompt plus the answers.
 fn item_text(item: &ItemDraft) -> String {
-    let answers = match &item.kind {
-        Kind::Short { answers } => answers.join(" "),
-        Kind::Cloze => item.cloze_blanks().join(" "),
-        Kind::Choice { options } => options
-            .iter()
-            .filter(|o| o.correct)
-            .map(|o| o.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" "),
-    };
-    format!("{} {}", item.prompt, answers)
+    format!("{} {}", item.prompt, item.accepted_answers().join(" "))
 }
 
 fn trigrams(s: &str) -> HashSet<String> {
@@ -262,16 +252,10 @@ In a cloze, put the real missing term inside the double braces (as {{Everest}} a
 Write mathematics as TeX between dollar signs, for example $x^2 + 1$ or $\frac{a}{b}$."#;
 
 fn describe(item: &ItemDraft) -> String {
-    match &item.kind {
-        Kind::Short { answers } => format!("Q: {} | A: {}", item.prompt, answers[0]),
+    match item.kind {
         Kind::Cloze => format!("C: {}", item.prompt),
-        Kind::Choice { options } => {
-            let right = options
-                .iter()
-                .find(|o| o.correct)
-                .map(|o| o.text.as_str())
-                .unwrap_or("?");
-            format!("Q: {} | A: {}", item.prompt, right)
+        Kind::Short { .. } | Kind::Choice { .. } => {
+            format!("Q: {} | A: {}", item.prompt, item.canonical_answer())
         }
     }
 }

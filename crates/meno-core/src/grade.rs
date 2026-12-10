@@ -221,14 +221,44 @@ pub enum Given {
     Choice(usize),
 }
 
+impl Given {
+    /// The answer in words, for the model and for review history. A
+    /// multiple-choice pick is described by its option's text.
+    pub fn describe(&self, item: &crate::model::ItemDraft) -> String {
+        use crate::model::Kind;
+        match self {
+            Given::Text(t) => t.clone(),
+            Given::Blanks(b) => b.join("; "),
+            Given::Choice(i) => match &item.kind {
+                Kind::Choice { options } => options
+                    .get(*i)
+                    .map(|o| o.text.clone())
+                    .unwrap_or_else(|| format!("option {}", i + 1)),
+                _ => format!("option {}", i + 1),
+            },
+        }
+    }
+}
+
 /// Grade a given answer against an item, whatever its kind.
+///
+/// The answer must have the shape of the item's kind (`Text` for a short answer,
+/// `Blanks` for a cloze, `Choice` for multiple choice); the answer field always
+/// produces that. A mismatch is a bug in the caller: it is graded `Incorrect`
+/// rather than panicking a study session, but fails loudly in development.
 pub fn grade_given(item: &crate::model::ItemDraft, given: &Given) -> Verdict {
     use crate::model::Kind;
     match (&item.kind, given) {
         (Kind::Short { answers }, Given::Text(t)) => grade_short(t, answers),
         (Kind::Cloze, Given::Blanks(b)) => grade_cloze(b, &item.cloze_blanks()),
         (Kind::Choice { options }, Given::Choice(i)) => grade_choice(*i, options),
-        _ => Verdict::Incorrect,
+        _ => {
+            debug_assert!(
+                false,
+                "answer shape {given:?} does not match the item's kind"
+            );
+            Verdict::Incorrect
+        }
     }
 }
 
@@ -238,7 +268,7 @@ mod given_tests {
     use crate::format::parse_deck;
 
     #[test]
-    fn dispatches_on_kind_and_rejects_mismatches() {
+    fn dispatches_on_the_items_kind() {
         let d = parse_deck("Q: a?\nA: yes\n\nC: {{x}} marks\n\nQ: pick\n- [ ] no\n- [x] yes\n")
             .unwrap();
         assert_eq!(
@@ -253,10 +283,14 @@ mod given_tests {
             grade_given(&d.items[2], &Given::Choice(1)),
             Verdict::Correct
         );
-        assert_eq!(
-            grade_given(&d.items[2], &Given::Text("yes".into())),
-            Verdict::Incorrect
-        );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "does not match the item")]
+    fn a_mismatched_answer_shape_fails_loudly_in_development() {
+        let d = parse_deck("Q: pick\n- [ ] no\n- [x] yes\n").unwrap();
+        grade_given(&d.items[0], &Given::Text("yes".into()));
     }
 }
 
@@ -329,6 +363,41 @@ mod math_grading_tests {
         assert_eq!(
             grade_cloze(&acc(&["pi"]), &acc(&["$\\pi$"])),
             Verdict::Correct
+        );
+    }
+}
+
+#[cfg(test)]
+mod describe_tests {
+    use super::*;
+    use crate::format::parse_deck;
+
+    fn item(src: &str) -> crate::model::ItemDraft {
+        parse_deck(src).unwrap().items.remove(0)
+    }
+
+    #[test]
+    fn a_choice_is_described_by_its_text() {
+        let d = item("Q: Pick\n- [ ] Yeast\n- [x] E. coli\n");
+        assert_eq!(Given::Choice(0).describe(&d), "Yeast");
+        assert_eq!(Given::Choice(1).describe(&d), "E. coli");
+        assert_eq!(
+            Given::Choice(9).describe(&d),
+            "option 10",
+            "out of range falls back safely"
+        );
+    }
+
+    #[test]
+    fn typed_answers_are_described_as_typed() {
+        assert_eq!(
+            Given::Text("hi".into()).describe(&item("Q: a?\nA: b\n")),
+            "hi"
+        );
+        let cloze = item("C: {{a}} and {{b}}\n");
+        assert_eq!(
+            Given::Blanks(vec!["a".into(), "b".into()]).describe(&cloze),
+            "a; b"
         );
     }
 }

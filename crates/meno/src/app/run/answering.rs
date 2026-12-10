@@ -1,28 +1,11 @@
 //! Answering a question: the answer field, confidence, grading and feedback.
 
 use meno_core::grade::{grade_given, Given, Verdict};
-use meno_core::model::{ItemDraft, Kind};
 use meno_core::schedule::{rating_from_test, Confidence};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{Active, Explanation, Feedback, Mark, Phase, Step};
 use crate::app::{App, Screen};
-
-/// The answer as text, for prompts to the model and for review history.
-/// A multiple-choice pick is resolved to the option's text.
-pub(in crate::app) fn given_text(d: &ItemDraft, g: &Given) -> String {
-    match g {
-        Given::Text(t) => t.clone(),
-        Given::Blanks(b) => b.join("; "),
-        Given::Choice(i) => match &d.kind {
-            Kind::Choice { options } => options
-                .get(*i)
-                .map(|o| o.text.clone())
-                .unwrap_or_else(|| format!("option {}", i + 1)),
-            _ => format!("option {}", i + 1),
-        },
-    }
-}
 
 impl App {
     pub(super) fn answer_key(&mut self, key: KeyEvent) {
@@ -111,7 +94,7 @@ impl App {
                     self.derived.llm.clone(),
                     token,
                     draft.clone(),
-                    given_text(&draft, &given),
+                    given.describe(&draft),
                 );
             }
             Mark::Decided(false) => self.maybe_explain(),
@@ -136,7 +119,7 @@ impl App {
             return;
         }
         fb.explanation = Explanation::Pending;
-        let (token, given) = (fb.token, given_text(&item.draft, &fb.given));
+        let (token, given) = (fb.token, fb.given.describe(&item.draft));
         let draft = item.draft.clone();
         self.running_jobs += 1;
         self.jobs.explain(llm, token, draft, given);
@@ -178,7 +161,7 @@ impl App {
             return;
         };
         let Some(correct) = fb.verdict() else { return };
-        let answer = Some(given_text(&item.draft, &fb.given));
+        let answer = Some(fb.given.describe(&item.draft));
         let rating = rating_from_test(correct, fb.confidence);
         let confidence = fb.confidence;
         self.record_answer(rating, correct, answer, confidence);
@@ -193,40 +176,5 @@ impl App {
             self.top_up_generation();
             self.present_next();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use meno_core::format::parse_deck;
-
-    fn item(src: &str) -> ItemDraft {
-        parse_deck(src).unwrap().items.remove(0)
-    }
-
-    #[test]
-    fn multiple_choice_answers_are_described_by_their_text() {
-        let d = item("Q: Pick\n- [ ] Yeast\n- [x] E. coli\n");
-        assert_eq!(given_text(&d, &Given::Choice(0)), "Yeast");
-        assert_eq!(given_text(&d, &Given::Choice(1)), "E. coli");
-        assert_eq!(
-            given_text(&d, &Given::Choice(9)),
-            "option 10",
-            "out of range falls back safely"
-        );
-    }
-
-    #[test]
-    fn other_answers_are_described_as_typed() {
-        assert_eq!(
-            given_text(&item("Q: a?\nA: b\n"), &Given::Text("hi".into())),
-            "hi"
-        );
-        let cloze = item("C: {{a}} and {{b}}\n");
-        assert_eq!(
-            given_text(&cloze, &Given::Blanks(vec!["a".into(), "b".into()])),
-            "a; b"
-        );
     }
 }

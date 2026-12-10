@@ -39,27 +39,16 @@ pub fn tx(s: &str) -> String {
 
 /// The answer as text, for showing what was expected.
 pub fn expected_text(d: &ItemDraft) -> String {
-    tx(&match &d.kind {
-        Kind::Short { answers } => answers.join("  /  "),
-        Kind::Cloze => d.cloze_blanks().join(", "),
-        Kind::Choice { options } => options
-            .iter()
-            .find(|o| o.correct)
-            .map(|o| o.text.clone())
-            .unwrap_or_default(),
-    })
+    tx(&d.answer_summary())
 }
 
 /// A cloze prompt with blanks filled in, braces removed.
 pub fn cloze_filled(d: &ItemDraft) -> String {
-    tx(&d.prompt.replace("{{", "").replace("}}", ""))
+    tx(&d.cloze_filled())
 }
 
 fn prompt_text(d: &ItemDraft) -> String {
-    tx(&match d.kind {
-        Kind::Cloze => d.cloze_masked(),
-        _ => d.prompt.clone(),
-    })
+    tx(&d.display_prompt())
 }
 
 fn first_line(s: &str, max: usize) -> String {

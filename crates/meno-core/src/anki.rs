@@ -3,7 +3,7 @@
 //! Anki's text importer reads `#key:value` header lines, so one file can mix
 //! Basic and Cloze notes (`#notetype column:1`). Tags go in column 4.
 
-use crate::model::{DeckDraft, ItemDraft, Kind};
+use crate::model::{cloze_parts, ClozePart, DeckDraft, ItemDraft, Kind};
 
 fn html(s: &str) -> String {
     // Anki renders math itself, written as \(...\) and \[...\].
@@ -18,22 +18,17 @@ fn html(s: &str) -> String {
 
 /// `{{a}} and {{b}}` becomes `{{c1::a}} and {{c2::b}}`.
 fn anki_cloze(prompt: &str) -> String {
-    let mut out = String::new();
-    let mut rest = prompt;
     let mut n = 0;
-    while let Some(start) = rest.find("{{") {
-        out.push_str(&html(&rest[..start]));
-        let after = &rest[start + 2..];
-        let Some(end) = after.find("}}") else {
-            out.push_str(&html(&rest[start..]));
-            return out;
-        };
-        n += 1;
-        out.push_str(&format!("{{{{c{n}::{}}}}}", html(&after[..end])));
-        rest = &after[end + 2..];
-    }
-    out.push_str(&html(rest));
-    out
+    cloze_parts(prompt)
+        .into_iter()
+        .map(|p| match p {
+            ClozePart::Text(t) => html(t),
+            ClozePart::Blank(b) => {
+                n += 1;
+                format!("{{{{c{n}::{}}}}}", html(b))
+            }
+        })
+        .collect()
 }
 
 fn tags(deck: &DeckDraft, item: &ItemDraft) -> String {
