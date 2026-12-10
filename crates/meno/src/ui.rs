@@ -98,8 +98,8 @@ fn hint_text(app: &App) -> String {
         Screen::Deck(_) => "n endless · t test · T by tag · f cards · g generate · e export · E Anki · x flag · d delete · Esc back".into(),
         Screen::Run(r) => match (&r.phase, r.kind) {
             (Phase::Waiting, _) => "Esc end session".into(),
-            (Phase::Answer(_), RunKind::Endless) => "Enter submit · Esc end session and see your score".into(),
-            (Phase::Feedback(_), RunKind::Endless) => "Enter next now · y/n override · x flag question · Esc end session".into(),
+            (Phase::Answer(_), RunKind::Endless) => "Enter submit · Ctrl-G I don't know · Ctrl-F flag bad question · Esc end session".into(),
+            (Phase::Feedback(_), RunKind::Endless) => "Enter next · y/n override · x flag · Esc end session (a correct answer moves on by itself)".into(),
             (Phase::Answer(_), _) => "Enter submit · Esc end".into(),
             (Phase::Confidence(_), _) => "1 guessing · 2 fairly sure · 3 certain · Enter skip".into(),
             (Phase::Feedback(_), _) => "Enter next · y/n override your mark · x flag question".into(),

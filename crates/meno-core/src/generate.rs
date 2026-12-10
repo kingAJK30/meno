@@ -81,6 +81,28 @@ fn clean(s: &str) -> String {
     s.trim().to_string()
 }
 
+/// Words a model writes inside a cloze's braces instead of the missing term.
+fn is_placeholder_blank(blank: &str) -> bool {
+    const PLACEHOLDERS: &[&str] = &[
+        "",
+        "answer",
+        "answers",
+        "blank",
+        "blanks",
+        "word",
+        "term",
+        "missing",
+        "missing word",
+        "missing term",
+        "fill in",
+        "fill in the blank",
+        "your answer",
+        "correct answer",
+        "the answer",
+    ];
+    PLACEHOLDERS.contains(&normalise(blank).as_str())
+}
+
 fn wire_to_item(w: WireItem) -> Option<ItemDraft> {
     let explanation = w.explanation.map(|e| clean(&e)).filter(|e| !e.is_empty());
     let tags = w
@@ -111,6 +133,17 @@ fn wire_to_item(w: WireItem) -> Option<ItemDraft> {
         "cloze" => {
             let text = clean(&w.text?);
             if !(text.contains("{{") && text.contains("}}")) {
+                return None;
+            }
+            let probe = ItemDraft {
+                prompt: text.clone(),
+                kind: Kind::Cloze,
+                explanation: None,
+                tags: vec![],
+            };
+            // A blank that holds a placeholder instead of the missing term can
+            // never be answered correctly.
+            if probe.cloze_blanks().iter().any(|b| is_placeholder_blank(b)) {
                 return None;
             }
             (text, Kind::Cloze)
@@ -193,9 +226,11 @@ pub struct Report {
 
 const SCHEMA: &str = r#"Reply with ONLY a JSON array. Each element is one of:
 {"type":"short","question":"...","answers":["canonical answer","accepted variant"],"explanation":"one sentence","tags":["..."]}
-{"type":"cloze","text":"A sentence with the {{answer}} wrapped in double braces.","explanation":"...","tags":["..."]}
+{"type":"cloze","text":"Mount {{Everest}} is the highest mountain above sea level.","explanation":"...","tags":["..."]}
 {"type":"choice","question":"...","options":[{"text":"...","correct":true},{"text":"...","correct":false},{"text":"...","correct":false}],"explanation":"...","tags":["..."]}
-Exactly one option is correct in a choice question."#;
+Exactly one option is correct in a choice question.
+In a cloze, put the real missing term inside the double braces (as {{Everest}} above), never a placeholder such as "answer" or "blank".
+Write mathematics as TeX between dollar signs, for example $x^2 + 1$ or $\frac{a}{b}$."#;
 
 fn describe(item: &ItemDraft) -> String {
     match &item.kind {
@@ -287,6 +322,8 @@ fn verify(
              answerable (a learner can answer from the question alone, and exactly one answer fits). \
              Also set duplicate to true if it tests the same fact or idea as ANY existing question \
              listed, even when worded differently or in another format (cloze vs short answer). \
+             For a cloze, the text inside {{double braces}} is the answer: score correct 1 if it is a \
+             placeholder such as \"answer\" or \"blank\" instead of the actual missing term. \
              Reply with ONLY JSON: {\"correct\":n,\"clear\":n,\"answerable\":n,\"duplicate\":false,\"reason\":\"short\"}",
         ),
         Message::user(format!("Existing questions:\n{existing}\n\nQuestion to review:\n{}", describe(item))),
@@ -686,6 +723,66 @@ mod semantic_dedupe_tests {
         assert!(
             seen[2][1].content.contains("Largest planet?"),
             "second candidate is checked against the first"
+        );
+    }
+}
+
+#[cfg(test)]
+mod placeholder_blank_tests {
+    use super::*;
+
+    fn cloze(text: &str) -> String {
+        format!(r#"[{{"type":"cloze","text":"{text}"}}]"#)
+    }
+
+    #[test]
+    fn clozes_whose_blank_is_a_placeholder_are_rejected_as_malformed() {
+        for bad in [
+            "{{answer}}",
+            "{{ Answer }}",
+            "{{blank}}",
+            "{{...}}",
+            "{{ }}",
+            "{{the answer}}",
+            "{{____}}",
+        ] {
+            let (items, skipped) = parse_candidates(&cloze(&format!(
+                "Photosynthesis occurs in the {bad} of the plant cell."
+            )));
+            assert!(items.is_empty(), "{bad} should be rejected");
+            assert_eq!(skipped, 1, "{bad}");
+        }
+        // One bad blank among good ones still spoils the question.
+        let (items, _) = parse_candidates(&cloze("{{Plants}} make {{answer}}."));
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn real_blanks_are_accepted_including_ones_that_merely_contain_a_placeholder_word() {
+        let (items, skipped) = parse_candidates(&cloze(
+            "Photosynthesis occurs in the {{chloroplast}} of the plant cell.",
+        ));
+        assert_eq!((items.len(), skipped), (1, 0));
+        let (items, _) = parse_candidates(&cloze("The {{answer key}} is hidden."));
+        assert_eq!(items.len(), 1, "only a bare placeholder word is rejected");
+    }
+
+    #[test]
+    fn the_prompt_never_shows_the_model_a_placeholder_to_copy() {
+        assert!(
+            !SCHEMA.contains("{{answer}}"),
+            "that example is what made the model write {{{{answer}}}} into real questions"
+        );
+        assert!(!SCHEMA.contains("{{blank}}"));
+        let example = SCHEMA
+            .lines()
+            .find(|l| l.contains("\"type\":\"cloze\""))
+            .unwrap();
+        let (items, _) = parse_candidates(&format!("[{}]", example.replace("\"...\"", "\"x\"")));
+        assert_eq!(
+            items.len(),
+            1,
+            "the schema's own cloze example is a valid question: {example}"
         );
     }
 }

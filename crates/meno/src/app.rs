@@ -747,21 +747,43 @@ impl App {
     }
 
     fn answer_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Char('f') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.flag_while_answering();
+            return;
+        }
         let Some(run) = self.run_mut() else { return };
         let Phase::Answer(a) = &mut run.phase else {
             return;
         };
         let kind = run.items[run.idx].draft.kind.clone();
+        let endless = run.kind == RunKind::Endless;
+        // Endless sessions flow on their own, so a stray Enter (say, a second
+        // press after a correct answer auto-advanced) must never submit an empty
+        // answer. Ctrl-G is the deliberate "I don't know".
+        let give_up = endless
+            && key.code == KeyCode::Char('g')
+            && key.modifiers.contains(KeyModifiers::CONTROL);
         let mut submit: Option<Given> = None;
         match &kind {
             Kind::Short { .. } => {
-                if key.code == KeyCode::Enter {
+                if give_up {
                     submit = Some(Given::Text(a.input.value().to_string()));
+                } else if key.code == KeyCode::Enter {
+                    if !endless || !a.input.value().trim().is_empty() {
+                        submit = Some(Given::Text(a.input.value().to_string()));
+                    }
                 } else {
                     a.input.handle(key);
                 }
             }
             Kind::Cloze => match key.code {
+                KeyCode::Char('g') if give_up => {
+                    submit = Some(Given::Blanks(
+                        a.blanks.iter().map(|b| b.value().to_string()).collect(),
+                    ));
+                }
+                KeyCode::Enter
+                    if endless && a.blanks.iter().all(|b| b.value().trim().is_empty()) => {}
                 KeyCode::Enter => {
                     if a.cur + 1 < a.blanks.len() {
                         a.cur += 1;
@@ -884,6 +906,19 @@ impl App {
     }
 
     fn feedback_key(&mut self, key: KeyEvent) {
+        // While a correct answer in an endless session is about to move on by
+        // itself, keys do nothing. People keep typing (or pressing Enter) through
+        // this moment, and an `n` or `x` meant for the next answer must not mark
+        // or flag this one.
+        if self.cfg.study.endless_auto_advance_ms > 0 {
+            if let Screen::Run(r) = &self.screen {
+                if r.kind == RunKind::Endless
+                    && matches!(&r.phase, Phase::Feedback(fb) if fb.verdict == Some(true))
+                {
+                    return;
+                }
+            }
+        }
         let Some(run) = self.run_mut() else { return };
         let item_id = run.item().id;
         let Phase::Feedback(fb) = &mut run.phase else {
@@ -898,6 +933,19 @@ impl App {
             KeyCode::Char('x') => self.toggle_flag(item_id),
             KeyCode::Enter | KeyCode::Char(' ') if fb.verdict.is_some() => self.advance_test(),
             _ => {}
+        }
+    }
+
+    /// Ctrl-F: flag the question being answered. In an endless session it is
+    /// then skipped, with nothing recorded, since it is the question that is wrong.
+    fn flag_while_answering(&mut self) {
+        let Some(run) = self.run_mut() else { return };
+        let id = run.item().id;
+        self.toggle_flag(id);
+        let skip = matches!(&self.screen, Screen::Run(r) if r.kind == RunKind::Endless && r.item().flagged);
+        if skip {
+            self.maybe_generate();
+            self.present_next();
         }
     }
 
@@ -2188,6 +2236,10 @@ mod endless_tests {
         fn code(&mut self, k: KeyCode) {
             self.app.on_key(KeyEvent::new(k, KeyModifiers::NONE));
         }
+        fn ctrl(&mut self, c: char) {
+            self.app
+                .on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        }
         fn run(&self) -> &Run {
             match &self.app.screen {
                 Screen::Run(r) => r,
@@ -2473,13 +2525,8 @@ mod endless_tests {
         let gen = r#"[{"type":"short","question":"Fresh one?","answers":["f1"]}]"#;
         let mut e = start(1, 1, vec!["[]", gen, GOOD]);
         e.job(); // empty batch
-                 // Flag the only question: nothing is left to ask.
-        for c in e.right_answer().chars() {
-            e.key(c);
-        }
-        e.code(KeyCode::Enter);
-        e.key('x');
-        e.code(KeyCode::Enter);
+                 // Flag the only question while answering it: nothing is left to ask.
+        e.ctrl('f');
         assert!(matches!(&e.run().phase, Phase::Waiting));
         assert!(e.text().contains("Writing more questions"), "{}", e.text());
         // Answering is impossible, but Esc still works and the screen renders.
@@ -2531,5 +2578,181 @@ mod endless_tests {
         assert!(matches!(&e.run().phase, Phase::Feedback(_)));
         e.code(KeyCode::Enter);
         assert!(matches!(&e.run().phase, Phase::Answer(_)));
+    }
+}
+
+#[cfg(test)]
+mod endless_enter_tests {
+    use super::*;
+    use crate::jobs::Event;
+    use meno_core::format::parse_deck;
+    use meno_core::llm::FakeLlm;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    fn app(deck: &str, auto_ms: u64) -> App {
+        let (tx, _rx) = channel::<Event>();
+        let llm = Arc::new(FakeLlm::ok([]));
+        let factory: LlmFactory = Box::new(move |_| llm.clone() as Arc<dyn Llm>);
+        let mut store = Store::open_in_memory().unwrap();
+        store.import_deck(&parse_deck(deck).unwrap()).unwrap();
+        let mut cfg = Config::default();
+        cfg.generation.count = 0;
+        cfg.study.endless_auto_advance_ms = auto_ms;
+        let mut a = App::new(store, cfg, None, Jobs::new(tx), factory).unwrap();
+        a.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        a
+    }
+
+    fn key(a: &mut App, c: KeyCode) {
+        a.on_key(KeyEvent::new(c, KeyModifiers::NONE));
+    }
+    fn typ(a: &mut App, s: &str) {
+        for c in s.chars() {
+            key(a, KeyCode::Char(c));
+        }
+    }
+    fn ctrl(a: &mut App, c: char) {
+        a.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
+    fn tick_past_pause(a: &mut App) {
+        a.on_event(Event::Tick); // starts the pause
+        std::thread::sleep(Duration::from_millis(8));
+        a.on_event(Event::Tick); // pause over
+    }
+    fn run(a: &App) -> &Run {
+        match &a.screen {
+            Screen::Run(r) => r,
+            _ => panic!("not in a run"),
+        }
+    }
+    fn recorded(a: &App) -> usize {
+        a.store.session_summary(1).unwrap().total
+    }
+
+    const TWO: &str = "# Deck: D\n\nQ: q1?\nA: a1\n\nQ: q2?\nA: a2\n";
+
+    #[test]
+    fn enter_and_other_keys_do_nothing_while_a_correct_answer_auto_advances() {
+        let mut a = app(TWO, 5);
+        typ(&mut a, "a1");
+        key(&mut a, KeyCode::Enter); // submit
+        assert!(matches!(run(&a).phase, Phase::Feedback(_)));
+        // The habitual second Enter, plus keys that would otherwise override or flag.
+        key(&mut a, KeyCode::Enter);
+        key(&mut a, KeyCode::Char(' '));
+        key(&mut a, KeyCode::Char('n'));
+        key(&mut a, KeyCode::Char('x'));
+        let Phase::Feedback(fb) = &run(&a).phase else {
+            panic!("should still be showing feedback")
+        };
+        assert_eq!(
+            fb.verdict,
+            Some(true),
+            "`n` did not mark the correct answer wrong"
+        );
+        assert!(!run(&a).item().flagged, "`x` did not flag it");
+        assert_eq!(
+            recorded(&a),
+            0,
+            "nothing was advanced or recorded by those keys"
+        );
+        // It moves on by itself.
+        tick_past_pause(&mut a);
+        assert!(matches!(run(&a).phase, Phase::Answer(_)));
+        assert_eq!(run(&a).item().draft.prompt, "q2?");
+        assert_eq!(recorded(&a), 1);
+    }
+
+    #[test]
+    fn a_late_enter_on_the_next_question_does_not_submit_an_empty_answer() {
+        let mut a = app(TWO, 5);
+        typ(&mut a, "a1");
+        key(&mut a, KeyCode::Enter);
+        tick_past_pause(&mut a); // auto-advanced to q2 before the user's second Enter
+        key(&mut a, KeyCode::Enter); // the stray Enter
+        key(&mut a, KeyCode::Enter);
+        assert!(
+            matches!(run(&a).phase, Phase::Answer(_)),
+            "still waiting for a real answer"
+        );
+        assert_eq!(recorded(&a), 1, "no empty answer was recorded for q2");
+        assert_eq!(run(&a).item().draft.prompt, "q2?");
+        // A real answer afterwards works normally.
+        typ(&mut a, "a2");
+        key(&mut a, KeyCode::Enter);
+        assert!(matches!(&run(&a).phase, Phase::Feedback(fb) if fb.verdict == Some(true)));
+    }
+
+    #[test]
+    fn a_wrong_answer_still_waits_for_enter() {
+        let mut a = app(TWO, 5);
+        typ(&mut a, "nope");
+        key(&mut a, KeyCode::Enter);
+        tick_past_pause(&mut a);
+        assert!(
+            matches!(&run(&a).phase, Phase::Feedback(fb) if fb.verdict == Some(false)),
+            "never auto-advances"
+        );
+        key(&mut a, KeyCode::Char('y')); // overriding a wrong mark still works
+        assert!(matches!(&run(&a).phase, Phase::Feedback(fb) if fb.verdict == Some(true)));
+    }
+
+    #[test]
+    fn ctrl_g_is_the_deliberate_i_dont_know() {
+        let mut a = app(TWO, 5);
+        ctrl(&mut a, 'g');
+        let Phase::Feedback(fb) = &run(&a).phase else {
+            panic!("expected feedback")
+        };
+        assert_eq!(
+            fb.verdict,
+            Some(false),
+            "counted as wrong, with the answer shown"
+        );
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(recorded(&a), 1);
+    }
+
+    #[test]
+    fn empty_cloze_answers_are_ignored_too_and_ctrl_g_works_there() {
+        let mut a = app("# Deck: D\n\nC: {{one}} and {{two}}.\n", 5);
+        key(&mut a, KeyCode::Enter);
+        key(&mut a, KeyCode::Enter);
+        key(&mut a, KeyCode::Enter);
+        assert!(
+            matches!(run(&a).phase, Phase::Answer(_)),
+            "nothing submitted"
+        );
+        assert_eq!(recorded(&a), 0);
+        ctrl(&mut a, 'g');
+        assert!(matches!(&run(&a).phase, Phase::Feedback(fb) if fb.verdict == Some(false)));
+    }
+
+    #[test]
+    fn with_auto_advance_off_enter_moves_on_as_before() {
+        let mut a = app(TWO, 0);
+        typ(&mut a, "a1");
+        key(&mut a, KeyCode::Enter);
+        key(&mut a, KeyCode::Char('x')); // keys work again when nothing auto-advances
+        assert!(run(&a).item().flagged);
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(run(&a).item().draft.prompt, "q2?");
+    }
+
+    #[test]
+    fn ctrl_f_flags_and_skips_the_question_without_recording_an_answer() {
+        let mut a = app(TWO, 5);
+        ctrl(&mut a, 'f');
+        assert_eq!(recorded(&a), 0, "a broken question is not held against you");
+        assert_eq!(run(&a).item().draft.prompt, "q2?", "moved straight on");
+        assert!(a.store.items(1).unwrap()[0].flagged);
+        // And it never comes back.
+        for _ in 0..4 {
+            typ(&mut a, "a2");
+            key(&mut a, KeyCode::Enter);
+            tick_past_pause(&mut a);
+            assert_eq!(run(&a).item().draft.prompt, "q2?");
+        }
     }
 }
