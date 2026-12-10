@@ -31,20 +31,55 @@ fn trigrams(s: &str) -> HashSet<String> {
     padded.windows(3).map(|w| w.iter().collect()).collect()
 }
 
-/// Jaccard similarity of character trigrams, 0.0 to 1.0.
-pub fn similarity(a: &str, b: &str) -> f64 {
-    let (ta, tb) = (trigrams(a), trigrams(b));
-    let union = ta.union(&tb).count();
+fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+    let union = a.union(b).count();
     if union == 0 {
         return 1.0;
     }
-    ta.intersection(&tb).count() as f64 / union as f64
+    a.intersection(b).count() as f64 / union as f64
 }
 
-/// The most similar existing item's score.
-fn max_similarity(item: &ItemDraft, others: &[String]) -> f64 {
-    let t = item_text(item);
-    others.iter().map(|o| similarity(&t, o)).fold(0.0, f64::max)
+/// Jaccard similarity of character trigrams, 0.0 to 1.0.
+pub fn similarity(a: &str, b: &str) -> f64 {
+    jaccard(&trigrams(a), &trigrams(b))
+}
+
+/// The deck's questions with each one's trigrams worked out once, so checking a
+/// candidate costs one pass over them instead of re-normalising every text.
+struct Known {
+    items: Vec<ItemDraft>,
+    grams: Vec<HashSet<String>>,
+}
+
+impl Known {
+    fn new(items: &[ItemDraft]) -> Self {
+        Known {
+            grams: items.iter().map(|i| trigrams(&item_text(i))).collect(),
+            items: items.to_vec(),
+        }
+    }
+
+    fn push(&mut self, item: ItemDraft) {
+        self.grams.push(trigrams(&item_text(&item)));
+        self.items.push(item);
+    }
+
+    /// How similar `item` is to each known question, in order.
+    fn scores(&self, item: &ItemDraft) -> Vec<f64> {
+        let grams = trigrams(&item_text(item));
+        self.grams.iter().map(|k| jaccard(&grams, k)).collect()
+    }
+
+    /// The questions closest to whatever `scores` was computed for, closest first.
+    fn nearest(&self, scores: &[f64]) -> Vec<&ItemDraft> {
+        let mut order: Vec<usize> = (0..self.items.len()).collect();
+        order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+        order
+            .into_iter()
+            .take(NEIGHBOURS)
+            .map(|i| &self.items[i])
+            .collect()
+    }
 }
 
 // ---------------------------------------------------------------- parsing
@@ -281,21 +316,6 @@ struct Scores {
 /// How many of the closest existing questions the verifier is shown.
 const NEIGHBOURS: usize = 4;
 
-/// The existing items most similar to `item` by text, closest first.
-fn nearest<'a>(item: &ItemDraft, known: &'a [ItemDraft]) -> Vec<&'a ItemDraft> {
-    let t = item_text(item);
-    let mut scored: Vec<(f64, &ItemDraft)> = known
-        .iter()
-        .map(|k| (similarity(&t, &item_text(k)), k))
-        .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    scored
-        .into_iter()
-        .take(NEIGHBOURS)
-        .map(|(_, k)| k)
-        .collect()
-}
-
 /// The verifier's decision on one candidate.
 enum Review {
     Pass,
@@ -374,13 +394,13 @@ pub fn generate(
     let (candidates, malformed) = parse_candidates(&reply);
     report.malformed = malformed;
 
-    let mut known: Vec<ItemDraft> = req.existing.to_vec();
+    let mut known = Known::new(req.existing);
     for cand in candidates {
         if report.accepted.len() >= req.count {
             break;
         }
-        let seen: Vec<String> = known.iter().map(item_text).collect();
-        let dup = max_similarity(&cand, &seen);
+        let scores = known.scores(&cand);
+        let dup = scores.iter().copied().fold(0.0, f64::max);
         if dup >= cfg.duplicate_threshold {
             report.rejected.push(Rejected {
                 item: cand,
@@ -388,7 +408,7 @@ pub fn generate(
             });
             continue;
         }
-        let neighbours = nearest(&cand, &known);
+        let neighbours = known.nearest(&scores);
         match verify(llm, &cand, &neighbours, cfg.min_score)? {
             Review::Reject(reason) => report.rejected.push(Rejected { item: cand, reason }),
             Review::Pass => {

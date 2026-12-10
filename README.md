@@ -175,4 +175,4 @@ nix flake check                              # includes the sandboxed package bu
 cargo test -p meno-core --test live_llm -- --ignored --nocapture
 ```
 
-Layout: `crates/meno-core` (format, SQLite store, FSRS, grading, LLM client, generation, stats; no UI) and `crates/meno` (ratatui front-end and CLI). Domain terms are in `GLOSSARY.md`; decisions in `docs/adr/`.
+Layout: `crates/meno-core` (format, SQLite store, FSRS, grading, LLM client, generation, endless engine, TeX, stats; no UI) and `crates/meno` (ratatui front-end and CLI: `app/` holds state and keys per screen, `ui/` the drawing). Domain terms are in `GLOSSARY.md`; decisions in `docs/adr/`.
