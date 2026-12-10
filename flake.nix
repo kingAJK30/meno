@@ -12,6 +12,8 @@
         version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
         src = pkgs.lib.cleanSource ./.;
         cargoLock.lockFile = ./Cargo.lock;
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.sqlite ];
         cargoBuildFlags = [ "-p" "meno" ];
         cargoTestFlags = [ "--workspace" ];
         meta = {
@@ -38,7 +40,7 @@
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [ cargo rustc clippy rustfmt rust-analyzer cargo-watch ];
+          packages = with pkgs; [ cargo rustc clippy rustfmt rust-analyzer cargo-watch pkg-config sqlite ];
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };
       });
