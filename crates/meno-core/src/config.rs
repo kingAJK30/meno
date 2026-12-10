@@ -71,6 +71,9 @@ pub struct StudyConfig {
     pub test_length: usize,
     /// Ask "how sure are you?" after each test answer, before showing the result.
     pub ask_confidence: bool,
+    /// Endless sessions: milliseconds before a correct answer moves on by
+    /// itself. 0 waits for Enter.
+    pub endless_auto_advance_ms: u64,
 }
 
 impl Default for StudyConfig {
@@ -81,6 +84,7 @@ impl Default for StudyConfig {
             interleave: true,
             test_length: 20,
             ask_confidence: true,
+            endless_auto_advance_ms: 700,
         }
     }
 }

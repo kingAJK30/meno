@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use meno_core::config::Config;
+use meno_core::endless::{Baseline, Improvement, Stream};
 use meno_core::grade::{grade_given, Given, Verdict};
 use meno_core::llm::Llm;
 use meno_core::model::{ItemDraft, Kind};
@@ -16,7 +17,17 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::files;
 use crate::input::TextInput;
 use crate::jobs::{Event, GenerateJob, JobResult, Jobs, LlmFactory};
+use crate::picker::{FilePicker, Outcome as PickOutcome};
 use crate::settings::{self, SettingsView};
+
+/// A missed question in an endless session returns after this many answers.
+const ENDLESS_RETRY_GAP: usize = 4;
+/// Request more generated questions when fewer than this are waiting.
+const ENDLESS_BUFFER_LOW: usize = 2;
+/// After a failed generation, wait this many answers before trying again.
+const ENDLESS_PAUSE_AFTER_FAILURE: usize = 10;
+/// After a generation that yielded nothing usable, wait this many answers.
+const ENDLESS_PAUSE_AFTER_EMPTY: usize = 3;
 
 // ------------------------------------------------------------------ state
 
@@ -45,6 +56,8 @@ pub struct DeckView {
 pub enum RunKind {
     Test,
     Cards,
+    /// An open-ended mix of the deck's questions and generated ones.
+    Endless,
 }
 
 pub struct AnswerState {
@@ -63,6 +76,8 @@ pub struct Feedback {
     pub explanation: Option<String>,
     pub explaining: bool,
     pub token: u64,
+    /// Endless sessions: when a correct answer moves on by itself.
+    pub auto_at: Option<std::time::Instant>,
 }
 
 pub enum Phase {
@@ -71,6 +86,17 @@ pub enum Phase {
     Feedback(Feedback),
     Front,
     Back,
+    /// Endless: nothing ready to ask yet; waiting for generated questions.
+    Waiting,
+}
+
+/// Extra state for endless sessions.
+pub struct EndlessState {
+    pub stream: Stream,
+    /// A generation job is running.
+    pub generating: bool,
+    /// Do not ask the model for more before this many answers have been given.
+    pub paused_until: usize,
 }
 
 pub struct Run {
@@ -83,6 +109,7 @@ pub struct Run {
     pub phase: Phase,
     pub answered: usize,
     pub correct: usize,
+    pub endless: Option<Box<EndlessState>>,
 }
 
 impl Run {
@@ -98,6 +125,10 @@ pub struct Results {
     pub missed: Vec<Item>,
     pub deck_id: Option<DeckId>,
     pub generating: bool,
+    /// Endless sessions: how the learner improved.
+    pub improvement: Option<Improvement>,
+    /// Endless sessions: questions generated and kept in the deck.
+    pub generated_kept: usize,
 }
 
 pub enum Screen {
@@ -111,7 +142,6 @@ pub enum Screen {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Purpose {
-    Import,
     Export(DeckId),
     ExportAnki(DeckId),
     TestTag(DeckId),
@@ -122,6 +152,7 @@ pub enum Purpose {
 }
 
 pub enum Modal {
+    FilePicker(Box<FilePicker>),
     Prompt {
         title: String,
         input: TextInput,
@@ -155,6 +186,8 @@ pub struct App {
     scheduler: Scheduler,
     rng: fastrand::Rng,
     next_token: u64,
+    /// Where the file picker opens: the folder of the last import, else the working directory.
+    pub import_dir: PathBuf,
 }
 
 fn answer_state_for(item: &Item) -> AnswerState {
@@ -216,6 +249,7 @@ impl App {
             scheduler,
             rng: fastrand::Rng::new(),
             next_token: 0,
+            import_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         };
         app.show_library(0)?;
         Ok(app)
@@ -291,6 +325,7 @@ impl App {
                 if self.running_jobs > 0 {
                     self.spinner = self.spinner.wrapping_add(1);
                 }
+                self.tick_auto_advance();
             }
             Event::Job(j) => self.on_job(j),
         }
@@ -345,16 +380,18 @@ impl App {
                 let name = lib.rows[lib.sel].deck.name.clone();
                 self.start_cards(vec![id], name);
             }
+            KeyCode::Char('n') if n > 0 => {
+                let id = lib.rows[lib.sel].deck.id;
+                self.start_endless(id);
+            }
             KeyCode::Char('F') => {
                 let ids: Vec<DeckId> = lib.rows.iter().map(|r| r.deck.id).collect();
                 self.start_cards(ids, "All decks (interleaved)".into());
             }
             KeyCode::Char('i') => {
-                self.modal = Some(Modal::Prompt {
-                    title: "Import deck file (.txt, .csv, .tsv)".into(),
-                    input: TextInput::default(),
-                    purpose: Purpose::Import,
-                });
+                self.modal = Some(Modal::FilePicker(Box::new(FilePicker::new(
+                    &self.import_dir,
+                ))));
             }
             KeyCode::Char('D') if n > 0 => {
                 let row = &lib.rows[lib.sel];
@@ -390,6 +427,7 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') if n > 0 => dv.sel = (sel + 1) % n,
             KeyCode::Up | KeyCode::Char('k') if n > 0 => dv.sel = (sel + n - 1) % n,
             KeyCode::Char('t') => self.start_test(deck_id, None),
+            KeyCode::Char('n') => self.start_endless(deck_id),
             KeyCode::Char('T') => {
                 self.modal = Some(Modal::Prompt {
                     title: "Test only items tagged (blank = all)".into(),
@@ -470,6 +508,11 @@ impl App {
             Modal::Help => {
                 // Any key closes help.
             }
+            Modal::FilePicker(mut picker) => match picker.handle_key(key) {
+                PickOutcome::Continue => self.modal = Some(Modal::FilePicker(picker)),
+                PickOutcome::Cancel => {}
+                PickOutcome::Chosen(path) => self.import_path(&path),
+            },
             Modal::Prompt {
                 title,
                 mut input,
@@ -494,27 +537,28 @@ impl App {
         }
     }
 
-    fn submit_prompt(&mut self, purpose: Purpose, value: String) {
-        match purpose {
-            Purpose::Import => {
-                if value.is_empty() {
-                    return;
-                }
-                let path = files::expand(&value);
-                match files::import_file(&mut self.store, &path, None) {
-                    Ok((id, name, n)) => {
-                        self.set_status(format!("Imported \"{name}\": {n} questions"));
-                        let r = self.show_library(0);
-                        self.report(r);
-                        if let Screen::Library(lib) = &mut self.screen {
-                            if let Some(i) = lib.rows.iter().position(|r| r.deck.id == id) {
-                                lib.sel = i;
-                            }
-                        }
+    /// Import a chosen deck file and show it in the library.
+    fn import_path(&mut self, path: &std::path::Path) {
+        if let Some(dir) = path.parent() {
+            self.import_dir = dir.to_path_buf();
+        }
+        match files::import_file(&mut self.store, path, None) {
+            Ok((id, name, n)) => {
+                self.set_status(format!("Imported \"{name}\": {n} questions"));
+                let r = self.show_library(0);
+                self.report(r);
+                if let Screen::Library(lib) = &mut self.screen {
+                    if let Some(i) = lib.rows.iter().position(|r| r.deck.id == id) {
+                        lib.sel = i;
                     }
-                    Err(e) => self.set_error(format!("{e:#}")),
                 }
             }
+            Err(e) => self.set_error(format!("{e:#}")),
+        }
+    }
+
+    fn submit_prompt(&mut self, purpose: Purpose, value: String) {
+        match purpose {
             Purpose::Export(deck) => {
                 if value.is_empty() {
                     return;
@@ -660,6 +704,7 @@ impl App {
             phase,
             answered: 0,
             correct: 0,
+            endless: None,
         }));
     }
 
@@ -673,7 +718,10 @@ impl App {
     fn run_key(&mut self, key: KeyEvent) {
         let Some(run) = self.run_mut() else { return };
         if key.code == KeyCode::Esc {
-            if run.answered == 0 {
+            if run.kind == RunKind::Endless {
+                // Ending an endless session is the normal way out: no confirmation.
+                self.finish_run();
+            } else if run.answered == 0 {
                 let deck = run.deck_id;
                 self.back_to(deck);
             } else {
@@ -694,6 +742,7 @@ impl App {
                 }
             }
             Phase::Back => self.card_back_key(key),
+            Phase::Waiting => {}
         }
     }
 
@@ -746,7 +795,8 @@ impl App {
             },
         }
         if let Some(given) = submit {
-            if self.cfg.study.ask_confidence {
+            let endless = matches!(&self.screen, Screen::Run(r) if r.kind == RunKind::Endless);
+            if self.cfg.study.ask_confidence && !endless {
                 if let Some(run) = self.run_mut() {
                     run.phase = Phase::Confidence(given);
                 }
@@ -792,6 +842,7 @@ impl App {
             explanation: item.explanation.clone(),
             explaining: false,
             token,
+            auto_at: None,
         };
         if verdict == Verdict::Ambiguous {
             fb.judging = true;
@@ -855,6 +906,13 @@ impl App {
         let item = &mut run.items[run.idx];
         item.flagged = !item.flagged;
         let flagged = item.flagged;
+        if let Some(e) = &mut run.endless {
+            if flagged {
+                e.stream.exclude(item_id);
+            } else {
+                e.stream.include(item_id);
+            }
+        }
         let r = self
             .store
             .set_flagged(item_id, flagged)
@@ -881,7 +939,11 @@ impl App {
         let input = ReviewInput {
             item: run.items[run.idx].id,
             session: Some(run.session),
-            mode: Mode::Test,
+            mode: if run.kind == RunKind::Endless {
+                Mode::Endless
+            } else {
+                Mode::Test
+            },
             rating,
             correct,
             answer: Some(given_text(&run.items[run.idx].draft, &fb.given)),
@@ -897,6 +959,9 @@ impl App {
         };
         run.answered += 1;
         run.correct += usize::from(correct);
+        if let Some(e) = &mut run.endless {
+            e.stream.record(&run.items[run.idx], correct);
+        }
         self.next_item();
     }
 
@@ -943,6 +1008,11 @@ impl App {
 
     fn next_item(&mut self) {
         let Some(run) = self.run_mut() else { return };
+        if run.kind == RunKind::Endless {
+            self.maybe_generate();
+            self.present_next();
+            return;
+        }
         run.idx += 1;
         if run.idx >= run.items.len() {
             self.finish_run();
@@ -966,12 +1036,22 @@ impl App {
             run.deck_id,
             run.answered,
         );
+        let improvement = run.endless.as_ref().map(|e| e.stream.improvement());
+        let generated_kept = run
+            .endless
+            .as_ref()
+            .map_or(0, |e| e.stream.generated_total());
         let summary = self.store.finish_session(session, Utc::now());
-        let missed = self.store.missed_items(session);
-        let (Some(summary), Some(missed)) = (
-            self.report(summary.map_err(Into::into)),
-            self.report(missed.map_err(Into::into)),
-        ) else {
+        let missed = match &improvement {
+            // Endless: what is still wrong at the end, not everything ever missed.
+            Some(imp) => imp
+                .still_wrong
+                .iter()
+                .filter_map(|id| self.store.item(*id).ok().flatten())
+                .collect::<Vec<_>>(),
+            None => self.store.missed_items(session).unwrap_or_default(),
+        };
+        let Some(summary) = self.report(summary.map_err(Into::into)) else {
             self.back_to(deck_id);
             return;
         };
@@ -993,7 +1073,147 @@ impl App {
             missed,
             deck_id,
             generating,
+            improvement,
+            generated_kept,
         }));
+    }
+
+    // ------------------------------------------------------------ endless
+
+    fn start_endless(&mut self, deck: DeckId) {
+        let name = self
+            .store
+            .decks()
+            .ok()
+            .and_then(|ds| ds.into_iter().find(|d| d.id == deck))
+            .map(|d| d.name)
+            .unwrap_or_default();
+        let r = self
+            .store
+            .endless_pool(&[deck], Utc::now(), &mut self.rng)
+            .map_err(anyhow::Error::from);
+        let Some(pool) = self.report(r) else { return };
+        if pool.is_empty() {
+            self.set_error("This deck has no questions to start from");
+            return;
+        }
+        let r = self
+            .store
+            .start_session(Mode::Endless, &[deck], Utc::now())
+            .map_err(anyhow::Error::from);
+        let Some(session) = self.report(r) else {
+            return;
+        };
+        let stream = Stream::new(
+            pool,
+            ENDLESS_RETRY_GAP,
+            fastrand::Rng::with_seed(self.rng.u64(..)),
+        );
+        self.screen = Screen::Run(Box::new(Run {
+            kind: RunKind::Endless,
+            title: format!("Endless: {name}"),
+            deck_id: Some(deck),
+            items: vec![],
+            idx: 0,
+            session,
+            phase: Phase::Waiting,
+            answered: 0,
+            correct: 0,
+            endless: Some(Box::new(EndlessState {
+                stream,
+                generating: false,
+                paused_until: 0,
+            })),
+        }));
+        self.present_next();
+        self.maybe_generate();
+    }
+
+    /// Pull the next question out of the stream, or wait for generation.
+    fn present_next(&mut self) {
+        let Screen::Run(run) = &mut self.screen else {
+            return;
+        };
+        let Some(e) = &mut run.endless else { return };
+        match e.stream.next_question() {
+            None => run.phase = Phase::Waiting,
+            Some(item) => {
+                if !e.stream.has_baseline(item.id) {
+                    let state = self.store.memory_state(item.id).ok().flatten();
+                    e.stream.set_baseline(
+                        item.id,
+                        Baseline {
+                            was_new: state.is_none(),
+                            was_weak: state.is_some_and(|s| s.lapses > 0),
+                        },
+                    );
+                }
+                run.phase = Phase::Answer(answer_state_for(&item));
+                run.items.push(item);
+                run.idx = run.items.len() - 1;
+            }
+        }
+    }
+
+    /// Keep a few generated questions ahead of the learner, without ever
+    /// making them wait: generation runs in the background and a failure just
+    /// means carrying on with the deck's own questions.
+    fn maybe_generate(&mut self) {
+        let count = self.cfg.generation.count;
+        let Screen::Run(run) = &mut self.screen else {
+            return;
+        };
+        let (Some(e), Some(deck)) = (&mut run.endless, run.deck_id) else {
+            return;
+        };
+        if count == 0
+            || e.generating
+            || run.answered < e.paused_until
+            || e.stream.generated_ready() >= ENDLESS_BUFFER_LOW
+        {
+            return;
+        }
+        e.generating = true;
+        let misses = e.stream.recent_misses(8);
+        let name = run.title.trim_start_matches("Endless: ").to_string();
+        let existing = self.store.deck_drafts(deck).unwrap_or_default();
+        self.running_jobs += 1;
+        self.jobs.generate(
+            self.llm.clone(),
+            &self.cfg,
+            GenerateJob {
+                deck,
+                deck_name: name,
+                existing,
+                misses,
+                count,
+                endless: true,
+            },
+        );
+    }
+
+    /// Move a correct answer along by itself after a short pause.
+    fn tick_auto_advance(&mut self) {
+        let ms = self.cfg.study.endless_auto_advance_ms;
+        let Screen::Run(run) = &mut self.screen else {
+            return;
+        };
+        if run.kind != RunKind::Endless || ms == 0 {
+            return;
+        }
+        let Phase::Feedback(fb) = &mut run.phase else {
+            return;
+        };
+        if fb.verdict != Some(true) || fb.judging {
+            fb.auto_at = None;
+            return;
+        }
+        let due = *fb.auto_at.get_or_insert_with(|| {
+            std::time::Instant::now() + std::time::Duration::from_millis(ms)
+        });
+        if std::time::Instant::now() >= due {
+            self.advance_test();
+        }
     }
 
     // --------------------------------------------------------- generation
@@ -1026,6 +1246,7 @@ impl App {
                 existing,
                 misses,
                 count,
+                endless: false,
             },
         );
         true
@@ -1038,27 +1259,69 @@ impl App {
                 deck,
                 deck_name,
                 report,
+                endless,
             } => {
                 if let Screen::Results(r) = &mut self.screen {
                     r.generating = false;
                 }
+                // Is the session that asked for these still running?
+                let live = endless && matches!(&self.screen, Screen::Run(r) if r.endless.is_some());
+                if live {
+                    if let Screen::Run(run) = &mut self.screen {
+                        if let Some(e) = &mut run.endless {
+                            e.generating = false;
+                        }
+                    }
+                }
                 match report {
+                    Err(e) if live => {
+                        if let Screen::Run(run) = &mut self.screen {
+                            if let Some(es) = &mut run.endless {
+                                es.paused_until = run.answered + ENDLESS_PAUSE_AFTER_FAILURE;
+                            }
+                        }
+                        self.set_error(format!(
+                            "Model unavailable ({e}). Carrying on with the deck's own questions."
+                        ));
+                    }
                     Err(e) => self.set_error(format!("Generation skipped: {e}")),
                     Ok(rep) => {
-                        let mut added = 0;
+                        let mut added = Vec::new();
                         for item in &rep.accepted {
                             let r = self
                                 .store
                                 .add_item(deck, item, Source::Ai)
-                                .map_err(anyhow::Error::from);
-                            if self.report(r).is_some() {
-                                added += 1;
+                                .map_err(anyhow::Error::from)
+                                .and_then(|id| Ok(self.store.item(id)?));
+                            if let Some(Some(it)) = self.report(r) {
+                                added.push(it);
                             }
                         }
                         let rejected = rep.rejected.len() + rep.malformed;
-                        self.set_status(format!("Added {added} AI questions to \"{deck_name}\" ({rejected} rejected by the quality gate)"));
-                        if matches!(self.screen, Screen::Deck(_) | Screen::Library(_)) {
-                            self.refresh_current();
+                        if live {
+                            // Silent: the questions simply start appearing.
+                            let none_usable = added.is_empty();
+                            if let Screen::Run(run) = &mut self.screen {
+                                if let Some(e) = &mut run.endless {
+                                    e.stream.push_generated(added);
+                                    if none_usable {
+                                        // Everything was rejected: back off rather than hammer the model.
+                                        e.paused_until = run.answered + ENDLESS_PAUSE_AFTER_EMPTY;
+                                    }
+                                }
+                            }
+                            let waiting = matches!(&self.screen, Screen::Run(r) if matches!(r.phase, Phase::Waiting));
+                            if waiting {
+                                self.present_next();
+                            }
+                            // Nothing usable came back: try again rather than starve.
+                            self.maybe_generate();
+                        } else {
+                            let n = added.len();
+                            self.set_status(format!("Added {n} new questions to \"{deck_name}\" ({rejected} rejected by the quality gate)"));
+                            if matches!(self.screen, Screen::Deck(_) | Screen::Library(_)) {
+                                self.refresh_current();
+                            }
                         }
                     }
                 }
@@ -1314,28 +1577,6 @@ mod tests {
     }
 
     #[test]
-    fn imports_a_deck_through_the_prompt() {
-        let mut h = harness("", no_gen(), vec![]);
-        assert!(h.text().contains("No decks yet"));
-        let dir = std::env::temp_dir().join(format!("meno-app-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("bio.txt");
-        std::fs::write(&file, DECK).unwrap();
-        h.key('i');
-        h.type_str(file.to_str().unwrap());
-        h.code(KeyCode::Enter);
-        assert!(h.app.modal.is_none());
-        assert!(h.text().contains("Bio"), "{}", h.text());
-        assert!(h.app.status.as_ref().unwrap().text.contains("Imported"));
-        // A bad path reports an error and stays usable.
-        h.key('i');
-        h.type_str("/nonexistent/x.txt");
-        h.code(KeyCode::Enter);
-        assert!(h.app.status.as_ref().unwrap().error);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
     fn correct_test_answer_with_high_confidence_is_recorded_as_easy() {
         let mut h = harness(DECK, no_gen(), vec![]);
         h.code(KeyCode::Enter); // open deck
@@ -1486,7 +1727,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .text
-            .contains("Added 1 AI questions"));
+            .contains("Added 1 new questions"));
         assert!(matches!(&h.app.screen, Screen::Results(r) if !r.generating));
         let seen = h.llm.seen.lock().unwrap();
         assert!(
@@ -1892,5 +2133,403 @@ mod offline_tests {
         assert_eq!(app.running_jobs, 0, "no stuck spinner");
         assert!(matches!(&app.screen, Screen::Results(r) if !r.generating));
         assert_eq!(app.store.items(1).unwrap().len(), 1, "deck unchanged");
+    }
+}
+
+#[cfg(test)]
+mod endless_tests {
+    use super::*;
+    use crate::jobs::Event;
+    use meno_core::format::parse_deck;
+    use meno_core::llm::FakeLlm;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use std::sync::mpsc::{channel, Receiver};
+    use std::time::Duration;
+
+    const GOOD: &str = r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#;
+
+    struct E {
+        app: App,
+        rx: Receiver<Event>,
+        llm: Arc<FakeLlm>,
+    }
+
+    fn deck_text(n: usize) -> String {
+        let mut s = String::from("# Deck: D\n");
+        for i in 1..=n {
+            s.push_str(&format!("\nQ: q{i}?\nA: a{i}\n"));
+        }
+        s
+    }
+
+    fn start(n: usize, gen_count: usize, replies: Vec<&'static str>) -> E {
+        let (tx, rx) = channel();
+        let llm = Arc::new(FakeLlm::ok(replies));
+        let l2 = llm.clone();
+        let factory: LlmFactory = Box::new(move |_| l2.clone() as Arc<dyn Llm>);
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .import_deck(&parse_deck(&deck_text(n)).unwrap())
+            .unwrap();
+        let mut cfg = Config::default();
+        cfg.generation.count = gen_count;
+        cfg.study.endless_auto_advance_ms = 1;
+        let mut app = App::new(store, cfg, None, Jobs::new(tx), factory).unwrap();
+        app.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)); // endless on the selected deck
+        E { app, rx, llm }
+    }
+
+    impl E {
+        fn key(&mut self, c: char) {
+            self.app
+                .on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        fn code(&mut self, k: KeyCode) {
+            self.app.on_key(KeyEvent::new(k, KeyModifiers::NONE));
+        }
+        fn run(&self) -> &Run {
+            match &self.app.screen {
+                Screen::Run(r) => r,
+                _ => panic!("not in a run"),
+            }
+        }
+        fn prompt(&self) -> String {
+            self.run().item().draft.prompt.clone()
+        }
+        fn right_answer(&self) -> String {
+            match &self.run().item().draft.kind {
+                Kind::Short { answers } => answers[0].clone(),
+                k => panic!("{k:?}"),
+            }
+        }
+        /// Answer the current question, then get past the feedback the way a user would.
+        fn answer(&mut self, correct: bool) {
+            let text = if correct {
+                self.right_answer()
+            } else {
+                "zzz".to_string()
+            };
+            for c in text.chars() {
+                self.key(c);
+            }
+            self.code(KeyCode::Enter);
+            assert!(
+                matches!(&self.run().phase, Phase::Feedback(_)),
+                "endless asks no confidence question, goes straight to feedback"
+            );
+            if correct {
+                // A correct answer moves on by itself on a later tick.
+                self.app.on_event(Event::Tick);
+                std::thread::sleep(Duration::from_millis(5));
+                self.app.on_event(Event::Tick);
+            } else {
+                assert!(
+                    matches!(&self.run().phase, Phase::Feedback(_)),
+                    "a wrong answer waits for you"
+                );
+                self.app.on_event(Event::Tick);
+                std::thread::sleep(Duration::from_millis(5));
+                self.app.on_event(Event::Tick);
+                assert!(
+                    matches!(&self.run().phase, Phase::Feedback(_)),
+                    "and never auto-advances"
+                );
+                self.code(KeyCode::Enter);
+            }
+        }
+        fn job(&mut self) {
+            let ev = self
+                .rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a job result");
+            self.app.on_event(ev);
+        }
+        fn text(&self) -> String {
+            let mut t = Terminal::new(TestBackend::new(110, 34)).unwrap();
+            t.draw(|f| crate::ui::draw(f, &self.app)).unwrap();
+            let buf = t.backend().buffer().clone();
+            (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    }
+
+    #[test]
+    fn never_ends_flows_without_friction_and_shares_the_schedule() {
+        let mut e = start(2, 0, vec![]);
+        assert!(e.text().contains("Endless: D"));
+        for _ in 0..12 {
+            e.answer(true); // far more answers than the deck has questions
+        }
+        assert_eq!(e.run().answered, 12);
+        assert!(matches!(&e.run().phase, Phase::Answer(_)), "still asking");
+        // Every answer fed the same FSRS memory the other modes use.
+        assert!(e.app.store.memory_state(1).unwrap().unwrap().reps >= 5);
+        assert_eq!(e.app.store.session_summary(1).unwrap().total, 12);
+    }
+
+    #[test]
+    fn a_missed_question_comes_back_until_you_get_it_right() {
+        let mut e = start(8, 0, vec![]);
+        let missed = e.prompt();
+        e.answer(false);
+        let mut seen = vec![];
+        for _ in 0..4 {
+            seen.push(e.prompt());
+            e.answer(true);
+        }
+        assert_eq!(e.prompt(), missed, "returns after four others: {seen:?}");
+        e.answer(true); // recovered
+                        // The deck has 8 questions and 5 have been asked (plus the retry), so the next
+                        // three are fresh ones. After that the deck goes round again in shuffled order,
+                        // where the question legitimately reappears as part of the normal cycle.
+        for _ in 0..3 {
+            assert_ne!(e.prompt(), missed, "once fixed it is not retried");
+            e.answer(true);
+        }
+    }
+
+    #[test]
+    fn ending_shows_the_improvement_score_not_just_accuracy() {
+        let mut e = start(8, 0, vec![]);
+        let fixed = e.prompt();
+        e.answer(false); // miss it...
+        for _ in 0..4 {
+            e.answer(true);
+        }
+        assert_eq!(e.prompt(), fixed);
+        e.answer(true); // ...then fix it
+        let stuck = e.prompt();
+        e.answer(false); // a second miss that we leave unsolved
+        e.code(KeyCode::Esc);
+        let text = e.text();
+        assert!(matches!(e.app.screen, Screen::Results(_)), "{text}");
+        assert!(
+            text.contains("Improvement: 50%"),
+            "1 of 2 missed questions fixed: {text}"
+        );
+        assert!(
+            text.contains("you fixed 1 of the 2 questions you got wrong"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Still to work on") && text.contains(&stuck),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Score:"),
+            "headline is improvement, not raw accuracy: {text}"
+        );
+        e.code(KeyCode::Enter);
+        assert!(matches!(e.app.screen, Screen::Deck(_) | Screen::Library(_)));
+    }
+
+    #[test]
+    fn a_session_with_no_mistakes_says_so() {
+        let mut e = start(3, 0, vec![]);
+        for _ in 0..3 {
+            e.answer(true);
+        }
+        e.code(KeyCode::Esc);
+        assert!(e.text().contains("no mistakes to fix"), "{}", e.text());
+    }
+
+    #[test]
+    fn ending_straight_away_just_goes_back() {
+        let mut e = start(3, 0, vec![]);
+        e.code(KeyCode::Esc);
+        assert!(!matches!(e.app.screen, Screen::Run(_) | Screen::Results(_)));
+    }
+
+    #[test]
+    fn generated_questions_stream_in_silently_and_stay_in_the_deck() {
+        let gen = r#"[
+          {"type":"short","question":"Generated one?","answers":["g1"]},
+          {"type":"short","question":"Generated two?","answers":["g2"]}
+        ]"#;
+        let mut e = start(4, 2, vec![gen, GOOD, GOOD, gen, GOOD, GOOD]);
+        // Generation was requested the moment the session began.
+        assert!(e.app.running_jobs >= 1);
+        e.job();
+        assert_eq!(
+            e.app.store.items(1).unwrap().len(),
+            6,
+            "kept in the deck for next time"
+        );
+        assert!(
+            e.app.status.as_ref().is_none_or(|s| !s.error),
+            "no noise on success"
+        );
+        let mut prompts = vec![];
+        for _ in 0..6 {
+            prompts.push(e.prompt());
+            e.answer(true);
+        }
+        assert!(
+            prompts.iter().any(|p| p.starts_with("Generated")),
+            "generated questions are mixed in: {prompts:?}"
+        );
+        assert!(
+            prompts.iter().any(|p| p.starts_with('q')),
+            "alongside the premade ones: {prompts:?}"
+        );
+        // The seed for generation included what the session knows: the deck.
+        let seen = e.llm.seen.lock().unwrap();
+        assert!(seen[0][1].content.contains("q1?"));
+    }
+
+    #[test]
+    fn nothing_in_the_ui_labels_generated_questions() {
+        let gen = r#"[{"type":"short","question":"Generated one?","answers":["g1"]}]"#;
+        let mut e = start(3, 1, vec![gen, GOOD]);
+        e.job();
+        // On the question screens...
+        for _ in 0..4 {
+            let t = e.text();
+            assert!(!t.contains("AI-generated") && !t.contains(" AI "), "{t}");
+            e.answer(true);
+        }
+        // ...and in the deck listing.
+        e.code(KeyCode::Esc);
+        e.code(KeyCode::Enter);
+        e.app
+            .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let t = e.text();
+        assert!(t.contains("Generated one?"), "{t}");
+        assert!(!t.contains("(1 AI)") && !t.contains("AI "), "{t}");
+    }
+
+    #[test]
+    fn model_down_means_carry_on_with_the_deck_and_do_not_hammer_it() {
+        let mut e = start(3, 5, vec![]); // every model call fails
+        e.job();
+        let s = e.app.status.as_ref().unwrap();
+        assert!(
+            s.error && s.text.contains("Carrying on with the deck's own questions"),
+            "{}",
+            s.text
+        );
+        for _ in 0..8 {
+            e.answer(true);
+        }
+        assert_eq!(
+            e.llm.seen.lock().unwrap().len(),
+            1,
+            "no retry storm after a failure"
+        );
+        assert!(
+            matches!(&e.run().phase, Phase::Answer(_)),
+            "the session is unaffected"
+        );
+    }
+
+    #[test]
+    fn an_empty_batch_backs_off_and_then_tries_again() {
+        // The model returns nothing usable the first time, then good questions.
+        let gen = r#"[{"type":"short","question":"Later one?","answers":["l1"]}]"#;
+        let mut e = start(3, 1, vec!["[]", gen, GOOD]);
+        e.job();
+        assert_eq!(
+            e.llm.seen.lock().unwrap().len(),
+            1,
+            "backed off, not retried immediately"
+        );
+        for _ in 0..4 {
+            e.answer(true);
+        }
+        assert_eq!(e.app.running_jobs, 1, "asked again after a short pause");
+        e.job();
+        assert_eq!(e.app.store.items(1).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn flagging_a_question_stops_it_coming_back() {
+        let mut e = start(3, 0, vec![]);
+        let first = e.prompt();
+        for c in "zzz".chars() {
+            e.key(c);
+        }
+        e.code(KeyCode::Enter);
+        e.key('x'); // flag it from the feedback screen
+        e.code(KeyCode::Enter);
+        for _ in 0..9 {
+            assert_ne!(
+                e.prompt(),
+                first,
+                "flagged question never returns, not even as a retry"
+            );
+            e.answer(true);
+        }
+    }
+
+    #[test]
+    fn when_the_deck_runs_dry_it_waits_for_generated_questions_then_carries_on() {
+        let gen = r#"[{"type":"short","question":"Fresh one?","answers":["f1"]}]"#;
+        let mut e = start(1, 1, vec!["[]", gen, GOOD]);
+        e.job(); // empty batch
+                 // Flag the only question: nothing is left to ask.
+        for c in e.right_answer().chars() {
+            e.key(c);
+        }
+        e.code(KeyCode::Enter);
+        e.key('x');
+        e.code(KeyCode::Enter);
+        assert!(matches!(&e.run().phase, Phase::Waiting));
+        assert!(e.text().contains("Writing more questions"), "{}", e.text());
+        // Answering is impossible, but Esc still works and the screen renders.
+        e.key('q');
+        assert!(matches!(&e.run().phase, Phase::Waiting));
+        // Let backoff pass by recording nothing more: trigger another request via a tick-free path.
+        if let Screen::Run(r) = &mut e.app.screen {
+            r.endless.as_mut().unwrap().paused_until = 0;
+        }
+        e.app.maybe_generate();
+        e.job();
+        assert!(
+            matches!(&e.run().phase, Phase::Answer(_)),
+            "the new question appears by itself"
+        );
+        assert_eq!(e.prompt(), "Fresh one?");
+    }
+
+    #[test]
+    fn an_empty_deck_cannot_start_an_endless_session() {
+        let (tx, _rx) = channel();
+        let llm = Arc::new(FakeLlm::ok([]));
+        let factory: LlmFactory = Box::new(move |_| llm.clone() as Arc<dyn Llm>);
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .import_deck(&meno_core::model::DeckDraft {
+                name: "Empty".into(),
+                tags: vec![],
+                items: vec![],
+            })
+            .unwrap();
+        let mut app = App::new(store, Config::default(), None, Jobs::new(tx), factory).unwrap();
+        app.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        assert!(matches!(app.screen, Screen::Library(_)));
+        assert!(app.status.as_ref().unwrap().error);
+    }
+
+    #[test]
+    fn zero_auto_advance_waits_for_enter() {
+        let mut e = start(2, 0, vec![]);
+        e.app.cfg.study.endless_auto_advance_ms = 0;
+        for c in e.right_answer().chars() {
+            e.key(c);
+        }
+        e.code(KeyCode::Enter);
+        e.app.on_event(Event::Tick);
+        std::thread::sleep(Duration::from_millis(5));
+        e.app.on_event(Event::Tick);
+        assert!(matches!(&e.run().phase, Phase::Feedback(_)));
+        e.code(KeyCode::Enter);
+        assert!(matches!(&e.run().phase, Phase::Answer(_)));
     }
 }

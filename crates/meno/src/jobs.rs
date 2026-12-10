@@ -18,6 +18,8 @@ pub enum JobResult {
         deck: DeckId,
         deck_name: String,
         report: Result<Report, String>,
+        /// Requested by an endless session, which feeds the result to its stream.
+        endless: bool,
     },
     Judged {
         token: u64,
@@ -69,6 +71,7 @@ impl Jobs {
             existing,
             misses,
             count,
+            endless,
         } = job;
         let gen_cfg = cfg.generation.clone();
         self.spawn(move || {
@@ -84,6 +87,7 @@ impl Jobs {
                 deck,
                 deck_name,
                 report,
+                endless,
             }
         });
     }
@@ -120,4 +124,5 @@ pub struct GenerateJob {
     pub existing: Vec<ItemDraft>,
     pub misses: Vec<ItemDraft>,
     pub count: usize,
+    pub endless: bool,
 }

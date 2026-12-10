@@ -3,7 +3,6 @@
 use chrono::Utc;
 use meno_core::grade::Given;
 use meno_core::model::{ItemDraft, Kind};
-use meno_core::store::Source;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
@@ -88,13 +87,19 @@ pub fn draw(f: &mut Frame, app: &App) {
 }
 
 fn hint_text(app: &App) -> String {
-    if app.modal.is_some() {
-        return "Enter confirm · Esc cancel".into();
+    if let Some(m) = &app.modal {
+        return match m {
+            Modal::FilePicker(_) => "↑↓ move · Enter open or choose · ← parent · type to filter · Tab all files · Ctrl-H hidden · ~ home · Esc cancel".into(),
+            _ => "Enter confirm · Esc cancel".into(),
+        };
     }
     match &app.screen {
-        Screen::Library(_) => "↑↓ select · Enter open · f flashcards · F all decks · i import · S stats · D delete · s settings · ? help · q quit".into(),
-        Screen::Deck(_) => "↑↓ select · t test · T test by tag · f flashcards · g generate · e export · E Anki · x flag · d delete · Esc back".into(),
+        Screen::Library(_) => "Enter open · n endless · f cards · F all decks · i import · S stats · s settings · D delete · ? help · q quit".into(),
+        Screen::Deck(_) => "n endless · t test · T by tag · f cards · g generate · e export · E Anki · x flag · d delete · Esc back".into(),
         Screen::Run(r) => match (&r.phase, r.kind) {
+            (Phase::Waiting, _) => "Esc end session".into(),
+            (Phase::Answer(_), RunKind::Endless) => "Enter submit · Esc end session and see your score".into(),
+            (Phase::Feedback(_), RunKind::Endless) => "Enter next now · y/n override · x flag question · Esc end session".into(),
             (Phase::Answer(_), _) => "Enter submit · Esc end".into(),
             (Phase::Confidence(_), _) => "1 guessing · 2 fairly sure · 3 certain · Enter skip".into(),
             (Phase::Feedback(_), _) => "Enter next · y/n override your mark · x flag question".into(),
@@ -187,34 +192,12 @@ fn due_label(row: &crate::app::ItemRow) -> Span<'static> {
 fn draw_deck(f: &mut Frame, area: Rect, dv: &crate::app::DeckView) {
     let [list_area, detail_area] =
         Layout::vertical([Constraint::Min(5), Constraint::Length(9)]).areas(area);
-    let ai = dv
-        .rows
-        .iter()
-        .filter(|r| r.item.source == Source::Ai)
-        .count();
-    let title = format!(
-        " {} · {} questions{} ",
-        dv.deck.name,
-        dv.rows.len(),
-        if ai > 0 {
-            format!(" ({ai} AI)")
-        } else {
-            String::new()
-        }
-    );
+    let title = format!(" {} · {} questions ", dv.deck.name, dv.rows.len());
     let items: Vec<ListItem> = dv
         .rows
         .iter()
         .map(|r| {
             let mut spans = Vec::new();
-            spans.push(if r.item.source == Source::Ai {
-                Span::styled(
-                    "AI ",
-                    Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
-                )
-            } else {
-                Span::raw("   ")
-            });
             spans.push(if r.item.flagged {
                 Span::styled("⚑ ", Style::new().fg(Color::Red))
             } else {
@@ -292,6 +275,21 @@ fn input_line(f: &mut Frame, area: Rect, label: &str, input: &TextInput, focused
 }
 
 fn header(run: &Run) -> Line<'static> {
+    if run.kind == RunKind::Endless {
+        let streak = run
+            .endless
+            .as_ref()
+            .map_or(0, |e| e.stream.improvement().best_streak);
+        return Line::from(vec![
+            Span::styled(format!(" {} ", run.title), bold()),
+            Span::styled(format!("· {} answered  ", run.answered), dim()),
+            Span::styled(
+                format!("{} correct", run.correct),
+                Style::new().fg(Color::Green),
+            ),
+            Span::styled(format!("  · best streak {streak} "), dim()),
+        ]);
+    }
     Line::from(vec![
         Span::styled(format!(" {} ", run.title), bold()),
         Span::styled(format!("· {}/{}  ", run.idx + 1, run.items.len()), dim()),
@@ -306,16 +304,22 @@ fn draw_run(f: &mut Frame, area: Rect, app: &App, run: &Run) {
     let block = Block::new().borders(Borders::ALL).title(header(run));
     let inner = block.inner(area);
     f.render_widget(block, area);
+    if matches!(run.phase, Phase::Waiting) {
+        let spin = SPINNER[app.spinner % SPINNER.len()];
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(format!("  {spin} Writing more questions…")).style(accent()),
+                Line::from("  This only happens when the deck has nothing left to ask.")
+                    .style(dim()),
+            ]),
+            inner,
+        );
+        return;
+    }
     let item = run.item();
     let d = &item.draft;
-    let badge = if item.source == Source::Ai {
-        Line::from(Span::styled(
-            "AI-generated · press x to flag if it's wrong",
-            Style::new().fg(Color::Magenta),
-        ))
-    } else {
-        Line::from("")
-    };
+    let badge = Line::from("");
     let prompt_h = (prompt_text(d).lines().count() as u16 + 2).clamp(3, 8);
     let [badge_a, prompt_a, rest] = Layout::vertical([
         Constraint::Length(1),
@@ -407,6 +411,7 @@ fn draw_run(f: &mut Frame, area: Rect, app: &App, run: &Run) {
                 rest,
             );
         }
+        Phase::Waiting => {}
         Phase::Front => {
             if let Kind::Choice { options } = &d.kind {
                 let lines: Vec<Line> = options
@@ -518,9 +523,9 @@ fn draw_results(f: &mut Frame, area: Rect, r: &crate::app::Results) {
     let pct = (r.summary.correct * 100)
         .checked_div(r.summary.total)
         .unwrap_or(0);
-    let mut lines = vec![
-        Line::from(""),
-        Line::from(vec![
+    let mut lines = vec![Line::from("")];
+    if r.improvement.is_none() {
+        lines.push(Line::from(vec![
             Span::raw("  Score: "),
             Span::styled(
                 format!("{}/{}  ({pct}%)", r.summary.correct, r.summary.total),
@@ -530,22 +535,32 @@ fn draw_results(f: &mut Frame, area: Rect, r: &crate::app::Results) {
                     Color::Yellow
                 }),
             ),
-        ]),
-        Line::from(""),
-    ];
+        ]));
+        lines.push(Line::from(""));
+    }
+    if let Some(imp) = &r.improvement {
+        lines.extend(improvement_lines(imp, r.generated_kept));
+    }
     if r.kind == RunKind::Test && r.generating {
         lines
             .push(Line::from("  ⠿ Generating new questions from what you missed…").style(accent()));
         lines.push(Line::from(""));
     }
     if r.missed.is_empty() {
-        lines.push(Line::from("  Nothing missed.").style(Style::new().fg(Color::Green)));
+        lines.push(
+            Line::from(if r.improvement.is_some() {
+                "  Nothing left unsolved."
+            } else {
+                "  Nothing missed."
+            })
+            .style(Style::new().fg(Color::Green)),
+        );
     } else {
         lines.push(
-            Line::from(if r.kind == RunKind::Test {
-                "  Missed:"
-            } else {
-                "  Marked 'Again':"
+            Line::from(match r.kind {
+                RunKind::Test => "  Missed:",
+                RunKind::Endless => "  Still to work on:",
+                RunKind::Cards => "  Marked 'Again':",
             })
             .style(bold()),
         );
@@ -646,6 +661,7 @@ Press any key to close.";
 fn draw_modal(f: &mut Frame, m: &Modal) {
     let area = f.area();
     match m {
+        Modal::FilePicker(p) => draw_picker(f, p),
         Modal::Help => {
             let r = centered(area, 72, 28);
             f.render_widget(Clear, r);
@@ -795,4 +811,185 @@ fn draw_stats(f: &mut Frame, area: Rect, st: &meno_core::stats::Stats) {
         )));
     }
     f.render_widget(Paragraph::new(tl), tags_a);
+}
+
+fn draw_picker(f: &mut Frame, p: &crate::picker::FilePicker) {
+    let area = f.area();
+    let r = centered(
+        area,
+        area.width.saturating_sub(6).min(100),
+        area.height.saturating_sub(4).min(30),
+    );
+    f.render_widget(Clear, r);
+    let mut dir = p.dir.display().to_string();
+    let max = r.width.saturating_sub(24) as usize;
+    if dir.chars().count() > max {
+        let tail: String = dir
+            .chars()
+            .rev()
+            .take(max.saturating_sub(1))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        dir = format!("…{tail}");
+    }
+    let kinds = if p.show_all {
+        "all files"
+    } else {
+        ".txt .csv .tsv"
+    };
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_style(accent())
+        .title(format!(" Import deck · {dir} "))
+        .title_bottom(format!(" showing {kinds} "));
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let [filter_a, list_a, preview_a] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(2),
+    ])
+    .areas(inner);
+
+    let filter = p.filter.value();
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" filter: ", dim()),
+            Span::raw(filter.to_string()),
+            Span::styled(
+                if filter.is_empty() {
+                    "type to narrow the list"
+                } else {
+                    "▏"
+                },
+                dim(),
+            ),
+        ])),
+        filter_a,
+    );
+
+    let visible = p.visible();
+    let items: Vec<ListItem> = visible
+        .iter()
+        .map(|e| {
+            if e.is_dir {
+                ListItem::new(Line::from(Span::styled(
+                    format!("{}/", e.name),
+                    accent().add_modifier(Modifier::BOLD),
+                )))
+            } else {
+                ListItem::new(Line::from(e.name.clone()))
+            }
+        })
+        .collect();
+    let mut state = ListState::default().with_selected((!visible.is_empty()).then_some(p.sel));
+    if let Some(err) = &p.error {
+        f.render_widget(
+            Paragraph::new(err.as_str())
+                .style(Style::new().fg(Color::Red))
+                .wrap(Wrap { trim: false }),
+            list_a,
+        );
+    } else if visible.len() <= 1 && visible.iter().all(|e| e.name == "..") {
+        let msg = if filter.is_empty() {
+            "No deck files here. Tab shows all files; ← goes up."
+        } else {
+            "Nothing matches the filter."
+        };
+        f.render_widget(Paragraph::new(msg).style(dim()), list_a);
+    } else {
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+                .highlight_symbol("▶ "),
+            list_a,
+            &mut state,
+        );
+    }
+
+    let preview = match &p.preview {
+        Some((_, Ok((name, n)))) => Line::from(vec![
+            Span::styled(" Will import ", dim()),
+            Span::styled(format!("\"{name}\""), bold()),
+            Span::raw(format!(" · {n} question{}", if *n == 1 { "" } else { "s" })),
+        ]),
+        Some((_, Err(e))) => Line::from(Span::styled(
+            format!(" Can't import this: {e}"),
+            Style::new().fg(Color::Red),
+        )),
+        None => Line::from(Span::styled(
+            " Enter on a folder opens it; Enter on a file imports it.",
+            dim(),
+        )),
+    };
+    f.render_widget(
+        Paragraph::new(preview).wrap(Wrap { trim: false }),
+        preview_a,
+    );
+}
+
+/// The improvement summary shown when an endless session ends.
+fn improvement_lines(
+    imp: &meno_core::endless::Improvement,
+    generated_kept: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    match imp.recovery_percent() {
+        Some(p) => {
+            let colour = if p >= 70 { Color::Green } else { Color::Yellow };
+            lines.push(Line::from(vec![
+                Span::raw("  Improvement: "),
+                Span::styled(format!("{p}%"), bold().fg(colour)),
+                Span::raw(format!(
+                    "   you fixed {} of the {} question{} you got wrong",
+                    imp.recovered,
+                    imp.missed_items,
+                    if imp.missed_items == 1 { "" } else { "s" }
+                )),
+            ]));
+        }
+        None => lines.push(Line::from(vec![
+            Span::raw("  Improvement: "),
+            Span::styled("no mistakes to fix", bold().fg(Color::Green)),
+            Span::raw("   everything was right first time"),
+        ])),
+    }
+    let mut detail = Vec::new();
+    if imp.newly_learned > 0 {
+        detail.push(format!(
+            "{} new question{} learned",
+            imp.newly_learned,
+            if imp.newly_learned == 1 { "" } else { "s" }
+        ));
+    }
+    if imp.strengthened > 0 {
+        detail.push(format!(
+            "{} weak spot{} strengthened",
+            imp.strengthened,
+            if imp.strengthened == 1 { "" } else { "s" }
+        ));
+    }
+    detail.push(format!("{} right first time", imp.first_try_correct));
+    detail.push(format!("best streak {}", imp.best_streak));
+    lines.push(Line::from(format!("  {}", detail.join(" · "))).style(dim()));
+    lines.push(
+        Line::from(format!(
+            "  {} of {} answers correct across {} questions",
+            imp.correct, imp.attempts, imp.items_seen
+        ))
+        .style(dim()),
+    );
+    if generated_kept > 0 {
+        lines.push(
+            Line::from(format!(
+                "  {generated_kept} new question{} added to the deck along the way",
+                if generated_kept == 1 { "" } else { "s" }
+            ))
+            .style(dim()),
+        );
+    }
+    lines.push(Line::from(""));
+    lines
 }

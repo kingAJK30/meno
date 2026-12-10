@@ -2,6 +2,7 @@
 
 pub mod anki;
 pub mod config;
+pub mod endless;
 pub mod format;
 pub mod generate;
 pub mod grade;

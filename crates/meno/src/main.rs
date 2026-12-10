@@ -2,6 +2,7 @@ mod app;
 mod files;
 mod input;
 mod jobs;
+mod picker;
 mod settings;
 mod ui;
 

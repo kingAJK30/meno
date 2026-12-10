@@ -23,6 +23,7 @@ pub enum Field {
     Interleave,
     TestLength,
     AskConfidence,
+    AutoAdvance,
 }
 
 pub const FIELDS: &[(Field, &str, &str)] = &[
@@ -86,6 +87,11 @@ pub const FIELDS: &[(Field, &str, &str)] = &[
         "Ask confidence",
         "rate how sure you are before seeing the result",
     ),
+    (
+        Field::AutoAdvance,
+        "Endless auto-advance (ms)",
+        "pause before a correct answer moves on in endless mode; 0 waits for Enter",
+    ),
 ];
 
 pub fn is_bool(f: Field) -> bool {
@@ -110,6 +116,7 @@ pub fn get(c: &Config, f: Field) -> String {
         Field::Interleave => if c.study.interleave { "yes" } else { "no" }.into(),
         Field::TestLength => c.study.test_length.to_string(),
         Field::AskConfidence => if c.study.ask_confidence { "yes" } else { "no" }.into(),
+        Field::AutoAdvance => c.study.endless_auto_advance_ms.to_string(),
     }
 }
 
@@ -170,6 +177,14 @@ pub fn set(c: &mut Config, f: Field, s: &str) -> Result<(), String> {
         }
         Field::TestLength => {
             c.study.test_length = range(num(s, "Test length")?, 1, 500, "Test length")?
+        }
+        Field::AutoAdvance => {
+            c.study.endless_auto_advance_ms = range(
+                num(s, "Endless auto-advance")?,
+                0,
+                10_000,
+                "Endless auto-advance",
+            )?
         }
         Field::Interleave => c.study.interleave = !c.study.interleave,
         Field::AskConfidence => c.study.ask_confidence = !c.study.ask_confidence,

@@ -70,6 +70,34 @@ pub fn export_anki_file(store: &Store, deck: DeckId, path: &Path) -> Result<usiz
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(d.items.len())
 }
+/// What importing this file would produce, without touching the database.
+/// Returns the deck name and the number of questions, or why it cannot be read.
+pub fn preview_file(path: &Path) -> Result<(String, usize), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let deck = match ext.as_str() {
+        "csv" => import_csv(&text, &stem, b','),
+        "tsv" => import_csv(&text, &stem, b'\t'),
+        _ => parse_deck(&text),
+    }
+    .map_err(|e| e.to_string())?;
+    let name = if deck.name.trim().is_empty() {
+        stem
+    } else {
+        deck.name
+    };
+    if deck.items.is_empty() {
+        return Err("no questions in this file".into());
+    }
+    Ok((name, deck.items.len()))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,6 +14,8 @@ pub type SessionId = i64;
 pub enum Mode {
     Test,
     Flashcard,
+    /// An open-ended session: see `endless`.
+    Endless,
 }
 
 impl Mode {
@@ -21,6 +23,7 @@ impl Mode {
         match self {
             Mode::Test => "test",
             Mode::Flashcard => "flashcard",
+            Mode::Endless => "endless",
         }
     }
 }
@@ -525,6 +528,83 @@ mod progress_tests {
                 new: 1,
                 due: 1
             }
+        );
+    }
+}
+
+impl Store {
+    /// Everything a deck can ask in an endless session, best candidates first:
+    /// due items, then never-seen items, then the rest shuffled. Flagged items
+    /// are left out.
+    pub fn endless_pool(
+        &self,
+        decks: &[DeckId],
+        now: DateTime<Utc>,
+        rng: &mut fastrand::Rng,
+    ) -> Result<Vec<Item>> {
+        let opts = QueueOptions {
+            new_per_deck: i32::MAX as usize,
+            interleave: true,
+        };
+        let mut pool = self.study_queue(decks, now, &opts)?;
+        let taken: std::collections::HashSet<ItemId> = pool.iter().map(|i| i.id).collect();
+        let mut rest = Vec::new();
+        for &d in decks {
+            rest.extend(
+                self.items(d)?
+                    .into_iter()
+                    .filter(|i| !i.flagged && !taken.contains(&i.id)),
+            );
+        }
+        rng.shuffle(&mut rest);
+        pool.extend(rest);
+        Ok(pool)
+    }
+}
+
+#[cfg(test)]
+mod endless_pool_tests {
+    use super::*;
+    use crate::format::parse_deck;
+
+    #[test]
+    fn orders_due_then_new_then_the_rest_and_skips_flagged() {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = s
+            .import_deck(
+                &parse_deck(
+                    "# Deck: A\n\nQ: 1?\nA: 1\n\nQ: 2?\nA: 2\n\nQ: 3?\nA: 3\n\nQ: 4?\nA: 4\n",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let items = s.items(d).unwrap();
+        let now = Utc::now();
+        let sched = Scheduler::default();
+        let rev = |s: &mut Store, id, r| {
+            let i = ReviewInput {
+                item: id,
+                session: None,
+                mode: Mode::Flashcard,
+                rating: r,
+                correct: true,
+                answer: None,
+                confidence: None,
+            };
+            s.record_review(&i, &sched, now - chrono::Duration::days(30))
+                .unwrap()
+        };
+        rev(&mut s, items[0].id, Rating::Again); // reviewed long ago and due now
+        rev(&mut s, items[1].id, Rating::Easy); // reviewed long ago, easy, so due later... may also be due
+        s.set_flagged(items[3].id, true).unwrap();
+        let pool = s
+            .endless_pool(&[d], now, &mut fastrand::Rng::with_seed(1))
+            .unwrap();
+        let ids: Vec<_> = pool.iter().map(|i| i.id).collect();
+        assert_eq!(
+            ids,
+            vec![items[0].id, items[1].id, items[2].id],
+            "due first (oldest due first), then never-seen; flagged excluded"
         );
     }
 }
