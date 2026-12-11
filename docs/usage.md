@@ -63,3 +63,49 @@ meno paths                    print the config and database locations
 ```
 
 `--config` and `--db` work with every command, which makes it easy to keep separate collections. By default your data lives in `~/.local/share/meno/meno.db` and your settings in `~/.config/meno/config.toml`; `meno paths` prints the real locations.
+
+## Web mode
+
+`meno-web` serves the same library, scheduling and study modes in a browser. It uses the same database and config as the terminal app, so reviews made in either show up in both.
+
+```text
+meno-web [--bind ADDR] [--open] [--config FILE] [--db FILE] [--token TOKEN]
+
+meno-web                          serve on http://127.0.0.1:7878
+meno-web --bind 127.0.0.1:9000    another port
+meno-web --open                   also open the page in your browser
+```
+
+The pages mirror the terminal screens: the library (import a file or paste deck text), a deck (study it in any mode, add, flag or delete questions, generate more, export), the test, flashcard and endless sessions, results, stats and settings. The look follows the terminal app: monospace, boxed panels and bracketed buttons, with keys `1`–`4` for choices and ratings and `g`, `s`, `,` for Library, Stats and Settings. Pages are plain HTML that works without JavaScript apart from live updates (a model's verdict arriving, endless auto-advance) and typeset math, which use bundled copies of htmx and [KaTeX](https://katex.org), so nothing is loaded from the internet. Without JavaScript, math shows as its TeX source.
+
+### Self-hosting
+
+By default the server listens on loopback only, and refuses requests whose `Host` is not `localhost`, `127.0.0.1` or `::1`. Listening on anything else requires an access token, and `meno-web` will not start without one:
+
+```sh
+export MENO_WEB_TOKEN=a-long-random-string   # 8+ characters of letters, digits and -._~+/=
+meno-web --bind 0.0.0.0:7878
+```
+
+Visitors sign in once with the token (a `HttpOnly`, `SameSite=Strict` cookie); scripts can send `Authorization: Bearer <token>`. Prefer the environment variable to `--token`, since command lines are visible to other users. Every state-changing request must come from the page's own origin, uploads are capped at 4 MB, and the settings page never shows your API key.
+
+The token travels in a cookie and the server speaks plain HTTP, so put a TLS-terminating reverse proxy in front of it before exposing it beyond a trusted network. With Caddy:
+
+```text
+meno.example.com {
+    reverse_proxy 127.0.0.1:7878
+}
+```
+
+With nginx, proxy to the same address and pass `Host` through (`proxy_set_header Host $host;`).
+
+It is a single-user app: everyone who has the token shares one library.
+
+**Docker.** The image keeps its library and settings in the `/data` volume:
+
+```sh
+docker build -t meno-web .
+docker run -d -p 7878:7878 -v meno-data:/data -e MENO_WEB_TOKEN=change-me-please meno-web
+```
+
+**Nix.** `nix run github:kingAJK30/meno#web` tries it; `nixosModules.meno-web` runs it as a service (`services.meno-web`, see [configuration](configuration.md#nix-modules)).

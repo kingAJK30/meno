@@ -27,7 +27,8 @@ Enter next · y/n override · x flag · Esc end session (a correct answer moves 
 - **Endless mode.** Missed questions keep returning until you get them right, and new ones are generated in the background.
 - **Quality-checked generation.** Every generated question is verified by a second model pass and checked against duplicates before it joins your deck.
 - **Forgiving grading.** Typos are tolerated, close answers get a model verdict, and you can always overrule the mark.
-- **Short-answer, cloze and multiple-choice** questions, with TeX math (`$\frac{1}{2}$` shows as ½).
+- **Terminal or browser.** `meno` is the terminal app; `meno-web` serves the same library and sessions on a local port, or self-hosted behind a token. See [Web mode](docs/usage.md#web-mode).
+- **Short-answer, cloze and multiple-choice** questions, with TeX math (`$\frac{1}{2}$` shows as ½ in the terminal and is typeset with KaTeX in the browser).
 - **Private and offline-capable.** No account, no telemetry. Import from CSV/TSV, export to Anki.
 
 ## Install
@@ -37,6 +38,7 @@ Enter next · y/n override · x flag · Esc end session (a correct answer moves 
 ```sh
 nix run github:kingAJK30/meno              # try it
 nix profile install github:kingAJK30/meno  # install it
+nix run github:kingAJK30/meno#web          # the browser version
 ```
 
 **With Cargo** (Rust 1.80+; SQLite is bundled):

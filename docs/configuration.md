@@ -64,3 +64,17 @@ The flake exposes `packages`, a dev shell, an overlay (`overlays.default`), and 
 `settings` is written to `~/.config/meno/config.toml`, which then belongs to Nix and is read-only. Meno notices: the in-app settings screen applies your changes for the current session and tells you they will not persist. Keep API keys out of `settings` (the Nix store is world-readable); set `llm.api_key_env` and export that variable instead.
 
 **NixOS** (`nixosModules.default`): `programs.meno.enable = true;` puts the package on the system path. Per-user settings are better managed with the Home Manager module.
+
+**Web service** (`nixosModules.meno-web`): runs `meno-web` under systemd with its own state directory.
+
+```nix
+services.meno-web = {
+  enable = true;
+  address = "0.0.0.0";                          # anything but loopback needs a token
+  environmentFile = "/run/secrets/meno-web";    # a file containing MENO_WEB_TOKEN=...
+  openFirewall = false;                         # put a TLS proxy in front instead
+  settings.llm = { base_url = "http://localhost:11434/v1"; model = "qwen3:8b"; };
+};
+```
+
+`settings` is written to a read-only config file, so the settings page applies changes until the service restarts. Keep the token and any API key in `environmentFile`, not in `settings`.

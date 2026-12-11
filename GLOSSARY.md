@@ -17,3 +17,6 @@
 - **Run**: the code's name for one study session of any kind (test, flashcards or endless). It owns everything that happens during the session and reaches the outside world only through `RunEnv`.
 - **Feed**: an endless run's stream of questions plus the policy for keeping it supplied with generated ones (buffer, back-off, retry while waiting).
 - **Ask**: who a background reply is for: a whole session, or one question of a session. A reply is delivered only if its asker is still on screen.
+- **Input**: a front-end-neutral key event (`KeyEvent` in `meno-core::input`). The terminal converts crossterm keys to it once; the web front-end builds the same events from form posts, so a run cannot tell which front-end drives it.
+- **Web session**: a study run held on the `meno-web` server and addressed by a random id in the page's URL. Not a login session: sign-in is a separate cookie holding the access token.
+- **Access token**: the shared secret `meno-web` requires when it listens beyond loopback.

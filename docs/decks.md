@@ -43,7 +43,7 @@ Keywords are case-insensitive, and errors name the line they are on. A complete 
 
 ## Math
 
-Write TeX between dollar signs and Meno shows it as Unicode text (see [`examples/maths.txt`](../examples/maths.txt)):
+Write TeX between dollar signs. The terminal app shows it as Unicode text and `meno-web` typesets it with KaTeX (see [`examples/maths.txt`](../examples/maths.txt)):
 
 ```text
 Q: Solve $ax^2 + bx + c = 0$.
@@ -56,4 +56,4 @@ Supported: superscripts and subscripts, fractions (simple ones become ½ ¾), ro
 
 Your TeX is stored untouched, so exports and edits lose nothing. When **typing answers**, write them the way you would in a chat: `x^2`, `x²`, `1/2`, `sqrt(x)` and `pi r^2` all match their TeX forms (digits must match exactly). Generated questions are asked to use TeX for math too.
 
-This is Unicode approximation, not typesetting, so there is no stacked two-dimensional layout: a fraction reads `(a+b)/c`.
+In the terminal this is Unicode approximation, not typesetting, so there is no stacked two-dimensional layout: a fraction reads `(a+b)/c`. The browser typesets real two-dimensional math, so the list above describes the terminal; KaTeX supports [a much larger set](https://katex.org/docs/supported.html) and shows an unsupported command in red rather than dropping it.

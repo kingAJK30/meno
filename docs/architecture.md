@@ -10,10 +10,11 @@ A model drafts candidates from your deck and your recent misses. Each one is dro
 
 ## Code layout
 
-A Cargo workspace of two crates:
+A Cargo workspace of three crates:
 
-- `crates/meno-core`: everything that is not the interface. The deck format, SQLite store, FSRS scheduling, grading, the model client, generation and its quality gate, the endless-session engine, TeX rendering and stats. It has no terminal code, so another front-end could be added without touching the logic.
-- `crates/meno`: the [ratatui](https://ratatui.rs) front-end and command line. A study session (`app/run/`) owns all of its own behaviour and reaches the outside world only through a small `RunEnv` interface, so it is tested with plain values and no terminal, database or model.
+- `crates/meno-core`: everything that is not the interface. The deck format, SQLite store, FSRS scheduling, grading, the model client, generation and its quality gate, the endless-session engine, TeX rendering and stats. It has no terminal or browser code, so each front-end is a thin layer over the same logic. That includes the study session itself (`session/run/`): it owns all of its own behaviour, takes front-end-neutral key events, and reaches the outside world only through a small `RunEnv` interface, so it is tested with plain values and no terminal, database or model.
+- `crates/meno-tui`: the [ratatui](https://ratatui.rs) front-end and command line (the `meno` binary).
+- `crates/meno-web`: the web front-end (the `meno-web` binary), a small [axum](https://github.com/tokio-rs/axum) server with server-rendered pages, [htmx](https://htmx.org) for live updates and a bundled [KaTeX](https://katex.org) that typesets math in the browser (the server only marks where the math is, using the same `meno_core::tex::spans` as the terminal). It drives the same `Run` with key events built from form posts, keeps each session on the server, and delivers background-job replies to the session that asked. Both front-ends share one library and review history. See [ADR 0009](adr/0009-web-mode.md).
 
 The reasoning behind the larger decisions is in [`docs/adr/`](adr), and the project's vocabulary is in [`GLOSSARY.md`](../GLOSSARY.md). To find where to make a change, see [CONTRIBUTING.md](../CONTRIBUTING.md).
 

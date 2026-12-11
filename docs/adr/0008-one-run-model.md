@@ -18,8 +18,10 @@ The TeX converter followed the same logic (ADR 0007): TeX is parsed once into a 
 A second review found the run's rules still lived on `App` (18 `Screen → Phase → Step` destructuring ladders, four hand-bumped job counters, the order `record → top_up → present_next` held in callers' heads) and that the feed's policy was split across four files. Resolved as follows:
 
 - **`Run` owns its transitions.** `Run::on_key`, `on_tick` and the reply handlers take a `RunEnv` and return a `Signal` (`Continue`, `Finish`, `Leave`, `ConfirmEnd`); the host only routes events and acts on the signal.
-- **`RunEnv` is the seam**, with two adapters: the app's (store, scheduler, jobs, status bar; `app/run_host.rs`) and a recording fake. The whole answer-mark-record-advance loop, the endless feed, and the back-off rules are now tested with plain values (`app/run/tests.rs`).
+- **`RunEnv` is the seam**, with two adapters: the app's (store, scheduler, jobs, status bar; `meno-tui/src/app/run_host.rs`) and a recording fake. The whole answer-mark-record-advance loop, the endless feed, and the back-off rules are now tested with plain values (`meno-core/src/session/run/tests.rs`).
 - **`Feed` owns the endless policy** and the one answered count (`Questions::answered`); `Run` no longer keeps a second one.
 - **`Ask` replaces both the feedback token and the session id** as the one answer to "is this reply still wanted"; `Jobs` owns the pending count, so a spawn cannot go unpaired.
 - **A real bug fixed on the way:** if the endless deck ran dry while a back-off was active, the run waited forever, because back-off was measured in answers and none can pass while waiting. Waiting now retries by the clock, and a run with nothing to ask and generation off ends instead of waiting.
 - **Item-kind knowledge** (the cloze grammar, accepted and canonical answers, display prompt) lives in the item module, and `Given::describe` sits beside `Given`.
+
+Amended by [0009](0009-web-mode.md): the run model, `Jobs` and `Ask` moved into `meno-core::session` and take front-end-neutral input, so the web front-end reuses them.

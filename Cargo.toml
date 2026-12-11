@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/meno-core", "crates/meno"]
+members = ["crates/meno-core", "crates/meno-tui", "crates/meno-web"]
 
 [workspace.package]
 version = "0.1.0"
