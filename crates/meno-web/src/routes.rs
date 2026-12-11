@@ -193,26 +193,66 @@ async fn katex_css() -> impl IntoResponse {
 
 async fn katex_font(Path(file): Path<String>) -> Response {
     let bytes: &'static [u8] = match file.as_str() {
-        "KaTeX_AMS-Regular.woff2" => include_bytes!("../static/katex/fonts/KaTeX_AMS-Regular.woff2").as_slice(),
-        "KaTeX_Caligraphic-Bold.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Caligraphic-Bold.woff2").as_slice(),
-        "KaTeX_Caligraphic-Regular.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Caligraphic-Regular.woff2").as_slice(),
-        "KaTeX_Fraktur-Bold.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Fraktur-Bold.woff2").as_slice(),
-        "KaTeX_Fraktur-Regular.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Fraktur-Regular.woff2").as_slice(),
-        "KaTeX_Main-Bold.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Main-Bold.woff2").as_slice(),
-        "KaTeX_Main-BoldItalic.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Main-BoldItalic.woff2").as_slice(),
-        "KaTeX_Main-Italic.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Main-Italic.woff2").as_slice(),
-        "KaTeX_Main-Regular.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Main-Regular.woff2").as_slice(),
-        "KaTeX_Math-BoldItalic.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Math-BoldItalic.woff2").as_slice(),
-        "KaTeX_Math-Italic.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Math-Italic.woff2").as_slice(),
-        "KaTeX_SansSerif-Bold.woff2" => include_bytes!("../static/katex/fonts/KaTeX_SansSerif-Bold.woff2").as_slice(),
-        "KaTeX_SansSerif-Italic.woff2" => include_bytes!("../static/katex/fonts/KaTeX_SansSerif-Italic.woff2").as_slice(),
-        "KaTeX_SansSerif-Regular.woff2" => include_bytes!("../static/katex/fonts/KaTeX_SansSerif-Regular.woff2").as_slice(),
-        "KaTeX_Script-Regular.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Script-Regular.woff2").as_slice(),
-        "KaTeX_Size1-Regular.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Size1-Regular.woff2").as_slice(),
-        "KaTeX_Size2-Regular.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Size2-Regular.woff2").as_slice(),
-        "KaTeX_Size3-Regular.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Size3-Regular.woff2").as_slice(),
-        "KaTeX_Size4-Regular.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Size4-Regular.woff2").as_slice(),
-        "KaTeX_Typewriter-Regular.woff2" => include_bytes!("../static/katex/fonts/KaTeX_Typewriter-Regular.woff2").as_slice(),
+        "KaTeX_AMS-Regular.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_AMS-Regular.woff2").as_slice()
+        }
+        "KaTeX_Caligraphic-Bold.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Caligraphic-Bold.woff2").as_slice()
+        }
+        "KaTeX_Caligraphic-Regular.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Caligraphic-Regular.woff2").as_slice()
+        }
+        "KaTeX_Fraktur-Bold.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Fraktur-Bold.woff2").as_slice()
+        }
+        "KaTeX_Fraktur-Regular.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Fraktur-Regular.woff2").as_slice()
+        }
+        "KaTeX_Main-Bold.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Main-Bold.woff2").as_slice()
+        }
+        "KaTeX_Main-BoldItalic.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Main-BoldItalic.woff2").as_slice()
+        }
+        "KaTeX_Main-Italic.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Main-Italic.woff2").as_slice()
+        }
+        "KaTeX_Main-Regular.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Main-Regular.woff2").as_slice()
+        }
+        "KaTeX_Math-BoldItalic.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Math-BoldItalic.woff2").as_slice()
+        }
+        "KaTeX_Math-Italic.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Math-Italic.woff2").as_slice()
+        }
+        "KaTeX_SansSerif-Bold.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_SansSerif-Bold.woff2").as_slice()
+        }
+        "KaTeX_SansSerif-Italic.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_SansSerif-Italic.woff2").as_slice()
+        }
+        "KaTeX_SansSerif-Regular.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_SansSerif-Regular.woff2").as_slice()
+        }
+        "KaTeX_Script-Regular.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Script-Regular.woff2").as_slice()
+        }
+        "KaTeX_Size1-Regular.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Size1-Regular.woff2").as_slice()
+        }
+        "KaTeX_Size2-Regular.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Size2-Regular.woff2").as_slice()
+        }
+        "KaTeX_Size3-Regular.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Size3-Regular.woff2").as_slice()
+        }
+        "KaTeX_Size4-Regular.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Size4-Regular.woff2").as_slice()
+        }
+        "KaTeX_Typewriter-Regular.woff2" => {
+            include_bytes!("../static/katex/fonts/KaTeX_Typewriter-Regular.woff2").as_slice()
+        }
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     (

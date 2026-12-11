@@ -1,14 +1,15 @@
 # Meno
 
-**A terminal study tool that quizzes you, schedules your reviews, and writes new questions from the ones you miss.**
+**A study tool for your terminal or browser that quizzes you, schedules your reviews, and writes new questions from the ones you miss.**
 
+[![CI](https://github.com/kingAJK30/meno/actions/workflows/ci.yml/badge.svg)](https://github.com/kingAJK30/meno/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](#install)
 [![Nix flake](https://img.shields.io/badge/nix-flake-5277C3.svg)](#install)
 
 You write questions in a plain-text file. Meno turns them into tests, spaced-repetition flashcards, or an **endless session** that mixes your questions with new ones written by a local language model, aimed at what you keep getting wrong. When you stop, you are scored on how much you *improved*.
 
-It runs in your terminal and on your machine. Decks and history live in a local SQLite file, and the only network traffic is to the model server you choose. With no model at all, tests and flashcards still work.
+It runs in your terminal (or in a browser with `meno-web`) and on your machine. Decks and history live in a local SQLite file, and the only network traffic is to the model server you choose. With no model at all, tests and flashcards still work.
 
 ```text
 ┌ Endless: Cell biology · 0 answered  0 correct  · best streak 0 ──────────────────────────────────┐
