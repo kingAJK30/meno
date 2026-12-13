@@ -482,7 +482,14 @@ fn pages_are_ocred_in_parallel() {
             use std::sync::atomic::Ordering::SeqCst;
             let n = self.0.fetch_add(1, SeqCst) + 1;
             self.1.fetch_max(n, SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            // Wait for a second page to be in flight. If pages were read one at a
+            // time this never happens (and the wait ends after two seconds), so
+            // the test proves parallelism without depending on how fast the
+            // machine is.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while self.1.load(SeqCst) < 2 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
             self.0.fetch_sub(1, SeqCst);
             Ok(page_of(GOOD, 90.0, 0.0, 0.1))
         }
@@ -493,14 +500,10 @@ fn pages_are_ocred_in_parallel() {
         ..OcrPolicy::default()
     };
     let readers = Readers::new(None, Some(&slow), policy);
-    let started = std::time::Instant::now();
     let got = read("p.pdf", &pdf, &readers).unwrap();
-    assert!(
-        started.elapsed() < std::time::Duration::from_millis(250),
-        "{:?}",
-        started.elapsed()
-    );
-    assert!(slow.1.load(std::sync::atomic::Ordering::SeqCst) > 1);
+    let peak = slow.1.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(peak > 1, "pages were read one at a time");
+    assert!(peak <= 4, "but never more than the workers allowed: {peak}");
     assert_eq!(got.text.matches("mitocondria").count(), 6);
 }
 

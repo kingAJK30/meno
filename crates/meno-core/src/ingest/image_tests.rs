@@ -71,7 +71,13 @@ fn a_batch_is_read_in_parallel_and_keeps_its_order() {
         fn complete(&self, m: &[Message]) -> std::result::Result<String, LlmError> {
             let n = self.now.fetch_add(1, Ordering::SeqCst) + 1;
             self.peak.fetch_max(n, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(60));
+            // Wait for a second call to be in flight; read one at a time, that
+            // never happens (the wait ends after two seconds). This proves the
+            // overlap without depending on how fast the machine is.
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while self.peak.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
             self.now.fetch_sub(1, Ordering::SeqCst);
             Ok(format!("picture {}", m[1].images[0].len()))
         }
@@ -87,7 +93,6 @@ fn a_batch_is_read_in_parallel_and_keeps_its_order() {
             bytes: encode(10 * i, 10, ImageFormat::Png),
         })
         .collect();
-    let started = std::time::Instant::now();
     let readers = Readers::new(
         Some(slow.as_ref()),
         None,
@@ -97,10 +102,6 @@ fn a_batch_is_read_in_parallel_and_keeps_its_order() {
         },
     );
     let got = extract_all(&sources, &readers);
-    assert!(
-        started.elapsed() < Duration::from_millis(60 * 6),
-        "faster than one by one"
-    );
     assert!(slow.peak.load(Ordering::SeqCst) > 1, "calls overlapped");
     assert!(
         slow.peak.load(Ordering::SeqCst) <= 3,
