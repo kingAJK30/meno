@@ -31,7 +31,7 @@ jobs:
           tar czf "$dir.tar.gz" "$dir"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
+          name: binaries-${{ matrix.name }}
           path: "*.tar.gz"
 
   release:
@@ -40,6 +40,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          # Only our binaries: the image job also leaves a Docker build record in
+          # the run, which is not ours and need not be downloaded.
+          pattern: binaries-*
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
