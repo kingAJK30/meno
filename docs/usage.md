@@ -76,6 +76,18 @@ Typed answers are compared after ignoring case, punctuation and leading articles
 
 Press `S` in the library for your streak, per-deck progress and accuracy, accuracy by question type, the questions you miss most (the ones to work on), reviews per day and a due-date forecast. Reviews per day count every answer: endless and flashcards.
 
+## Backups, and when something goes wrong
+
+Your decks, notes and progress live in one SQLite file (`meno paths` prints where). Meno keeps a copy of it next to it, `meno.db.bak`, refreshed at most once a day and only once there is something in the library. It is taken with SQLite's own consistent copy, so it is safe even while the app is running. For a copy you control, export a deck (`e` on the deck): a `.meno` file holds the questions, notes and progress.
+
+- **"is damaged, or is not a Meno library".** Meno checks the file when it starts and refuses a damaged one without changing it. Close Meno, move the damaged file aside and copy `meno.db.bak` to the original name (or import a `.meno` export into a fresh library).
+- **"made by a newer Meno".** The library was written by a newer version. Update Meno; an older one will not open it rather than misread it.
+- **"in use by another program".** Another Meno (or `meno-web`) holds the file. The terminal app and `meno-web` can run at the same time and wait for each other briefly, so this is rare.
+- **"disk is full" / "can't write".** The thing you were doing was not saved, and nothing saved before is affected. A question you were answering is not recorded until it can be. Free some space and try again; if you were rebuilding a deck's questions, the old ones are kept unless every new one was saved.
+- **A crash or power cut** in the middle of writing leaves the library as it was at the last completed save. A deck being rebuilt keeps its old questions until the new ones are stored.
+- **"has a mistake in it" (settings file).** The message names the file and the line. Meno never rewrites a settings file it cannot read, so fix the line by hand, or move the file away to start again with the defaults.
+- **No model.** Everything that does not need one still works: import a deck file (`N`, then *from a deck file*), flashcards, and studying with typed answers (close answers are marked by spelling alone, and you can overrule any mark). Writing questions, explanations of a wrong answer and judging a borderline answer wait for a model; Meno says so in a sentence instead of an error.
+
 ## Command line
 
 ```text

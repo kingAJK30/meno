@@ -16,9 +16,23 @@ pub enum StoreError {
     DuplicateDeck(String),
     #[error("database is from a newer meno (schema {0})")]
     TooNew(i64),
+    /// SQLite's own check found the file damaged.
+    #[error("database is damaged: {0}")]
+    Corrupt(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
+
+/// How old the backup copy may get before a new one is taken.
+const BACKUP_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Where the backup copy of the library at `path` is kept: the same name with
+/// `.bak` added (`meno.db.bak`).
+pub fn backup_path(path: &Path) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".bak");
+    path.with_file_name(name)
+}
 
 pub type DeckId = i64;
 pub type ItemId = i64;
@@ -133,17 +147,35 @@ impl Store {
         &self.conn
     }
 
+    /// Open (creating if need be) the library file at `path`. A file that is
+    /// damaged is refused and left untouched. Once it opens, a copy is kept next
+    /// to it (see [`backup_path`]) at most once a day.
     pub fn open(path: &Path) -> Result<Self> {
-        Self::init(Connection::open(path)?)
+        let store = Self::init(Connection::open(path)?)?;
+        store.keep_backup(path);
+        Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection) -> Result<Self> {
+        // The terminal app and the web server may share one file; wait for the
+        // other's write instead of failing the moment it holds the lock.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // A write that starts by reading must take the write lock first: with the
+        // default, it reads, another writer commits, and the upgrade then fails at
+        // once ("database is locked") whatever the timeout says.
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         conn.pragma_update(None, "foreign_keys", true)?;
         let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        // Refuse a damaged file now, with a message, rather than failing on some
+        // later screen. (A quick check reads the file once; a library is small.)
+        let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        if check != "ok" {
+            return Err(StoreError::Corrupt(check));
+        }
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > MIGRATIONS.len() as i64 {
             return Err(StoreError::TooNew(version));
@@ -155,6 +187,42 @@ impl Store {
             tx.commit()?;
         }
         Ok(Store { conn })
+    }
+
+    /// Keep a copy of the library beside it, so a damaged file has something to
+    /// be restored from. Taken with SQLite's own `VACUUM INTO` (a consistent copy
+    /// even while the file is in use; a plain file copy of a WAL database is not),
+    /// written aside and renamed so a half-written copy never replaces a good one.
+    /// At most one a day, and only once there is something worth keeping. Best
+    /// effort: a failure here must never stop Meno starting.
+    fn keep_backup(&self, path: &Path) {
+        let decks: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM decks", [], |r| r.get(0))
+            .unwrap_or(0);
+        if decks == 0 {
+            return;
+        }
+        let bak = backup_path(path);
+        let fresh = std::fs::metadata(&bak)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < BACKUP_EVERY);
+        if fresh {
+            return;
+        }
+        let tmp = bak.with_extension("bak.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let made = self
+            .conn
+            .execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()])
+            .is_ok();
+        if made {
+            let _ = std::fs::rename(&tmp, &bak);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 
     /// Import a parsed deck. Fails if a deck with that name exists.
@@ -687,5 +755,341 @@ mod deck_lookup_tests {
             "nothing stays hidden by a flag that can no longer be undone"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    //! What happens when the library file or the disk misbehaves.
+
+    use super::*;
+    use crate::format::parse_deck;
+    use std::io::Write;
+
+    fn temp(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("meno-fail-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn deck(n: usize) -> crate::model::DeckDraft {
+        let text: String = (0..n)
+            .map(|i| format!("Q: question {i}?\nA: answer {i}\n\n"))
+            .collect();
+        let mut d = parse_deck(&format!("# Deck: Bio\n\n{text}")).unwrap();
+        d.name = "Bio".into();
+        d
+    }
+
+    /// The message a person would read if opening `path` fails.
+    fn said(path: &Path) -> String {
+        match Store::open(path) {
+            Ok(_) => panic!("{} opened", path.display()),
+            Err(e) => crate::friendly::library_problem(path, &e),
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_library_is_refused_in_words_and_left_alone() {
+        let dir = temp("junk");
+        let path = dir.join("meno.db");
+        let junk: Vec<u8> = (0..5000u32)
+            .map(|i| (i.wrapping_mul(2654435761) >> 7) as u8)
+            .collect();
+        std::fs::write(&path, &junk).unwrap();
+        let msg = said(&path);
+        assert!(msg.contains("damaged, or is not a Meno library"), "{msg}");
+        assert!(msg.contains("has not changed it"), "{msg}");
+        assert!(msg.contains("meno.db"), "names the file: {msg}");
+        assert!(
+            !msg.contains("Error code") && !msg.contains("SQLITE"),
+            "no jargon: {msg}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), junk, "never touched");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_library_cut_short_or_scribbled_on_is_refused_not_half_read() {
+        let dir = temp("damaged");
+        let good = dir.join("good.db");
+        {
+            let mut s = Store::open(&good).unwrap();
+            s.import_deck(&deck(300)).unwrap();
+        }
+        let bytes = std::fs::read(&good).unwrap();
+        assert!(
+            bytes.len() > 20_000,
+            "big enough to damage: {}",
+            bytes.len()
+        );
+
+        let cut = dir.join("cut.db");
+        std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(said(&cut).contains("damaged"), "{}", said(&cut));
+
+        let scribbled = dir.join("scribbled.db");
+        let mut b = bytes.clone();
+        for byte in &mut b[8192..16384] {
+            *byte = 0xFF;
+        }
+        std::fs::write(&scribbled, &b).unwrap();
+        let msg = said(&scribbled);
+        assert!(msg.contains("damaged"), "{msg}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_library_from_a_newer_meno_says_so() {
+        let dir = temp("newer");
+        let path = dir.join("meno.db");
+        {
+            let s = Store::open(&path).unwrap();
+            s.conn().pragma_update(None, "user_version", 99).unwrap();
+        }
+        let msg = said(&path);
+        assert!(msg.contains("newer Meno"), "{msg}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_says_so() {
+        let msg = {
+            let path = Path::new("/proc/meno-cannot-write-here/meno.db");
+            match Store::open(path) {
+                Ok(_) => panic!("opened"),
+                Err(e) => crate::friendly::library_problem(path, &e),
+            }
+        };
+        assert!(
+            msg.contains("can't open") && msg.contains("allowed to write"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn a_daily_copy_is_kept_and_can_replace_a_damaged_library() {
+        let dir = temp("backup");
+        let path = dir.join("meno.db");
+        let bak = backup_path(&path);
+        assert!(bak.ends_with("meno.db.bak"));
+        {
+            Store::open(&path).unwrap();
+        }
+        assert!(!bak.exists(), "nothing worth keeping in an empty library");
+        {
+            let mut s = Store::open(&path).unwrap();
+            s.import_deck(&deck(5)).unwrap();
+        }
+        // The copy is taken when the library is opened with something in it.
+        Store::open(&path).unwrap();
+        assert!(bak.exists());
+        let first = std::fs::metadata(&bak).unwrap().modified().unwrap();
+        Store::open(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&bak).unwrap().modified().unwrap(),
+            first,
+            "not again within the day"
+        );
+        // A day later it is renewed.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(&bak)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        Store::open(&path).unwrap();
+        assert!(std::fs::metadata(&bak).unwrap().modified().unwrap() > old);
+        assert!(
+            !bak.with_extension("bak.tmp").exists(),
+            "no half-written copy left"
+        );
+
+        // The library is damaged; the message points at the copy; the copy restores.
+        std::fs::write(&path, b"this is no longer a database at all, just text").unwrap();
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+        let msg = said(&path);
+        assert!(msg.contains("meno.db.bak"), "names the copy: {msg}");
+        std::fs::copy(&bak, &path).unwrap();
+        let s = Store::open(&path).unwrap();
+        let decks = s.decks().unwrap();
+        assert_eq!(
+            (decks.len(), decks[0].item_count),
+            (1, 5),
+            "everything is back"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_crash_in_the_middle_of_a_write_leaves_only_what_was_saved() {
+        let dir = temp("crash");
+        let path = dir.join("meno.db");
+        let mut s = Store::open(&path).unwrap();
+        let id = s.import_deck(&deck(2)).unwrap();
+        // A write is under way: a hundred questions added, not yet committed.
+        let tx = s.conn().unchecked_transaction().unwrap();
+        for i in 0..100 {
+            tx.execute(
+                "INSERT INTO items (deck_id, position, prompt, kind, tags, source) VALUES (?1, ?2, 'half', '{\"Cloze\":null}', '[]', 'ai')",
+                params![id, 100 + i],
+            )
+            .unwrap();
+        }
+        // The power goes now: what is on disk at this instant is all there is.
+        let crashed = dir.join("after-crash.db");
+        std::fs::copy(&path, &crashed).unwrap();
+        let wal = dir.join("meno.db-wal");
+        if wal.exists() {
+            std::fs::copy(&wal, dir.join("after-crash.db-wal")).unwrap();
+        }
+        drop(tx);
+        let back = Store::open(&crashed).expect("a crashed library opens");
+        assert_eq!(
+            back.items(id).unwrap().len(),
+            2,
+            "the unfinished write is not half there"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn two_programs_writing_at_once_wait_for_each_other() {
+        let dir = temp("busy");
+        let path = dir.join("meno.db");
+        let mut a = Store::open(&path).unwrap();
+        let mut b = Store::open(&path).unwrap();
+        a.import_deck(&deck(1)).unwrap();
+        let hold = std::thread::spawn(move || {
+            let tx = a.conn().unchecked_transaction().unwrap();
+            tx.execute("INSERT INTO decks (name) VALUES ('Slow')", [])
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            tx.commit().unwrap();
+            a
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The other writer has the lock; this one waits instead of failing.
+        let mut other = deck(1);
+        other.name = "Fast".into();
+        b.import_deck(&other).expect("waited for the lock");
+        let a = hold.join().unwrap();
+        assert_eq!(a.decks().unwrap().len(), 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Fill the library until SQLite says the disk is full, down to the last
+    /// free corner: even a tiny question will not fit afterwards.
+    fn fill(s: &mut Store, deck: DeckId) -> StoreError {
+        let pages: i64 = s
+            .conn()
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        s.conn()
+            .pragma_update(None, "max_page_count", pages + 6)
+            .unwrap();
+        let big = "x".repeat(2000);
+        for i in 0..10_000 {
+            let mut d = parse_deck("Q: q?\nA: a\n").unwrap().items.remove(0);
+            d.prompt = format!("{i} {big}");
+            if let Err(e) = s.add_item(deck, &d, Source::Human) {
+                // Squeeze small ones into what is left until nothing fits.
+                for j in 0..5_000 {
+                    let mut tiny = parse_deck("Q: q?\nA: a\n").unwrap().items.remove(0);
+                    tiny.prompt = format!("t{j}");
+                    if s.add_item(deck, &tiny, Source::Human).is_err() {
+                        break;
+                    }
+                }
+                return e;
+            }
+        }
+        panic!("the disk never filled");
+    }
+
+    #[test]
+    fn a_full_disk_is_said_in_words_and_loses_nothing() {
+        let mut s = Store::open_in_memory().unwrap();
+        let id = s.import_deck(&deck(3)).unwrap();
+        let before = s.items(id).unwrap().len();
+        let err = fill(&mut s, id);
+        let msg = crate::friendly::save_problem(&err);
+        assert!(
+            msg.contains("disk is full") && msg.contains("safe"),
+            "{msg}"
+        );
+        let after = s.items(id).unwrap().len();
+        assert!(after >= before, "nothing already saved was lost");
+        // Reading still works, and so does saving once there is room.
+        s.conn()
+            .pragma_update(None, "max_page_count", 1_000_000)
+            .unwrap();
+        let mut d = parse_deck("Q: later?\nA: yes\n").unwrap().items.remove(0);
+        d.prompt = "later".into();
+        s.add_item(id, &d, Source::Human).expect("saves again");
+    }
+
+    #[test]
+    fn a_review_that_cannot_be_saved_is_an_error_the_session_can_show() {
+        use crate::schedule::{Rating, Scheduler};
+        use crate::study::{Mode, ReviewInput};
+        let mut s = Store::open_in_memory().unwrap();
+        let id = s.import_deck(&deck(1)).unwrap();
+        let item = s.items(id).unwrap()[0].id;
+        let _ = fill(&mut s, id);
+        let input = ReviewInput {
+            item,
+            session: None,
+            mode: Mode::Endless,
+            rating: Rating::Good,
+            correct: true,
+            answer: None,
+        };
+        // Some reviews may squeeze into a page that is already there; keep going
+        // until one cannot.
+        let mut failed = None;
+        for _ in 0..2000 {
+            if let Err(e) = s.record_review(&input, &Scheduler::default(), chrono::Utc::now()) {
+                failed = Some(e);
+                break;
+            }
+        }
+        let e = failed.expect("a full disk eventually refuses a review");
+        assert!(crate::friendly::save_problem(&e).contains("disk is full"));
+    }
+
+    #[test]
+    fn rebuilding_never_throws_the_old_questions_away_when_the_new_ones_do_not_save() {
+        use crate::session::settle::{settle, Delivery, Generation};
+        let mut s = Store::open_in_memory().unwrap();
+        let id = s.import_deck(&deck(3)).unwrap();
+        let old: Vec<ItemId> = s.items(id).unwrap().iter().map(|i| i.id).collect();
+        let _ = fill(&mut s, id);
+        let before = s.items(id).unwrap().len();
+        let report = crate::generate::Report {
+            accepted: parse_deck("Q: fresh?\nA: yes\n\nQ: fresher?\nA: yes\n")
+                .unwrap()
+                .items,
+            ..Default::default()
+        };
+        let done = Generation {
+            deck: id,
+            deck_name: "Bio".into(),
+            report: Ok(report),
+            notes: vec![None, None],
+            replacing: old.clone(),
+        };
+        let r = settle(&mut s, done, false);
+        let after: Vec<ItemId> = s.items(id).unwrap().iter().map(|i| i.id).collect();
+        for kept in &old {
+            assert!(after.contains(kept), "old question {kept} was thrown away");
+        }
+        assert!(after.len() >= before, "the deck did not shrink");
+        assert!(r.save_failed.is_some(), "and the person is told why");
+        assert!(matches!(r.outcome, Delivery::Told { error: true, .. }));
+        let _ = Write::flush(&mut std::io::sink());
     }
 }

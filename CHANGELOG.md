@@ -35,6 +35,9 @@ The first public beta. Changes since the first commit:
 - **Session ids come from the operating system's randomness**, not the shuffling generator.
 - **Hostile files**: zip-based files (`.meno`, Word, EPUB) have a total unpack budget, pictures have a pixel limit, and a PDF picture that inflates far past its declared size is refused before it is unpacked.
 - **SQLite updated** (`rusqlite` 0.44, which bundles a SQLite that fixes RUSTSEC-2026-0459). Dependencies are now checked for vulnerabilities in CI.
+- **Failure cases are handled and tested** (a damaged library, a full disk, a crash mid-write, two programs writing at once, a broken settings file, no model). Each now ends in a sentence that says what is wrong and what to do, and a damaged library is refused without being changed. The tests found and fixed three real problems: rebuilding a deck's questions deleted the old ones even when the new ones failed to save; two programs sharing the library failed at once with "database is locked" (writes now take the lock up front and wait up to five seconds); and nothing checked the file at start.
+- **A daily backup copy** of the library (`meno.db.bak`), taken with SQLite's own consistent copy.
+- **The first-run screen is accurate** (it still named a key that no longer imports) and says what works without a model; `meno list` on an empty library says how to make a deck.
 - **The minimum Rust version is 1.89**, not 1.80 as stated before (dependencies already needed it).
 
 ### Removed

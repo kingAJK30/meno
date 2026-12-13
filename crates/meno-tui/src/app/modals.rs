@@ -338,8 +338,8 @@ impl App {
                 .add_item(deck, &draft, meno_core::store::Source::Human)
                 .map(|_| ()),
         };
-        if saved.is_err() {
-            self.set_error(meno_core::friendly::SAVE_FAILED);
+        if let Err(e) = saved {
+            self.set_error(meno_core::friendly::save_problem(&e));
             return false;
         }
         self.set_status("Question saved");

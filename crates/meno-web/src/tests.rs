@@ -710,6 +710,7 @@ async fn notes_are_added_to_an_existing_deck_and_deleted_keeping_questions() {
         ),
     )
     .await;
+    settle_jobs(&shared).await;
     let note = shared.with(move |i| i.store.notes(id).unwrap()[0].id).await;
     assert!(
         !get(&app, &deck).await.body.contains("a.txt"),
@@ -992,7 +993,44 @@ async fn without_tesseract_the_page_says_why_and_the_value_is_kept() {
 /// A deck of three questions and one note.
 async fn deck_with_notes(replies: &'static [&'static str]) -> (Router, Shared, i64) {
     let (app, shared) = app_with(open_guard(), Config::default(), replies);
-    let id = shared
+    let id = three_questions_and_a_note(&shared).await;
+    (app, shared, id)
+}
+
+/// The same deck, but the model answers only when the test lets it: for checking
+/// what the deck looks like while a request is still out.
+async fn deck_with_notes_and_a_held_model(
+    replies: &'static [&'static str],
+) -> (Router, Shared, i64, std::sync::mpsc::Sender<()>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let llm = Arc::new(Held {
+        gate: std::sync::Mutex::new(rx),
+        inner: FakeLlm::ok(replies.iter().copied()),
+    });
+    let (app, shared) = app_with_llm(open_guard(), Config::default(), llm);
+    let id = three_questions_and_a_note(&shared).await;
+    (app, shared, id, tx)
+}
+
+/// A model that waits for the test before it answers, then answers from a script.
+struct Held {
+    gate: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    inner: FakeLlm,
+}
+
+impl meno_core::llm::Llm for Held {
+    fn complete(&self, m: &[meno_core::llm::Message]) -> Result<String, meno_core::llm::LlmError> {
+        let _ = self
+            .gate
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10));
+        self.inner.complete(m)
+    }
+}
+
+async fn three_questions_and_a_note(shared: &Shared) -> i64 {
+    shared
         .with(|i| {
             let d = meno_core::format::parse_deck(
                 "# Deck: Bio\n\nQ: First old?\nA: a\n\nQ: Second kept?\nA: b\n\nQ: Third old?\nA: c\n",
@@ -1004,8 +1042,7 @@ async fn deck_with_notes(replies: &'static [&'static str]) -> (Router, Shared, i
                 .unwrap();
             deck
         })
-        .await;
-    (app, shared, id)
+        .await
 }
 
 async fn questions(shared: &Shared, deck: i64) -> Vec<String> {
@@ -1147,14 +1184,17 @@ async fn writing_questions_posts_to_one_place_and_does_what_was_chosen() {
 
 #[tokio::test]
 async fn regenerate_replaces_every_question_once_the_new_ones_arrive() {
-    let (app, shared, id) = deck_with_notes(&[GEN, PASS]).await;
+    let (app, shared, id, release) = deck_with_notes_and_a_held_model(&[GEN, PASS]).await;
     let r = post(&app, &format!("/decks/{id}/regenerate"), "").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     assert_eq!(
         questions(&shared, id).await.len(),
         3,
-        "nothing is deleted while waiting"
+        "nothing is deleted while the model is still writing"
     );
+    // Let the model answer both of its calls (the questions, then the check).
+    release.send(()).unwrap();
+    release.send(()).unwrap();
     settle_regen(&shared, id).await;
     let now = questions(&shared, id).await;
     assert_eq!(now.len(), 1, "{now:?}");
@@ -1787,4 +1827,35 @@ async fn a_reader_that_panics_is_reported_and_the_spinner_stops() {
     );
     // And the server still works afterwards.
     assert_eq!(get(&app, "/stats").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_first_run_with_no_model_can_still_import_and_study() {
+    // Nothing configured, and the model never answers.
+    let (app, _) = app_with(open_guard(), Config::default(), &[]);
+    let first = get(&app, "/").await.body;
+    assert!(first.contains("No decks yet"), "{first}");
+    assert!(
+        first.contains("href=\"/settings\"") && first.contains("needs none"),
+        "{first}"
+    );
+    let deck = import(&app).await;
+    let run = start(&app, &deck, "cards").await;
+    let page = run_page(&app, &run).await;
+    assert!(page.contains("Show answer"), "{page}");
+    // Studying with answers works; a wrong one is marked, and the missing
+    // explanation does not put an error in the way.
+    let endless = start(&app, &deck, "endless").await;
+    let n = stamp_of(&run_page(&app, &endless).await);
+    let r = act(&app, &endless, &format!("n={}&act=answer&a=zebra", enc(&n))).await;
+    assert!(
+        r.body.contains("Incorrect") && r.body.contains("Expected"),
+        "{}",
+        r.body
+    );
+    assert!(
+        !r.body.contains("rror"),
+        "no raw error on the question: {}",
+        r.body
+    );
 }

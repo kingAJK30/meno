@@ -125,13 +125,13 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let cfg =
-        Config::load(&config_path).with_context(|| format!("loading {}", config_path.display()))?;
+    let cfg = Config::load(&config_path)
+        .map_err(|e| anyhow::anyhow!(meno_core::friendly::config_problem(&config_path, &e)))?;
     if let Some(dir) = db_path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    let mut store =
-        Store::open(&db_path).with_context(|| format!("opening {}", db_path.display()))?;
+    let mut store = Store::open(&db_path)
+        .map_err(|e| anyhow::anyhow!(meno_core::friendly::library_problem(&db_path, &e)))?;
 
     match cli.command {
         Some(Cmd::Import {
@@ -156,7 +156,12 @@ fn main() -> Result<()> {
         },
         Some(Cmd::Generate { deck, count }) => cli::generate(&mut store, &cfg, &deck, count),
         Some(Cmd::List) => {
-            for d in store.decks()? {
+            let decks = store.decks()?;
+            if decks.is_empty() {
+                // On stderr, so a script reading the list sees an empty one.
+                eprintln!("No decks yet. Make one with: meno new NAME FILE...   (or run meno and press N)");
+            }
+            for d in decks {
                 println!("{}\t{} questions", d.name, d.item_count);
             }
             Ok(())

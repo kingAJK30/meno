@@ -536,8 +536,8 @@ impl Inner {
             // are only produced for a live run.
             (_, None) => {}
         }
-        if settled.save_failed {
-            self.notify(meno_core::friendly::SAVE_FAILED, true);
+        if let Some(why) = settled.save_failed {
+            self.notify(why, true);
         }
     }
 

@@ -56,7 +56,7 @@ pub(super) async fn edit_save(
                 }
                 i.notify("Question saved", false)
             }
-            Err(_) => i.notify(meno_core::friendly::SAVE_FAILED, true),
+            Err(e) => i.notify(meno_core::friendly::save_problem(&e), true),
         }
         to(back)
     })

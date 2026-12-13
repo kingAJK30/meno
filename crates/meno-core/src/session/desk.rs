@@ -199,7 +199,7 @@ impl RunEnv for Desk<'_> {
         self.store
             .record_review(input, self.scheduler, Utc::now())
             .map(|_| ())
-            .map_err(text)
+            .map_err(|e| crate::friendly::save_problem(&e))
     }
 
     fn baseline(&self, item: ItemId) -> Baseline {

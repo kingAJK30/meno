@@ -20,18 +20,23 @@ pub(super) fn draw(f: &mut Frame, area: Rect, lib: &Library, problem: Option<&st
     }
     let block = Block::new().borders(Borders::ALL).title(" Meno · decks ");
     let actions =
-        Line::from("▶ Study (Enter) · Open deck (o) · New deck (N) · Import (i) · Settings (s)")
-            .style(dim());
+        Line::from("▶ Study (Enter) · Open deck (o) · New deck (N) · More keys (?)").style(dim());
     if lib.rows.is_empty() {
         let text = Text::from(vec![
             Line::from(""),
             Line::from("  Welcome to Meno.").style(bold()),
             Line::from(""),
-            Line::from("  1. Check your AI model:  press s, then t to test the connection"),
+            Line::from("  Meno writes questions from your notes, then quizzes you on them."),
+            Line::from(""),
+            Line::from("  1. Connect an AI model:  press s (then t to test it)"),
             Line::from("  2. Make a deck from your notes:  press N"),
             Line::from("  3. Start studying:  press Enter on the deck"),
             Line::from(""),
-            Line::from("  Have a deck file already?  Press i to import it.").style(dim()),
+            Line::from(
+                "  No model yet? You can still study: press N, choose \"from a deck file\",",
+            )
+            .style(dim()),
+            Line::from("  then open the deck (o) and press f for flashcards.").style(dim()),
         ]);
         f.render_widget(Paragraph::new(text).block(block), area);
         return;

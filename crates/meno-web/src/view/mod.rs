@@ -145,7 +145,7 @@ pub fn library(
         );
     }
     if decks.is_empty() {
-        b.push_str(r#"<p class="dim">No decks yet. Make one from your notes below.</p>"#);
+        b.push_str(r#"<p class="dim">No decks yet. Make one from your notes below (that needs an AI model: connect one in <a href="/settings">Settings</a>), or import a ready-made deck file, which needs none.</p>"#);
     } else {
         b.push_str("<table>");
         for (d, p) in decks {

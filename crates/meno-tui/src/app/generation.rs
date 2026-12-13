@@ -43,8 +43,8 @@ impl App {
                 }
             }
         }
-        if settled.save_failed {
-            self.set_error(meno_core::friendly::SAVE_FAILED);
+        if let Some(why) = settled.save_failed {
+            self.set_error(why);
         }
     }
 }

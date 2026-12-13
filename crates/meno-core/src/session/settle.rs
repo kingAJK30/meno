@@ -31,8 +31,9 @@ pub enum Delivery {
 
 pub struct Settled {
     pub outcome: Delivery,
-    /// Some question could not be saved. The person is told once.
-    pub save_failed: bool,
+    /// Why some question could not be saved, as the sentence to show. The
+    /// person is told once.
+    pub save_failed: Option<String>,
 }
 
 /// Apply `done` to the store. `live` is whether the study session that asked
@@ -48,7 +49,7 @@ pub fn settle(store: &mut Store, done: Generation, live: bool) -> Settled {
     let rebuilding = !replacing.is_empty();
     let report = match report {
         Ok(r) => r,
-        Err(e) if live => return told(Delivery::RunFailed(e), false),
+        Err(e) if live => return told(Delivery::RunFailed(e), None),
         Err(e) => {
             let message = if rebuilding {
                 format!("Couldn't write new questions, so your deck is unchanged. {e}")
@@ -60,7 +61,7 @@ pub fn settle(store: &mut Store, done: Generation, live: bool) -> Settled {
                     message,
                     error: true,
                 },
-                false,
+                None,
             );
         }
     };
@@ -72,7 +73,7 @@ pub fn settle(store: &mut Store, done: Generation, live: bool) -> Settled {
                 message,
                 error: true,
             },
-            false,
+            None,
         );
     }
     let (added, save_failed) = insert(store, deck, &report.accepted, &notes);
@@ -82,7 +83,14 @@ pub fn settle(store: &mut Store, done: Generation, live: bool) -> Settled {
             save_failed,
         };
     }
-    let message = if rebuilding {
+    let message = if rebuilding && (save_failed.is_some() || added.is_empty()) {
+        // The new questions did not all reach the disk. The old ones are the only
+        // complete copy, so they stay; the deck may briefly hold both.
+        format!(
+            "Couldn't save all the new questions, so the old ones were kept in \"{deck_name}\" ({} new ones were saved)",
+            added.len()
+        )
+    } else if rebuilding {
         // The new ones are stored first, so a failure here loses nothing.
         let removed = store.delete_items(&replacing).unwrap_or(0);
         format!(
@@ -95,13 +103,13 @@ pub fn settle(store: &mut Store, done: Generation, live: bool) -> Settled {
     Settled {
         outcome: Delivery::Told {
             message,
-            error: false,
+            error: save_failed.is_some(),
         },
         save_failed,
     }
 }
 
-fn told(outcome: Delivery, save_failed: bool) -> Settled {
+fn told(outcome: Delivery, save_failed: Option<String>) -> Settled {
     Settled {
         outcome,
         save_failed,
@@ -109,15 +117,15 @@ fn told(outcome: Delivery, save_failed: bool) -> Settled {
 }
 
 /// Save accepted questions into the deck, linked to their notes. Returns the
-/// stored items and whether any could not be saved.
+/// stored items and why any could not be saved.
 fn insert(
     store: &mut Store,
     deck: DeckId,
     accepted: &[crate::model::ItemDraft],
     notes: &[Option<NoteId>],
-) -> (Vec<Item>, bool) {
+) -> (Vec<Item>, Option<String>) {
     let mut added = Vec::new();
-    let mut failed = false;
+    let mut failed = None;
     for (i, draft) in accepted.iter().enumerate() {
         let note = notes.get(i).copied().flatten();
         let stored = store.add_item(deck, draft, Source::Ai).and_then(|id| {
@@ -127,7 +135,7 @@ fn insert(
         match stored {
             Ok(Some(item)) => added.push(item),
             Ok(None) => {}
-            Err(_) => failed = true,
+            Err(e) => failed = failed.or_else(|| Some(crate::friendly::save_problem(&e))),
         }
     }
     (added, failed)

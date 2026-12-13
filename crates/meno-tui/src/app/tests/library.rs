@@ -308,3 +308,106 @@ fn no_key_outside_the_tables_does_anything() {
     assert_no_unbound_keys("library", crate::app::library::binds, false);
     assert_no_unbound_keys("deck", crate::app::deck::binds, true);
 }
+
+// ------------------------------------------------------------------ first run
+
+/// A first run: nothing set up, no config file, and no model to talk to. Whatever
+/// the person tries must end in something useful or in a sentence they can act
+/// on, never in a raw error or a dead end.
+#[test]
+fn a_first_run_with_nothing_set_up_and_no_model_still_gets_you_studying() {
+    let mut cfg = meno_core::config::Config::default();
+    cfg.ocr.command = String::new();
+    let mut t = TestApp::new("", cfg, vec![]); // every model call fails
+    let welcome = t.text();
+    assert!(welcome.contains("Welcome to Meno"), "{welcome}");
+    assert!(
+        welcome.contains("press s") && welcome.contains("press N"),
+        "the first steps are on screen: {welcome}"
+    );
+    assert!(
+        welcome.contains("No model yet?") && welcome.contains("flashcards"),
+        "and what works without a model: {welcome}"
+    );
+    assert!(!welcome.contains("Import (i)"), "no stale key names");
+
+    // Make a deck from a file: no model needed.
+    let dir = std::env::temp_dir().join(format!("meno-first-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("bio.txt"), DECK).unwrap();
+    t.app.import_dir = dir.clone();
+    t.key('N');
+    assert!(t.text().contains("From a deck file"), "{}", t.text());
+    t.key('f');
+    t.type_str("bio");
+    t.code(KeyCode::Down);
+    t.enter();
+    assert!(t.status_text().contains("Imported"), "{}", t.status_text());
+
+    // Flashcards need nothing but the deck.
+    t.open_deck();
+    t.key('f');
+    t.key(' ');
+    t.key('3');
+    assert_eq!(t.screen_name(), "results");
+    t.enter();
+
+    // Studying works too. A wrong answer is marked; the explanation cannot be
+    // written, and that is quiet rather than an error in the middle of studying.
+    t.key('n');
+    t.type_str("ribosome");
+    t.enter();
+    assert_eq!(t.verdict(), Some(false));
+    t.job(); // the explanation fails
+    let screen = t.text();
+    assert!(
+        screen.contains("Incorrect") && screen.contains("Mitochondria"),
+        "it still says what was expected: {screen}"
+    );
+    assert!(
+        !screen.contains("error") && !screen.contains("Error") && !screen.contains("unreachable"),
+        "no raw error mid-question: {screen}"
+    );
+    // The way out of the question still works.
+    t.enter();
+    t.code(KeyCode::Esc);
+    assert!(matches!(t.app.screen, Screen::Results(_) | Screen::Deck(_)));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn making_a_deck_from_notes_with_no_model_says_what_to_do() {
+    let mut cfg = meno_core::config::Config::default();
+    cfg.ocr.command = String::new();
+    let mut t = TestApp::new("", cfg, vec![]);
+    let dir = std::env::temp_dir().join(format!("meno-first-notes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cells.md"), "Mitochondria make ATP for the cell.").unwrap();
+    t.app.import_dir = dir.clone();
+    t.key('N');
+    t.key('n');
+    t.type_str("Cells");
+    t.enter();
+    t.type_str("cells");
+    t.code(KeyCode::Down);
+    t.enter();
+    t.job(); // the notes are read
+    t.job(); // writing questions fails: there is no model
+    let said = t.status_text();
+    assert!(t.status_is_error(), "{said}");
+    assert!(
+        said.contains("AI model") || said.contains("Settings"),
+        "it points at the model: {said}"
+    );
+    assert!(
+        !said.contains("Error code") && !said.contains("os error"),
+        "no raw error: {said}"
+    );
+    // The deck and its note were kept, so nothing is lost by the failure.
+    let deck = t.app.store.decks().unwrap();
+    assert_eq!(deck.len(), 1);
+    assert_eq!(t.app.store.notes(deck[0].id).unwrap().len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
