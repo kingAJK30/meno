@@ -43,6 +43,7 @@ The first public beta. Changes since the first commit:
 - **The minimum Rust version is 1.89**, not 1.80 as stated before (dependencies already needed it).
 
 ### Fixed
+- **A model that is not running is reported as unreachable, not slow.** The connection now has its own, shorter timeout (half the overall one, between 1 and 10 seconds), so a dead or unreachable server is given up on in seconds instead of after the full wait, and says "Can't reach your AI model". Found on Windows, where connecting to a closed port hangs instead of being refused at once.
 - **A dead button in `meno-web`.** Endless sessions still showed "Flag as a bad question and skip" after flagging was removed; it did nothing. A test now checks that every button on a study page is something the session understands.
 - Leftover wording from the removed Test mode in `--help`, the stats screen and comments.
 - Dead code from the removed features (`test_items` and its tag filter, the include side of excluding a question, unused helpers) and an alias kept only for older tests.
