@@ -242,8 +242,8 @@ impl FilePicker {
                 self.reload();
             }
             KeyCode::Char('~') if self.filter.value().is_empty() => {
-                if let Some(home) = std::env::var_os("HOME") {
-                    self.go(PathBuf::from(home));
+                if let Some(home) = meno_core::config::home_dir() {
+                    self.go(home);
                 }
             }
             KeyCode::Char(_) if !ctrl => {
@@ -421,6 +421,7 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
     }
 
+    #[cfg(unix)]
     #[test]
     fn follows_symlinked_directories() {
         let d = fixture("symlink");

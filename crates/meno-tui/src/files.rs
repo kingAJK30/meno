@@ -42,11 +42,11 @@ pub fn export_archive_file(
     Ok(store.deck(deck)?.map_or(0, |d| d.item_count))
 }
 
-/// Expand a leading `~/` to the home directory.
+/// Expand a leading `~/` (or `~\\`, on Windows) to the home directory.
 pub fn expand(path: &str) -> std::path::PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
-            .map(|h| Path::new(&h).join(rest))
+    match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        Some(rest) => meno_core::config::home_dir()
+            .map(|h| h.join(rest))
             .unwrap_or_else(|| path.into()),
         None => path.into(),
     }
@@ -66,6 +66,24 @@ pub fn export_anki_file(store: &Store, deck: DeckId, path: &Path) -> Result<usiz
 mod tests {
     use super::*;
     use meno_core::archive::OnClash;
+
+    #[test]
+    fn a_leading_tilde_means_the_home_folder_and_nothing_else_changes() {
+        let home = meno_core::config::home_dir().expect("a home folder");
+        assert_eq!(expand("~/notes/a.md"), home.join("notes/a.md"));
+        assert_eq!(
+            expand("~\\notes\\a.md"),
+            home.join("notes\\a.md"),
+            "the Windows spelling too"
+        );
+        assert_eq!(expand("/tmp/x"), std::path::PathBuf::from("/tmp/x"));
+        assert_eq!(
+            expand("a~/b"),
+            std::path::PathBuf::from("a~/b"),
+            "only a leading one"
+        );
+        assert_eq!(expand("~user/x"), std::path::PathBuf::from("~user/x"));
+    }
 
     fn tmp(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("meno-files-{}-{}", std::process::id(), name));

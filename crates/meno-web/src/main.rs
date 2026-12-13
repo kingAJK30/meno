@@ -98,13 +98,19 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// Open the page in the default browser: `open` on macOS, `start` on Windows,
+/// `xdg-open` elsewhere. If that fails, say where to go instead.
 fn open_browser(url: &str) {
-    let opener = if cfg!(target_os = "macos") {
-        "open"
+    use std::process::Command;
+    let started = if cfg!(target_os = "macos") {
+        Command::new("open").arg(url).spawn()
+    } else if cfg!(windows) {
+        // `start` takes a window title first, so give it an empty one.
+        Command::new("cmd").args(["/C", "start", "", url]).spawn()
     } else {
-        "xdg-open"
+        Command::new("xdg-open").arg(url).spawn()
     };
-    if std::process::Command::new(opener).arg(url).spawn().is_err() {
+    if started.is_err() {
         eprintln!("could not open a browser; visit {url}");
     }
 }

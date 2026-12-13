@@ -923,6 +923,9 @@ mod failure_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    // Copies the library and its write-ahead log while the library is open, which
+    // Windows does not allow, so this runs where the files can be read in use.
+    #[cfg(unix)]
     #[test]
     fn a_crash_in_the_middle_of_a_write_leaves_only_what_was_saved() {
         let dir = temp("crash");

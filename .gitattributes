@@ -1,0 +1,10 @@
+# One line ending everywhere, so a checkout on Windows reads the same text as on
+# Linux (test fixtures and deck files are compared as text).
+* text=auto eol=lf
+*.png binary
+*.pdf binary
+*.jpg binary
+*.jpeg binary
+*.woff2 binary
+*.woff binary
+*.ttf binary

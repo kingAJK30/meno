@@ -68,6 +68,25 @@ pub struct OpenAiClient {
     agent: ureq::Agent,
 }
 
+/// How long to wait for the connection to be made, as opposed to the whole
+/// request. A server that is down, or a host that does not answer, is told apart
+/// from one that is merely slow: it is given up on much sooner, and reported as
+/// unreachable. (On Windows a closed port does not refuse at once, it just hangs,
+/// so without this a model that is not running looks like a slow one.)
+fn connect_timeout(overall_secs: u64) -> Duration {
+    Duration::from_secs((overall_secs / 2).clamp(1, 10))
+}
+
+/// A failed request, with a failure to connect described as one.
+fn unreachable(e: ureq::Error) -> LlmError {
+    match e {
+        ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve) => {
+            LlmError::Unreachable("could not connect to the server".into())
+        }
+        other => LlmError::Unreachable(other.to_string()),
+    }
+}
+
 impl OpenAiClient {
     pub fn new(cfg: LlmConfig) -> Self {
         static TLS: std::sync::Once = std::sync::Once::new();
@@ -78,6 +97,7 @@ impl OpenAiClient {
         });
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(cfg.timeout_secs.max(1))))
+            .timeout_connect(Some(connect_timeout(cfg.timeout_secs)))
             .http_status_as_error(false)
             .build()
             .into();
@@ -92,9 +112,7 @@ impl OpenAiClient {
         if let Some(k) = self.cfg.resolved_api_key() {
             req = req.header("Authorization", &format!("Bearer {k}"));
         }
-        let mut resp = req
-            .call()
-            .map_err(|e| LlmError::Unreachable(e.to_string()))?;
+        let mut resp = req.call().map_err(unreachable)?;
         let status = resp.status().as_u16();
         let body = resp
             .body_mut()
@@ -141,9 +159,7 @@ impl Llm for OpenAiClient {
         if let Some(k) = self.cfg.resolved_api_key() {
             req = req.header("Authorization", &format!("Bearer {k}"));
         }
-        let mut resp = req
-            .send_json(&body)
-            .map_err(|e| LlmError::Unreachable(e.to_string()))?;
+        let mut resp = req.send_json(&body).map_err(unreachable)?;
         let status = resp.status().as_u16();
         let text = resp
             .body_mut()
@@ -418,5 +434,40 @@ mod request_tests {
         );
         let (r, _) = run("none", "<think>only thoughts</think>");
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn failing_to_connect_is_unreachable_but_a_slow_answer_is_slow() {
+        use crate::friendly::llm_message;
+        let said = |e: ureq::Error| llm_message(&unreachable(e));
+        for connecting in [ureq::Timeout::Connect, ureq::Timeout::Resolve] {
+            let msg = said(ureq::Error::Timeout(connecting));
+            assert!(msg.starts_with("Can't reach your AI model"), "{msg}");
+        }
+        for waiting in [ureq::Timeout::Global, ureq::Timeout::RecvResponse] {
+            let msg = said(ureq::Error::Timeout(waiting));
+            assert!(msg.contains("took too long"), "{msg}");
+        }
+        assert!(said(ureq::Error::ConnectionFailed).starts_with("Can't reach"));
+    }
+
+    #[test]
+    fn giving_up_on_the_connection_comes_well_before_giving_up_on_the_answer() {
+        assert_eq!(
+            connect_timeout(120),
+            Duration::from_secs(10),
+            "capped, so a dead host is known in seconds"
+        );
+        assert_eq!(connect_timeout(20), Duration::from_secs(10));
+        assert_eq!(connect_timeout(4), Duration::from_secs(2));
+        assert_eq!(connect_timeout(2), Duration::from_secs(1));
+        assert_eq!(connect_timeout(1), Duration::from_secs(1), "never zero");
+        assert_eq!(connect_timeout(0), Duration::from_secs(1));
+        for overall in [2u64, 3, 10, 120] {
+            assert!(
+                connect_timeout(overall) < Duration::from_secs(overall),
+                "{overall}"
+            );
+        }
     }
 }

@@ -36,15 +36,32 @@ Enter next · e edit · d delete · ? more · Esc end   (a correct answer moves 
 
 ## Install
 
-**With Nix** (flakes enabled):
+Pick the line for your system. Each gives you two programs: `meno` (the terminal app) and `meno-web` (the same in your browser).
+
+| System | Command |
+|---|---|
+| **macOS, Linux** | `brew install kingAJK30/meno/meno` |
+| **Windows** | `scoop bucket add meno https://github.com/kingAJK30/scoop-meno` then `scoop install meno` |
+| **Nix** | `nix run github:kingAJK30/meno` (or `#web`) |
+| **Docker** (browser version) | `docker run -p 7878:7878 -v meno-data:/data -e MENO_WEB_TOKEN=pick-a-long-token ghcr.io/kingajk30/meno` |
+
+**No Homebrew or Scoop?** One script does the same, and you can read it first ([`install.sh`](install.sh), [`install.ps1`](install.ps1)):
 
 ```sh
-nix run github:kingAJK30/meno              # try it
-nix profile install github:kingAJK30/meno  # install it
-nix run github:kingAJK30/meno#web          # the browser version
+# macOS, Linux
+curl -fsSL https://raw.githubusercontent.com/kingAJK30/meno/main/install.sh | sh
 ```
 
-**With Cargo** (Rust 1.89+; SQLite is bundled):
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/kingAJK30/meno/main/install.ps1 | iex
+```
+
+The scripts download the build for your machine from the [latest release](https://github.com/kingAJK30/meno/releases/latest), check its SHA-256 checksum, and install into your own folder (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\meno` on Windows). They never ask for administrator rights,. Until the first stable release, add `--pre` (`sh -s -- --pre`) or set `MENO_PRE=1` to install the newest release candidate. To remove Meno, delete the two programs; `meno paths` shows where your decks are kept.
+
+Prebuilt downloads (macOS Apple Silicon and Intel, Linux x86_64 and arm64, Windows x86_64) are on the [releases page](https://github.com/kingAJK30/meno/releases), each with its checksum.
+
+**From source** (Rust 1.89+; SQLite is bundled):
 
 ```sh
 git clone https://github.com/kingAJK30/meno.git
@@ -53,7 +70,9 @@ cargo build --release
 ./target/release/meno
 ```
 
-Needs a Unicode terminal. Linux is the primary platform and macOS should work; Windows is not supported yet. Home Manager and NixOS modules are described in [docs/configuration.md](docs/configuration.md#nix-modules).
+**What else you need.** To write questions from your notes, an AI model: the easiest is [Ollama](https://ollama.com) (`ollama pull qwen3:8b`). To read scanned PDFs and photos, [Tesseract](https://github.com/tesseract-ocr/tesseract) (`brew install tesseract`, `sudo apt install tesseract-ocr`, or `winget install UB-Mannheim.TesseractOCR`). Without either you can still import a deck file and study it with flashcards.
+
+Needs a Unicode terminal; on Windows use Windows Terminal. Linux, macOS and Windows 10/11 are supported. Home Manager and NixOS modules are described in [docs/configuration.md](docs/configuration.md#nix-modules).
 
 ## Quick start
 

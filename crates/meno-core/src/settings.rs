@@ -398,9 +398,11 @@ fn language_summary(c: &Config) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     /// A stand-in `tesseract` that lists these languages.
+    #[cfg(unix)]
     fn fake_tesseract(tag: &str, langs: &[&str]) -> (std::path::PathBuf, String) {
         let dir = std::env::temp_dir().join(format!("meno-set-tess-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -447,6 +449,7 @@ mod tests {
         assert_eq!(errors.len(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_config_is_session_only_and_none_is_no_file() {
         let dir = std::env::temp_dir().join(format!("meno-save-{}", std::process::id()));
@@ -470,6 +473,7 @@ mod tests {
         assert!(keys.contains("set-server-url"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_languages_are_listed_by_name_with_the_chosen_ones_ticked() {
         let (dir, cmd) =
@@ -495,6 +499,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_chosen_language_that_is_not_installed_can_be_unticked() {
         let (dir, cmd) = fake_tesseract("missing", &["eng"]);

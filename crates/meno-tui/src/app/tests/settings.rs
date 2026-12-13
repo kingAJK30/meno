@@ -120,6 +120,7 @@ fn the_connection_test_reports_through_the_job_channel() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlinked_config_is_left_alone_and_the_user_is_told_why() {
     let dir = std::env::temp_dir().join(format!("meno-managed-{}", std::process::id()));
@@ -158,6 +159,7 @@ fn a_symlinked_config_is_left_alone_and_the_user_is_told_why() {
 }
 
 /// A stand-in `tesseract` that has English, French and Spanish.
+#[cfg(unix)]
 fn fake_tesseract(tag: &str) -> (std::path::PathBuf, String) {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("meno-tui-tess-{tag}-{}", std::process::id()));
@@ -173,6 +175,7 @@ fn fake_tesseract(tag: &str) -> (std::path::PathBuf, String) {
     (dir, cmd)
 }
 
+#[cfg(unix)]
 #[test]
 fn ocr_languages_are_ticked_from_a_list_of_names() {
     let (dir, cmd) = fake_tesseract("tick");
@@ -228,6 +231,7 @@ fn ocr_languages_are_ticked_from_a_list_of_names() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(unix)]
 #[test]
 fn ticking_nothing_is_refused_and_escape_changes_nothing() {
     let (dir, cmd) = fake_tesseract("none");

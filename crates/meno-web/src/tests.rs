@@ -859,6 +859,7 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 // ------------------------------------------------------------ OCR languages
 
 /// A stand-in `tesseract` that has English, French and Spanish.
+#[cfg(unix)]
 fn fake_tesseract(tag: &str) -> (std::path::PathBuf, String) {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("meno-web-tess-{tag}-{}", std::process::id()));
@@ -895,6 +896,7 @@ fn languages_index() -> String {
     field("OCR languages")
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn ocr_languages_are_check_boxes_named_in_words() {
     let (dir, cmd) = fake_tesseract("boxes");
@@ -921,6 +923,7 @@ async fn ocr_languages_are_check_boxes_named_in_words() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn ticked_languages_are_saved_english_last_and_none_is_refused() {
     let (dir, cmd) = fake_tesseract("save");
