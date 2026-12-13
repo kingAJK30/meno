@@ -99,18 +99,39 @@ impl Stream {
     pub fn push_generated(&mut self, items: Vec<Item>) {
         self.generated_total += items.len();
         for it in items {
+            // The database reuses the id of a deleted question, so an id that was
+            // excluded (or remembered) may now be a different, new question.
+            self.excluded.remove(&it.id);
+            self.baselines.remove(&it.id);
+            self.retry_counts.remove(&it.id);
+            self.retry.retain(|(_, r)| r.id != it.id);
+            self.all.retain(|a| a.id != it.id);
             self.all.push(it.clone());
             self.generated.push_back(it);
         }
     }
 
-    /// Stop asking this item (flagged or deleted).
+    /// Stop asking this item (deleted).
     pub fn exclude(&mut self, id: ItemId) {
         self.excluded.insert(id);
     }
 
     pub fn include(&mut self, id: ItemId) {
         self.excluded.remove(&id);
+    }
+
+    /// The learner edited this question: every copy still waiting to be asked
+    /// takes the new text.
+    pub fn replace_draft(&mut self, id: ItemId, draft: &ItemDraft) {
+        let items = self
+            .premade
+            .iter_mut()
+            .chain(self.generated.iter_mut())
+            .chain(self.all.iter_mut())
+            .chain(self.retry.iter_mut().map(|(_, i)| i));
+        for item in items.filter(|i| i.id == id) {
+            item.draft = draft.clone();
+        }
     }
 
     pub fn has_baseline(&self, id: ItemId) -> bool {
@@ -327,7 +348,6 @@ mod tests {
                 explanation: None,
                 tags: vec![],
             },
-            flagged: false,
         }
     }
 
@@ -433,10 +453,26 @@ mod tests {
         s.record(&it, false); // q1 queued for retry
         s.exclude(1);
         let seq = ids(&mut s, &[true; 8]);
-        assert!(!seq.contains(&1), "flagged question never returns: {seq:?}");
+        assert!(
+            !seq.contains(&1),
+            "a deleted question never returns: {seq:?}"
+        );
         s.include(1);
         let seq = ids(&mut s, &[true; 6]);
         assert!(seq.contains(&1));
+    }
+
+    #[test]
+    fn a_new_question_may_reuse_the_id_of_one_that_was_deleted() {
+        let mut s = Stream::new(vec![item(1, "old")], 4, fastrand::Rng::with_seed(1));
+        let old = s.next_question().unwrap();
+        s.record(&old, false); // queued to come back
+        s.exclude(1); // the learner deleted it
+        assert!(s.next_question().is_none());
+        // The database hands the next new question the same id.
+        s.push_generated(vec![item(1, "new")]);
+        let got = s.next_question().expect("the new question is asked");
+        assert_eq!(got.draft.prompt, "new");
     }
 
     #[test]

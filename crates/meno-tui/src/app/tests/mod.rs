@@ -5,5 +5,6 @@ mod flows;
 mod library;
 mod math;
 mod notes;
+mod session_edit;
 mod settings;
 mod support;

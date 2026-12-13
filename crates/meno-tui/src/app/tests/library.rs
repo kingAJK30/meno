@@ -19,7 +19,8 @@ fn a_deck_is_imported_through_the_file_picker() {
     std::fs::write(dir.join("readme.pdf"), "x").unwrap();
     t.app.import_dir = dir.clone();
 
-    t.key('i');
+    t.key('N');
+    t.key('f');
     let text = t.text();
     assert!(
         text.contains("bio.txt") && text.contains("broken.txt"),
@@ -42,7 +43,8 @@ fn a_deck_is_imported_through_the_file_picker() {
     assert!(t.status_text().contains("Imported"));
 
     // A file that cannot be imported says why in the picker, and again if you insist.
-    t.key('i');
+    t.key('N');
+    t.key('f');
     t.type_str("broken");
     t.code(KeyCode::Down);
     assert!(t.text().contains("Can't import this"), "{}", t.text());
@@ -50,7 +52,8 @@ fn a_deck_is_imported_through_the_file_picker() {
     assert!(t.status_is_error());
 
     // Esc backs out without importing anything.
-    t.key('i');
+    t.key('N');
+    t.key('f');
     t.code(KeyCode::Esc);
     assert!(t.app.modal.is_none());
     assert_eq!(t.app.store.decks().unwrap().len(), 1);
@@ -64,6 +67,7 @@ fn the_stats_screen_shows_decks_streak_and_returns() {
         quiet(),
         vec![],
     );
+    t.open_deck();
     t.key('f');
     for _ in 0..2 {
         t.key(' '); // reveal
@@ -77,8 +81,8 @@ fn the_stats_screen_shows_decks_streak_and_returns() {
     assert!(text.contains("1 day streak"), "{text}");
     assert!(text.contains("Bio") && text.contains("100%"), "{text}");
     assert!(
-        text.contains("cells"),
-        "the deck tag appears in accuracy by tag: {text}"
+        !text.contains("Accuracy by tag"),
+        "tags are no longer a stat: {text}"
     );
     assert!(text.contains("due, next 7 days"));
     t.code(KeyCode::Esc);
@@ -92,8 +96,9 @@ fn a_deck_is_exported_for_anki_from_the_deck_screen() {
         quiet(),
         vec![],
     );
-    t.enter();
-    t.key('E');
+    t.open_deck();
+    t.key('e');
+    t.key('a');
     assert!(matches!(t.app.modal, Some(Modal::Prompt { .. })));
     let out = std::env::temp_dir().join(format!("meno-anki-{}.txt", std::process::id()));
     t.ctrl('u'); // replace the suggested file name
@@ -115,10 +120,10 @@ fn every_screen_renders_at_awkward_sizes_without_panicking() {
     t.key('?');
     t.text_at(30, 8);
     t.key('x'); // any key closes help
-    t.enter();
+    t.open_deck();
     for _ in 0..3 {
         t.text_at(40, 10);
-        t.key('t');
+        t.key('n');
         t.type_str("x");
         t.enter();
         t.text_at(40, 10);
@@ -134,13 +139,23 @@ fn every_screen_renders_at_awkward_sizes_without_panicking() {
     t.text_at(40, 10);
 }
 
+/// A footer must fit one line of an ordinary window, so it stays a few keys.
+const FOOTER_MAX: usize = 66;
+
 #[test]
-fn every_screen_has_a_key_hint_next_to_its_handlers() {
+fn every_screen_has_a_short_key_hint_next_to_its_handlers() {
     let mut t = TestApp::new(DECK, quick(), vec![]);
-    assert!(
-        t.app.hint().contains("Enter study"),
-        "library: {}",
-        t.app.hint()
+    let mut seen = Vec::new();
+    let mut check = |t: &TestApp, must: &[&str]| {
+        let h = t.app.hint();
+        for m in must {
+            assert!(h.contains(m), "{m:?} missing from {h:?}");
+        }
+        seen.push(h);
+    };
+    check(
+        &t,
+        &["Enter study", "o open", "N new deck", "? more", "q quit"],
     );
     t.key('?');
     assert_eq!(
@@ -149,28 +164,67 @@ fn every_screen_has_a_key_hint_next_to_its_handlers() {
         "a modal overrides the screen's hint"
     );
     t.key('x'); // any key closes help
-    t.enter();
-    assert!(t.app.hint().contains("t test"), "deck: {}", t.app.hint());
-    t.key('t');
-    assert!(
-        t.app.hint().contains("Enter submit"),
-        "answering: {}",
-        t.app.hint()
+    t.open_deck();
+    check(
+        &t,
+        &["n study", "m style", "a add notes", "? more", "Esc back"],
     );
+    t.key('n');
+    check(&t, &["Enter submit", "Esc end"]);
     t.type_str("mito");
     t.enter();
-    assert!(
-        t.app.hint().contains("Enter next"),
-        "feedback: {}",
-        t.app.hint()
-    );
+    check(&t, &["Enter next", "e edit", "d delete", "? more"]);
+    for h in &seen {
+        assert!(
+            h.chars().count() <= FOOTER_MAX,
+            "{} chars is too long for one line: {h:?}",
+            h.chars().count()
+        );
+    }
+}
+
+#[test]
+fn the_keys_left_off_the_footer_still_work_and_are_in_the_help() {
+    let mut t = TestApp::new(DECK, quick(), vec![]);
+    // Library: stats and settings are not in the footer but are bound.
+    assert!(!t.app.hint().contains("stats") && !t.app.hint().contains("settings"));
+    t.key('S');
+    assert_eq!(t.screen_name(), "stats");
+    t.code(KeyCode::Esc);
+    t.key('s');
+    assert_eq!(t.screen_name(), "settings");
+    t.code(KeyCode::Esc);
+    // The help names them.
+    t.key('?');
+    let help = t.text_at(120, 40);
+    for word in [
+        "stats",
+        "settings",
+        "flashcards",
+        "question style",
+        "export",
+        "overrule the mark",
+    ] {
+        assert!(help.contains(word), "help should mention {word:?}:\n{help}");
+    }
+    t.key('x');
+    // Deck: a hidden key (flag) works, and `?` is there while reading feedback too.
+    t.open_deck();
+    t.key('n');
+    t.type_str("zzz");
+    t.enter();
+    assert!(t.app.modal.is_none());
+    t.key('?');
+    assert!(t.app.modal.is_some(), "? opens the help after an answer");
+    t.key('x');
+    assert!(t.in_feedback(), "and closing it returns to the answer");
 }
 
 #[test]
 fn enter_on_a_deck_starts_studying_it_endlessly() {
     let mut t = TestApp::new(DECK, quick(), vec![]);
     assert!(t.text().contains("Ready to study"), "{}", t.text());
-    t.press_enter();
+    t.enter();
     assert_eq!(t.screen_name(), "run");
     t.code(KeyCode::Esc);
     t.key('y');
@@ -182,14 +236,14 @@ fn enter_on_a_deck_starts_studying_it_endlessly() {
 fn a_question_is_edited_and_another_added_from_the_deck_screen() {
     let mut t = TestApp::new(DECK, quick(), vec![]);
     t.key('o');
-    t.press_enter(); // edit the selected question
+    t.enter(); // edit the selected question
     assert!(t.text().contains("Edit question"), "{}", t.text());
     t.ctrl('u'); // not an editing key here: ignored
     for _ in 0..200 {
         t.code(KeyCode::Backspace);
     }
     t.type_str("Q: Powerhouse?");
-    t.press_enter();
+    t.enter();
     t.type_str("A: Mitochondria");
     t.ctrl('s');
     assert!(t.app.modal.is_none(), "{}", t.text());
@@ -202,12 +256,12 @@ fn a_question_is_edited_and_another_added_from_the_deck_screen() {
         t.code(KeyCode::Backspace);
     }
     t.type_str("Q: New one?");
-    t.press_enter();
+    t.enter();
     t.type_str("A: yes");
     t.ctrl('s');
     assert_eq!(t.app.store.items(1).unwrap().len(), 2);
     // Something unreadable keeps the editor open with the reason.
-    t.press_enter();
+    t.enter();
     for _ in 0..200 {
         t.code(KeyCode::Backspace);
     }
@@ -230,4 +284,27 @@ fn an_unreachable_model_shows_a_one_line_banner_on_the_library() {
         t.text()
     );
     assert_eq!(t.screen_name(), "library", "nothing is blocked");
+}
+
+/// No key does anything the footer does not list. Checked by pressing every
+/// printable character on a fresh app and expecting nothing to happen unless
+/// the key is in the screen's table (or is a known repeat of one that is).
+fn assert_no_unbound_keys(screen: &str, bound: fn(char) -> bool, open_deck: bool) {
+    for c in (' '..='~').filter(|c| !bound(*c)) {
+        let mut t = TestApp::new(DECK, quick(), vec![]);
+        if open_deck {
+            t.open_deck();
+        }
+        t.key(c);
+        assert!(
+            t.screen_name() == screen && t.app.modal.is_none() && t.status_text().is_empty(),
+            "{screen}: `{c}` does something but is not in the key table"
+        );
+    }
+}
+
+#[test]
+fn no_key_outside_the_tables_does_anything() {
+    assert_no_unbound_keys("library", crate::app::library::binds, false);
+    assert_no_unbound_keys("deck", crate::app::deck::binds, true);
 }

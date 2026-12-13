@@ -25,7 +25,7 @@ The reasoning behind the larger decisions is in [`docs/adr/`](adr), and the proj
 ## Known limits
 
 - A terminal cannot typeset images or stacked equations.
-- Generated questions are not visibly marked, by design, so the only defences against a wrong one are the quality gate and your `x` and `d` keys.
+- Generated questions are not visibly marked, by design, so the only defences against a wrong one are the quality gate and your `e` and `d` keys.
 - The quality gate uses the same model that wrote the question.
 - Multiple-choice options are always shown in the order you wrote them.
 - Anki export is a text file, not an `.apkg` package.
@@ -33,7 +33,7 @@ The reasoning behind the larger decisions is in [`docs/adr/`](adr), and the proj
 - Questions written from notes are only as faithful as the model. The verifier checks each answer against the excerpt it came from, but it is the same model, so read what it writes.
 - A `.meno` file carries your typed answers (as review history) unless you export it to share. Notes in it may be copyrighted; sharing them is your call.
 - In `meno-web`, notes are read while the request waits, so a big PDF or a slow vision model holds the page.
-- Linux is the primary platform and macOS is expected to work. There is no continuous integration yet, and Windows is not supported.
+- Linux is the primary platform and macOS is expected to work. Windows is not supported.
 - This is version 0.1. It is usable, but young: expect rough edges.
 
 ## About the name

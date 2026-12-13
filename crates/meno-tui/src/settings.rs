@@ -12,10 +12,10 @@ pub struct Picker {
 
 pub struct SettingsView {
     pub draft: Config,
+    /// The selected setting, as an index into the shared table.
     pub sel: usize,
     pub editing: Option<TextInput>,
     pub picking: Option<Picker>,
-    pub show_advanced: bool,
     pub conn_status: Option<String>,
 }
 
@@ -26,37 +26,22 @@ impl SettingsView {
             sel: 0,
             editing: None,
             picking: None,
-            show_advanced: false,
             conn_status: None,
         }
     }
 
-    /// The selected setting; None on the "Advanced settings" row.
+    /// The selected setting.
     pub fn selected(&self) -> Option<&'static Setting> {
         all().get(self.sel)
     }
 
-    /// Indices of the rows shown, ending with the "Advanced" row (`all().len()`).
-    pub fn rows(&self) -> Vec<usize> {
-        let mut v: Vec<usize> = all()
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| self.show_advanced || !s.advanced)
-            .map(|(i, _)| i)
-            .collect();
-        v.push(all().len());
-        v
-    }
-
     fn step(&mut self, forward: bool) {
-        let rows = self.rows();
-        let at = rows.iter().position(|&r| r == self.sel).unwrap_or(0);
-        let n = rows.len();
-        self.sel = rows[if forward {
-            (at + 1) % n
+        let n = all().len().max(1);
+        self.sel = if forward {
+            (self.sel + 1) % n
         } else {
-            (at + n - 1) % n
-        }];
+            (self.sel + n - 1) % n
+        };
     }
 
     /// Apply the ticked options to the selected setting.
@@ -136,15 +121,9 @@ pub fn handle_key(sv: &mut SettingsView, key: KeyEvent) -> Action {
         KeyCode::Up | KeyCode::Char('k') => sv.step(false),
         KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('e') => {
             let Some(setting) = sv.selected() else {
-                sv.show_advanced = !sv.show_advanced;
                 return Action::None;
             };
-            if setting.toggle {
-                return match sv.apply("") {
-                    Ok(()) => Action::Applied,
-                    Err(e) => Action::Error(e),
-                };
-            } else if let Some(options) = setting.options(&sv.draft) {
+            if let Some(options) = setting.options(&sv.draft) {
                 match options {
                     Ok(options) if !options.is_empty() => {
                         let cursor = options.iter().position(|o| o.on).unwrap_or(0);
@@ -181,16 +160,9 @@ mod tests {
         let original = Config::default();
         for s in all() {
             let mut c = original.clone();
-            if s.toggle {
-                s.set(&mut c, "").unwrap();
-                assert_ne!(s.get(&c), s.get(&original), "{} should flip", s.label);
-                s.set(&mut c, "").unwrap();
-                assert_eq!(c, original, "{} should flip back", s.label);
-            } else {
-                s.set(&mut c, &s.get(&original))
-                    .unwrap_or_else(|e| panic!("{}: {e}", s.label));
-                assert_eq!(c, original, "{}", s.label);
-            }
+            s.set(&mut c, &s.get(&original))
+                .unwrap_or_else(|e| panic!("{}: {e}", s.label));
+            assert_eq!(c, original, "{}", s.label);
         }
     }
 
@@ -226,10 +198,15 @@ mod tests {
         assert!(by_label("Server URL")
             .set(&mut c, "localhost:11434")
             .is_err());
-        assert!(by_label("Temperature").set(&mut c, "hot").is_err());
-        assert!(by_label("Temperature").set(&mut c, "9").is_err());
-        assert!(by_label("Target retention").set(&mut c, "1.5").is_err());
-        assert!(by_label("Question quality bar").set(&mut c, "0").is_err());
+        assert!(by_label("Questions to write at first")
+            .set(&mut c, "lots")
+            .is_err());
+        assert!(by_label("Questions to write at first")
+            .set(&mut c, "0")
+            .is_err());
+        assert!(by_label("Questions to write at first")
+            .set(&mut c, "500")
+            .is_err());
         assert!(by_label("Endless auto-advance (seconds)")
             .set(&mut c, "-1")
             .is_err());
@@ -248,14 +225,14 @@ mod tests {
     #[test]
     fn error_messages_name_the_setting() {
         let mut c = Config::default();
-        let t = by_label("Temperature");
+        let t = by_label("Questions to write at first");
         assert_eq!(
-            t.set(&mut c, "hot").unwrap_err(),
-            "Temperature: \"hot\" is not a valid number"
+            t.set(&mut c, "lots").unwrap_err(),
+            "Questions to write at first: \"lots\" is not a valid number"
         );
         assert_eq!(
-            t.set(&mut c, "9").unwrap_err(),
-            "Temperature must be between 0 and 2"
+            t.set(&mut c, "500").unwrap_err(),
+            "Questions to write at first must be between 1 and 100"
         );
     }
 }

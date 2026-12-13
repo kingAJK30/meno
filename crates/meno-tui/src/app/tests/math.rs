@@ -1,7 +1,6 @@
 //! TeX in questions and answers, through the real screens.
 
 use super::support::{quick, quiet, TestApp};
-use crate::app::Screen;
 
 const DECK: &str = "# Deck: Maths\n\n\
     Q: What is the area of a circle of radius $r$?\nA: $\\pi r^2$\nWhy: Because $A = \\pi r^2$, from $\\int_0^r 2\\pi x\\,dx$.\n\n\
@@ -9,15 +8,13 @@ const DECK: &str = "# Deck: Maths\n\n\
     C: The solutions of $ax^2+bx+c=0$ are $x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}$ for {{$a \\neq 0$}}.\n";
 
 fn app() -> TestApp {
-    let mut cfg = quick();
-    cfg.study.test_length = 10;
-    TestApp::new(DECK, cfg, vec![])
+    TestApp::new(DECK, quick(), vec![])
 }
 
 #[test]
 fn the_deck_screen_shows_math_not_tex_source() {
     let mut t = app();
-    t.enter();
+    t.open_deck();
     let s = t.text_at(120, 34);
     assert!(
         s.contains("What is the area of a circle of radius r?"),
@@ -33,10 +30,10 @@ fn the_deck_screen_shows_math_not_tex_source() {
 }
 
 #[test]
-fn a_test_shows_rendered_questions_and_accepts_plain_typed_math() {
+fn a_session_shows_rendered_questions_and_accepts_plain_typed_math() {
     let mut t = app();
-    t.enter();
-    t.key('t');
+    t.open_deck();
+    t.key('n');
     let (mut seen_area, mut seen_fraction) = (false, false);
     for _ in 0..3 {
         let prompt = t.prompt();
@@ -73,18 +70,18 @@ fn a_test_shows_rendered_questions_and_accepts_plain_typed_math() {
         t.enter();
     }
     assert!(seen_area && seen_fraction);
-    assert!(matches!(t.app.screen, Screen::Results(_)));
+    assert_eq!(t.recorded(), 3);
 }
 
 #[test]
 fn a_wrong_math_answer_shows_the_rendered_expectation() {
     let mut t = app();
-    t.enter();
-    t.key('t');
-    while !t.prompt().starts_with("What is the area") {
-        t.enter(); // answer nothing: marked wrong, move on
-        t.enter();
-    }
+    t.open_deck();
+    t.key('n');
+    assert!(
+        t.prompt().starts_with("What is the area"),
+        "the deck's first question"
+    );
     t.type_str("pi r^3");
     t.enter();
     let s = t.text_at(120, 34);
@@ -97,6 +94,7 @@ fn a_wrong_math_answer_shows_the_rendered_expectation() {
 #[test]
 fn flashcards_render_math_on_both_sides() {
     let mut t = TestApp::new(DECK, quiet(), vec![]);
+    t.open_deck();
     t.key('f');
     let front = t.text();
     assert!(!front.contains('$'), "{front}");

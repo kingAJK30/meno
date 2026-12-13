@@ -18,3 +18,7 @@ Meno's two front ends showed how it works inside instead of just being easy to u
 ## Not done
 
 The planned action-menu widget (Tab to a visible menu of actions) and the deck screen's menu-based layout were not built; hotkeys plus the library's action line and `?` help carry the discoverability for now. The reasoning-effort setting is still free text rather than a picker, and web form fields are still named by position rather than by stable key.
+
+## Addendum: the footer is one line
+
+The "short footers" decision had drifted: the deck footer listed fifteen keys and wrapped onto three lines. A footer is now a single unwrapped line of at most about 66 characters, the few actions a person reaches for first plus `? more`. A key table marks which bindings are shown with their `shown` text (empty means bound but not in the footer), so the footer and the handlers still come from one place, and a test fails if any screen's footer grows past the limit. Keys typed into an answer cannot use `?`, so the answering footer lists only what it needs.

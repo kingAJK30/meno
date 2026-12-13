@@ -1,26 +1,17 @@
 //! Notes: adding them to a deck, checking what a model read from an image,
 //! and the first batch of questions for a deck made from notes.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use meno_core::ingest::{self, Extracted, NoteSource};
 use meno_core::llm::Llm;
 use meno_core::model::DeckDraft;
+use meno_core::session::intake::{Intake, Next};
 use meno_core::store::DeckId;
 
 use super::{App, Modal};
 use crate::picker::{FilePicker, NotesTarget};
-
-/// Image notes waiting for the user to look at what the model read.
-pub struct NoteReview {
-    pub deck: DeckId,
-    pub current: Extracted,
-    pub rest: VecDeque<Extracted>,
-    /// Questions to write once the review is over (a deck just made from notes).
-    pub first_batch: Option<usize>,
-}
 
 impl App {
     /// Open the picker to choose notes for a new deck or an existing one.
@@ -66,22 +57,10 @@ impl App {
         }
         let target_is_new = matches!(target, NotesTarget::New(_));
         let (deck, first_batch) = match target {
-            NotesTarget::Deck(id) => {
-                // Notes added to a deck queue question writing too: the first
-                // batch for an empty deck, the usual batch otherwise.
-                let empty = self
-                    .store
-                    .deck(id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|d| d.item_count == 0);
-                let n = if empty {
-                    self.cfg.generation.first_batch
-                } else {
-                    self.cfg.generation.count
-                };
-                (id, (n > 0).then_some(n))
-            }
+            NotesTarget::Deck(id) => (
+                id,
+                meno_core::session::jobs::batch_for_added_notes(&self.store, &self.cfg, id),
+            ),
             NotesTarget::New(name) => {
                 let made = self.store.import_deck(&DeckDraft {
                     name,
@@ -115,99 +94,53 @@ impl App {
         batch: Vec<Result<Extracted, String>>,
         first_batch: Option<usize>,
     ) {
-        let added = ingest::store_batch(&mut self.store, deck, batch);
-        let mut parts = Vec::new();
-        if !added.stored.is_empty() {
-            parts.push(format!(
-                "Added {} note{}",
-                added.stored.len(),
-                plural(added.stored.len())
-            ));
+        let (intake, report) = Intake::add(&mut self.store, deck, batch, first_batch);
+        match report.say() {
+            Some((text, true)) => self.set_error(text),
+            Some((text, false)) => self.set_status(text),
+            None => {}
         }
-        if !added.failed.is_empty() {
-            parts.push(added.failed.join("; "));
-        }
-        parts.extend(added.warnings.iter().cloned());
-        let failed = !added.failed.is_empty() || !added.warnings.is_empty();
-        if !parts.is_empty() {
-            let text = parts.join(". ");
-            if failed {
-                self.set_error(text);
-            } else {
-                self.set_status(text);
-            }
-        }
-        let mut waiting: VecDeque<Extracted> = added.to_confirm.into();
-        match waiting.pop_front() {
-            Some(current) => {
-                self.modal = Some(Modal::Note(Box::new(NoteReview {
-                    deck,
-                    current,
-                    rest: waiting,
-                    first_batch,
-                })));
-            }
-            None => self.write_first_batch(deck, first_batch),
-        }
-        self.refresh_current();
+        self.continue_intake(intake);
     }
 
     /// Answer the image-note review: keep it or drop it, then move on.
-    pub(super) fn review_note(&mut self, mut review: Box<NoteReview>, keep: bool) {
-        if keep {
-            let saved = ingest::add_note(&mut self.store, review.deck, &review.current);
-            if let Err(e) = saved {
-                self.set_error(e.to_string());
-            }
+    pub(super) fn review_note(&mut self, mut review: Intake, keep: bool) {
+        if let Err(e) = review.decide(&mut self.store, keep) {
+            self.set_error(e);
         }
-        match review.rest.pop_front() {
-            Some(next) => {
-                review.current = next;
-                self.modal = Some(Modal::Note(review));
-            }
-            None => {
-                self.write_first_batch(review.deck, review.first_batch);
-                self.refresh_current();
-            }
+        self.continue_intake(review);
+    }
+
+    /// Show the next image note to check, or finish if none are left.
+    fn continue_intake(&mut self, intake: Intake) {
+        if intake.current().is_some() {
+            self.modal = Some(Modal::Note(Box::new(intake)));
+        } else {
+            self.finish_intake(intake);
         }
     }
 
-    /// Ask for the first questions of a deck made from notes, if it has any notes.
-    fn write_first_batch(&mut self, deck: DeckId, count: Option<usize>) {
-        let Some(count) = count else { return };
-        let has_notes = self
-            .store
-            .notes(deck)
-            .map(|n| !n.is_empty())
-            .unwrap_or(false);
-        if !has_notes {
-            // The reason each file failed is already on screen; do not bury it.
-            if self.status.as_ref().is_some_and(|s| s.error) {
-                return;
+    /// End the review (what is left is dropped) and write the first questions.
+    pub(super) fn finish_intake(&mut self, intake: Intake) {
+        let deck = intake.deck();
+        match intake.finish(&self.store) {
+            Next::Nothing => {}
+            Next::Write(count) => {
+                if self.spawn_generation(deck, vec![], count) {
+                    self.set_status(format!(
+                        "Writing {count} questions from your notes in the background…"
+                    ));
+                }
             }
-            self.set_error("No notes could be read, so there is nothing to write questions from");
-            return;
+            Next::NoNotes => {
+                // The reason each file failed is already on screen; do not bury it.
+                if !self.status.as_ref().is_some_and(|s| s.error) {
+                    self.set_error(
+                        "No notes could be read, so there is nothing to write questions from",
+                    );
+                }
+            }
         }
-        if self.spawn_generation(deck, vec![], count) {
-            self.set_status(format!(
-                "Writing {count} questions from your notes in the background…"
-            ));
-        }
-    }
-}
-
-fn plural(n: usize) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
-    }
-}
-
-impl App {
-    /// Stop reviewing image notes: the rest are dropped, and writing questions goes ahead.
-    pub(super) fn finish_review(&mut self, deck: DeckId, first_batch: Option<usize>) {
-        self.write_first_batch(deck, first_batch);
         self.refresh_current();
     }
 }

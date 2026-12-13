@@ -33,15 +33,14 @@ pub fn quiet() -> Config {
     let mut c = Config::default();
     c.ocr.command = String::new(); // no real Tesseract in scenario tests
     c.generation.count = 0;
-    c.study.ask_confidence = true;
+    // A right answer waits for Enter, like a wrong one, unless a test asks for the pause.
+    c.study.endless_auto_advance_ms = 0;
     c
 }
 
-/// `quiet()` without the confidence prompt.
+/// The same as `quiet()`; kept for the scenarios written against it.
 pub fn quick() -> Config {
-    let mut c = quiet();
-    c.study.ask_confidence = false;
-    c
+    quiet()
 }
 
 impl TestApp {
@@ -102,15 +101,12 @@ impl TestApp {
     /// predate Enter-starts-studying keep their meaning; use `press_enter`
     /// for the real key there.
     pub fn enter(&mut self) {
-        if matches!(self.app.screen, crate::app::Screen::Library(_)) && self.app.modal.is_none() {
-            self.key('o');
-        } else {
-            self.code(KeyCode::Enter);
-        }
+        self.code(KeyCode::Enter);
     }
 
-    pub fn press_enter(&mut self) {
-        self.code(KeyCode::Enter);
+    /// Open the selected deck from the library.
+    pub fn open_deck(&mut self) {
+        self.key('o');
     }
 
     /// Let `ms` of fake time pass, delivering one tick at the end.

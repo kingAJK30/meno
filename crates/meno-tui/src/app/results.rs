@@ -1,26 +1,7 @@
 //! The summary shown when a study session ends.
 
-use meno_core::endless::Improvement;
+use super::{App, Screen};
 use meno_core::input::{KeyCode, KeyEvent};
-use meno_core::store::{DeckId, Item};
-use meno_core::study::SessionSummary;
-
-use super::{App, RunKind, Screen};
-
-pub struct Results {
-    pub title: String,
-    pub kind: RunKind,
-    pub summary: SessionSummary,
-    /// What was missed, or for endless sessions what is still wrong.
-    pub missed: Vec<Item>,
-    pub deck_id: Option<DeckId>,
-    /// New questions are still being written after this test.
-    pub generating: bool,
-    /// Endless sessions: how the learner improved.
-    pub improvement: Option<Improvement>,
-    /// Endless sessions: questions generated and kept in the deck.
-    pub generated_kept: usize,
-}
 
 pub fn hint() -> String {
     "Enter continue".into()

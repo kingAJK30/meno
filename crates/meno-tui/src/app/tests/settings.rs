@@ -37,8 +37,8 @@ fn settings_can_be_edited_validated_and_saved_to_disk() {
     assert_eq!(t.screen_name(), "settings");
     select(&mut t, "Model");
     edit(&mut t, "llama3");
-    select(&mut t, "Temperature");
-    edit(&mut t, "99");
+    select(&mut t, "Questions to write at first");
+    edit(&mut t, "999");
     assert!(t.status_is_error(), "an out-of-range value is rejected");
     let saved = Config::load(&path).unwrap();
     assert_eq!(saved.llm.model, "llama3");
@@ -47,8 +47,8 @@ fn settings_can_be_edited_validated_and_saved_to_disk() {
         "and applied to the running app"
     );
     assert_eq!(
-        saved.llm.temperature,
-        Config::default().llm.temperature,
+        saved.generation.first_batch,
+        Config::default().generation.first_batch,
         "the rejected value was not kept"
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -58,29 +58,39 @@ fn settings_can_be_edited_validated_and_saved_to_disk() {
 fn a_change_takes_effect_at_once_and_leaving_does_not_ask() {
     let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.key('s');
-    select(&mut t, "Test length");
+    select(&mut t, "Questions to write at first");
     edit(&mut t, "7");
     assert_eq!(
-        t.app.cfg.study.test_length, 7,
+        t.app.cfg.generation.first_batch, 7,
         "applied as soon as it is made"
     );
     t.code(meno_core::input::KeyCode::Esc);
     assert!(t.app.modal.is_none());
     assert_eq!(t.screen_name(), "library");
-    assert_eq!(t.app.cfg.study.test_length, 7);
+    assert_eq!(t.app.cfg.generation.first_batch, 7);
 }
 
 #[test]
-fn the_advanced_row_expands_in_place() {
+fn only_what_a_person_changes_is_on_the_settings_screen() {
     let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.key('s');
-    assert!(!t.text().contains("Temperature"));
-    assert!(t.text().contains("Advanced settings ▸"));
-    if let Screen::Settings(sv) = &mut t.app.screen {
-        sv.sel = crate::settings::all().len();
+    let shown = t.text_at(100, 30);
+    for wanted in [
+        "Server URL",
+        "Model",
+        "API key",
+        "OCR languages",
+        "Questions to write at first",
+    ] {
+        assert!(shown.contains(wanted), "{wanted} missing:\n{shown}");
     }
-    t.enter();
-    assert!(t.text().contains("Temperature"), "{}", t.text());
+    for tuning in ["Temperature", "Advanced", "Target retention", "Test length"] {
+        assert!(
+            !shown.contains(tuning),
+            "{tuning} should not be here:\n{shown}"
+        );
+    }
+    assert!(crate::settings::all().len() <= 8, "a short form");
 }
 
 #[test]
@@ -145,29 +155,6 @@ fn a_symlinked_config_is_left_alone_and_the_user_is_told_why() {
         "still a symlink"
     );
     std::fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn a_saved_retention_reaches_the_scheduler_that_records_reviews() {
-    use chrono::Utc;
-    use meno_core::schedule::{Rating, Scheduler};
-
-    let mut t = TestApp::new(DECK, quiet(), vec![]);
-    let gap_after_two_goods = |s: &Scheduler| {
-        let now = Utc::now();
-        let first = s.review(None, Rating::Good, now);
-        let second = s.review(Some(&first), Rating::Good, first.due);
-        second.due - first.due
-    };
-    let before = gap_after_two_goods(&t.app.derived.scheduler);
-    t.key('s');
-    select(&mut t, "Target retention");
-    edit(&mut t, "0.97");
-    t.key('s');
-    assert!(
-        gap_after_two_goods(&t.app.derived.scheduler) < before,
-        "higher retention means shorter intervals, so the new value is live"
-    );
 }
 
 /// A stand-in `tesseract` that has English, French and Spanish.

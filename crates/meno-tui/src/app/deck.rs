@@ -7,9 +7,12 @@ use meno_core::schedule::MemoryState;
 use meno_core::session::jobs::plan_regeneration;
 use meno_core::store::{DeckId, DeckSummary, Item};
 
-use super::modals::Purpose;
+#[cfg(test)]
+use super::keys::binds_char;
+use super::keys::{bind, footer, lookup, Binding};
+use super::modals::{Menu, Purpose, Then};
 use super::{App, Modal, Screen};
-use crate::picker::NotesTarget;
+use crate::picker::{FilePicker, NotesTarget};
 use meno_core::input::{TextArea, TextInput};
 
 pub struct ItemRow {
@@ -31,13 +34,106 @@ pub struct DeckView {
     pub sel: usize,
     pub note_sel: usize,
     pub focus: Pane,
+    /// How this deck's new questions are written.
+    pub style: meno_core::config::Style,
+}
+
+/// What a key does on the deck screen.
+#[derive(Clone, Copy)]
+enum Act {
+    Down,
+    Up,
+    SwitchPane,
+    ToNotes,
+    ToQuestions,
+    Back,
+    Edit,
+    Add,
+    DeleteItem,
+    DeleteNote,
+    Study,
+    Cards,
+    More,
+    Export,
+    AddNotes,
+    DeleteDeck,
+    Help,
+    Style,
+}
+
+/// Keys of the questions half. Footers show only the few keys a person reaches
+/// for first (those with `shown` text); the rest are in the help (`?`).
+const QUESTIONS: &[Binding<Act>] = &[
+    bind!([KeyCode::Down, KeyCode::Char('j')], "", "", Act::Down),
+    bind!([KeyCode::Up, KeyCode::Char('k')], "", "", Act::Up),
+    bind!([KeyCode::Enter], "Enter", "edit", Act::Edit),
+    bind!([KeyCode::Char('d')], "", "delete question", Act::DeleteItem),
+    bind!([KeyCode::Tab], "", "notes", Act::SwitchPane),
+    bind!(
+        [KeyCode::Right, KeyCode::Char('l'), KeyCode::Char('o')],
+        "",
+        "",
+        Act::ToNotes
+    ),
+];
+
+/// Keys of the notes half.
+const NOTES: &[Binding<Act>] = &[
+    bind!([KeyCode::Down, KeyCode::Char('j')], "", "", Act::Down),
+    bind!([KeyCode::Up, KeyCode::Char('k')], "", "", Act::Up),
+    bind!([KeyCode::Char('d')], "d", "delete note", Act::DeleteNote),
+    bind!([KeyCode::Tab], "Tab", "questions", Act::SwitchPane),
+    bind!(
+        [KeyCode::Left, KeyCode::Char('h')],
+        "",
+        "",
+        Act::ToQuestions
+    ),
+];
+
+/// Keys that work on both halves.
+const COMMON: &[Binding<Act>] = &[
+    bind!([KeyCode::Char('n')], "n", "study", Act::Study),
+    bind!([KeyCode::Char('m')], "m", "style", Act::Style),
+    bind!([KeyCode::Char('a')], "a", "add notes", Act::AddNotes),
+    bind!([KeyCode::Char('f')], "", "flashcards", Act::Cards),
+    bind!([KeyCode::Char('g')], "", "write questions", Act::More),
+    bind!([KeyCode::Char('e')], "", "export", Act::Export),
+    bind!([KeyCode::Char('D')], "", "delete deck", Act::DeleteDeck),
+    bind!([KeyCode::Char('+')], "", "add question", Act::Add),
+];
+
+/// The keys that end the footer: help, and the way out.
+const LEAVE: &[Binding<Act>] = &[
+    bind!([KeyCode::Char('?')], "?", "more", Act::Help),
+    bind!(
+        [
+            KeyCode::Esc,
+            KeyCode::Char('h'),
+            KeyCode::Char('q'),
+            KeyCode::Left
+        ],
+        "Esc",
+        "back",
+        Act::Back
+    ),
+];
+
+fn table(pane: Pane) -> &'static [Binding<Act>] {
+    match pane {
+        Pane::Questions => QUESTIONS,
+        Pane::Notes => NOTES,
+    }
 }
 
 pub fn hint(dv: &DeckView) -> String {
-    match dv.focus {
-        Pane::Questions => "↑↓ move · Enter edit · + add question · x flag · d delete question · n study · f flashcards · t test · T test one tag · g write more questions · R rebuild from notes · a add notes · Tab notes · e export · X export to share · E export for Anki · D delete deck · ? help · Esc back".into(),
-        Pane::Notes => "↑↓ move · d delete note · a add notes · Tab questions · n study · f flashcards · t test · T test one tag · g write more questions · R rebuild from notes · e export · X export to share · E export for Anki · D delete deck · ? help · Esc back".into(),
-    }
+    footer(&[COMMON, table(dv.focus), LEAVE])
+}
+
+/// Whether the questions half has a binding on this printable key (for tests).
+#[cfg(test)]
+pub fn binds(c: char) -> bool {
+    binds_char(QUESTIONS, c) || binds_char(COMMON, c) || binds_char(LEAVE, c)
 }
 
 fn file_stem(name: &str) -> String {
@@ -77,6 +173,7 @@ impl App {
             sel,
             note_sel,
             focus,
+            style: self.store.deck_style(id)?,
         });
         Ok(())
     }
@@ -85,50 +182,50 @@ impl App {
         let Screen::Deck(dv) = &mut self.screen else {
             return;
         };
+        let Some(act) = lookup(table(dv.focus), key.code)
+            .or_else(|| lookup(COMMON, key.code))
+            .or_else(|| lookup(LEAVE, key.code))
+        else {
+            return;
+        };
         let (deck_id, sel, name) = (dv.deck.id, dv.sel, dv.deck.name.clone());
-        // Moving about and deleting act on the half with the cursor.
+        // Moving about acts on the half with the cursor.
         let in_notes = dv.focus == Pane::Notes;
         let n = if in_notes {
             dv.notes.len()
         } else {
             dv.rows.len()
         };
-        let selected_item = if in_notes {
-            None
-        } else {
-            dv.rows.get(sel).map(|r| (r.item.id, r.item.flagged))
-        };
-        match (key.code, selected_item) {
-            // The two halves are side by side: Right and Left cross between
-            // them, as does Tab. Left from the questions leaves the deck, as before.
-            (KeyCode::Tab, _) => {
+        let selected = dv.rows.get(sel).map(|r| r.item.id);
+        match act {
+            Act::SwitchPane => {
                 dv.focus = if in_notes {
                     Pane::Questions
                 } else {
                     Pane::Notes
                 };
             }
-            (KeyCode::Right | KeyCode::Char('l' | 'o'), _) if !in_notes => dv.focus = Pane::Notes,
-            (KeyCode::Left | KeyCode::Char('h'), _) if in_notes => dv.focus = Pane::Questions,
-            (KeyCode::Esc | KeyCode::Char('h' | 'q') | KeyCode::Left, _) => {
+            Act::ToNotes => dv.focus = Pane::Notes,
+            Act::ToQuestions => dv.focus = Pane::Questions,
+            Act::Back => {
                 let r = self.show_library(0);
                 self.report(r);
             }
-            (KeyCode::Down | KeyCode::Char('j'), _) if n > 0 => {
+            Act::Down if n > 0 => {
                 if in_notes {
                     dv.note_sel = (dv.note_sel + 1) % n;
                 } else {
                     dv.sel = (sel + 1) % n;
                 }
             }
-            (KeyCode::Up | KeyCode::Char('k'), _) if n > 0 => {
+            Act::Up if n > 0 => {
                 if in_notes {
                     dv.note_sel = (dv.note_sel + n - 1) % n;
                 } else {
                     dv.sel = (sel + n - 1) % n;
                 }
             }
-            (KeyCode::Char('d'), _) if in_notes => {
+            Act::DeleteNote => {
                 if let Some(note) = dv.notes.get(dv.note_sel) {
                     self.modal = Some(Modal::Confirm {
                         text: format!(
@@ -139,92 +236,103 @@ impl App {
                     });
                 }
             }
-            (KeyCode::Enter, Some((id, _))) => {
+            Act::Edit => {
                 if let Some(row) = dv.rows.get(sel) {
                     let area = TextArea::new(&meno_core::format::write_item(&row.item.draft));
                     self.modal = Some(Modal::EditItem {
                         deck: deck_id,
-                        id: Some(id),
+                        id: Some(row.item.id),
                         area,
                     });
                 }
             }
-            (KeyCode::Char('+'), _) => {
+            Act::Add => {
                 self.modal = Some(Modal::EditItem {
                     deck: deck_id,
                     id: None,
                     area: TextArea::new("Q: \nA: "),
                 });
             }
-            (KeyCode::Char('t'), _) => self.start_test(deck_id, None),
-            (KeyCode::Char('n'), _) => self.start_endless(deck_id),
-            (KeyCode::Char('f'), _) => self.start_cards(vec![deck_id], name),
-            (KeyCode::Char('T'), _) => {
+            Act::Study => self.start_endless(deck_id),
+            Act::Style => self.open_style(deck_id),
+            Act::Cards => self.start_cards(Some(vec![deck_id])),
+            Act::More => self.modal = Some(Modal::Menu(Menu::write(deck_id))),
+            Act::Export => self.modal = Some(Modal::Menu(Menu::export(deck_id))),
+            Act::AddNotes => self.pick_notes(NotesTarget::Deck(deck_id)),
+            Act::DeleteItem => {
+                if let Some(id) = selected {
+                    self.modal = Some(Modal::Confirm {
+                        text: "Delete this question and its history? (y/n)".into(),
+                        purpose: Purpose::DeleteItem(id),
+                    });
+                }
+            }
+            Act::DeleteDeck => self.confirm_delete_deck(deck_id, &name),
+            Act::Help => self.modal = Some(Modal::Help),
+            Act::Down | Act::Up => {}
+        }
+    }
+
+    /// What a choice in a menu does.
+    pub(super) fn run_then(&mut self, then: Then) {
+        let stem = |app: &Self, deck| {
+            app.store
+                .deck(deck)
+                .ok()
+                .flatten()
+                .map(|d| file_stem(&d.name))
+                .unwrap_or_else(|| "deck".into())
+        };
+        match then {
+            Then::Backup(deck) => {
                 self.modal = Some(Modal::Prompt {
-                    title: "Test only items tagged (blank = all)".into(),
-                    input: TextInput::default(),
-                    purpose: Purpose::TestTag(deck_id),
+                    title: "Export deck, with your progress, to file (.meno)".into(),
+                    input: TextInput::new(&format!("{}.meno", stem(self, deck))),
+                    purpose: Purpose::Export(deck),
                 });
             }
-            (KeyCode::Char('g'), _) => {
+            Then::Share(deck) => {
+                self.modal = Some(Modal::Prompt {
+                    title: "Export to share, without your progress (.meno)".into(),
+                    input: TextInput::new(&format!("{}.meno", stem(self, deck))),
+                    purpose: Purpose::ExportShare(deck),
+                });
+            }
+            Then::Anki(deck) => {
+                self.modal = Some(Modal::Prompt {
+                    title: "Export for Anki import (tab-separated)".into(),
+                    input: TextInput::new(&format!("{}-anki.txt", stem(self, deck))),
+                    purpose: Purpose::ExportAnki(deck),
+                });
+            }
+            Then::WriteMore(deck) => {
                 let count = match self.cfg.generation.count {
                     0 => 5,
                     n => n,
                 };
-                if self.spawn_generation(deck_id, vec![], count) {
+                if self.spawn_generation(deck, vec![], count) {
                     self.set_status(format!(
                         "Generating {count} new questions in the background…"
                     ));
                 }
             }
-            (KeyCode::Char('R'), _) => self.ask_regenerate(deck_id),
-            (KeyCode::Char('e'), _) => {
+            Then::Rebuild(deck) => self.ask_regenerate(deck),
+            Then::NewFromNotes => {
                 self.modal = Some(Modal::Prompt {
-                    title: "Export deck, with your progress, to file (.meno)".into(),
-                    input: TextInput::new(&format!("{}.meno", file_stem(&name))),
-                    purpose: Purpose::Export(deck_id),
+                    title: "New deck from notes: name".into(),
+                    input: TextInput::default(),
+                    purpose: Purpose::NewDeck,
                 });
             }
-            (KeyCode::Char('X'), _) => {
-                self.modal = Some(Modal::Prompt {
-                    title: "Export to share, without your progress (.meno)".into(),
-                    input: TextInput::new(&format!("{}.meno", file_stem(&name))),
-                    purpose: Purpose::ExportShare(deck_id),
-                });
+            Then::ImportFile => {
+                self.modal = Some(Modal::FilePicker(Box::new(FilePicker::new(
+                    &self.import_dir,
+                ))));
             }
-            (KeyCode::Char('a'), _) => self.pick_notes(NotesTarget::Deck(deck_id)),
-            (KeyCode::Char('E'), _) => {
-                self.modal = Some(Modal::Prompt {
-                    title: "Export for Anki import (tab-separated)".into(),
-                    input: TextInput::new(&format!("{}-anki.txt", file_stem(&name))),
-                    purpose: Purpose::ExportAnki(deck_id),
-                });
-            }
-            (KeyCode::Char('x'), Some((id, flagged))) => {
-                let r = self.store.set_flagged(id, !flagged);
-                if self.report(r).is_some() {
-                    self.set_status(if flagged {
-                        "Unflagged"
-                    } else {
-                        "Flagged: excluded from tests and study"
-                    });
-                    let r = self.show_deck(deck_id, sel);
-                    self.report(r);
-                }
-            }
-            (KeyCode::Char('d'), Some((id, _))) => {
-                self.modal = Some(Modal::Confirm {
-                    text: "Delete this question and its history? (y/n)".into(),
-                    purpose: Purpose::DeleteItem(id),
-                });
-            }
-            (KeyCode::Char('D'), _) => self.confirm_delete_deck(deck_id, &name),
-            (KeyCode::Char('?'), _) => self.modal = Some(Modal::Help),
-            _ => {}
         }
     }
 
-    /// `R`: say what regenerating would do, and ask before doing it.
+    /// Say what regenerating would do, and ask before doing it.
     fn ask_regenerate(&mut self, deck: DeckId) {
         if self.jobs.pending() > 0 {
             return self.set_error(
@@ -244,14 +352,9 @@ impl App {
             // Nothing to lose, so no need to ask.
             return self.regenerate(deck);
         }
-        let kept = match plan.kept {
-            0 => String::new(),
-            1 => " The flagged question stays.".to_string(),
-            k => format!(" The {k} flagged questions stay."),
-        };
         self.modal = Some(Modal::Confirm {
             text: format!(
-                "Replace {} question{} with {} new ones written from your {} note{}? Their study history is lost.{kept} (y/n)",
+                "Replace {} question{} with {} new ones written from your {} note{}? Their study history is lost. (y/n)",
                 plan.replacing,
                 plural(plan.replacing),
                 plan.count,

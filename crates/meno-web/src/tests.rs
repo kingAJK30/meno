@@ -39,11 +39,7 @@ fn app() -> Router {
             token: None,
             check_host: false,
         },
-        {
-            let mut c = Config::default();
-            c.study.ask_confidence = true;
-            c
-        },
+        Config::default(),
         &[],
     )
     .0
@@ -157,29 +153,25 @@ async fn a_bad_import_is_reported_not_stored() {
 }
 
 #[tokio::test]
-async fn a_test_from_import_to_results() {
+async fn flashcards_run_from_import_to_results() {
     let app = app();
     let deck = import(&app).await;
-    let run = start(&app, &deck, "test").await;
-    let mut asked = Vec::new();
-    for _ in 0..2 {
+    let run = start(&app, &deck, "cards").await;
+    for round in 0..2 {
         let page = run_page(&app, &run).await;
-        let answer = if page.contains("2 + 2") { "4" } else { "Paris" };
-        asked.push(answer);
-        let n = stamp_of(&page);
-        let r = act(&app, &run, &format!("n={}&act=answer&a={answer}", enc(&n))).await;
+        let r = act(
+            &app,
+            &run,
+            &format!("n={}&act=reveal", enc(&stamp_of(&page))),
+        )
+        .await;
+        let r = act(&app, &run, &format!("n={}&act=g3", enc(&stamp_of(&r.body)))).await;
         assert_eq!(r.status, StatusCode::OK);
-        // Confidence, then the verdict, then on.
-        let n = stamp_of(&r.body);
-        let r = act(&app, &run, &format!("n={}&act=conf3", enc(&n))).await;
-        assert!(r.body.contains("Correct"), "{}", r.body);
-        let n = stamp_of(&r.body);
-        let r = act(&app, &run, &format!("n={}&act=next", enc(&n))).await;
-        assert!(r.status == StatusCode::OK);
-        if asked.len() == 2 {
+        if round == 1 {
             assert_eq!(
                 r.hx_redirect.as_deref(),
-                Some(format!("/run/{run}").as_str())
+                Some(format!("/run/{run}").as_str()),
+                "the last card goes to the results"
             );
         }
     }
@@ -194,12 +186,10 @@ async fn a_test_from_import_to_results() {
 async fn a_wrong_answer_is_shown_with_the_expected_one() {
     let app = app();
     let deck = import(&app).await;
-    let run = start(&app, &deck, "test").await;
+    let run = start(&app, &deck, "endless").await;
     let page = run_page(&app, &run).await;
     let n = stamp_of(&page);
     let r = act(&app, &run, &format!("n={}&act=answer&a=zebra", enc(&n))).await;
-    let n = stamp_of(&r.body);
-    let r = act(&app, &run, &format!("n={}&act=confskip", enc(&n))).await;
     assert!(r.body.contains("Incorrect"));
     assert!(r.body.contains("zebra"));
 }
@@ -208,13 +198,13 @@ async fn a_wrong_answer_is_shown_with_the_expected_one() {
 async fn a_stale_form_does_not_answer_the_next_question() {
     let app = app();
     let deck = import(&app).await;
-    let run = start(&app, &deck, "test").await;
+    let run = start(&app, &deck, "endless").await;
     let n = stamp_of(&run_page(&app, &run).await);
     let r = act(&app, &run, &format!("n={}&act=answer&a=x", enc(&n))).await;
-    assert!(r.body.contains("How sure"));
+    assert!(r.body.contains("Incorrect"));
     // The same form again, as a double click would send it: nothing changes.
     let again = act(&app, &run, &format!("n={}&act=answer&a=x", enc(&n))).await;
-    assert!(again.body.contains("How sure"));
+    assert!(again.body.contains("Incorrect"));
     assert_eq!(stamp_of(&again.body), stamp_of(&r.body));
 }
 
@@ -273,7 +263,7 @@ async fn endless_ends_without_asking_and_reports_improvement() {
 async fn ending_before_answering_goes_back_to_the_deck() {
     let app = app();
     let deck = import(&app).await;
-    let run = start(&app, &deck, "test").await;
+    let run = start(&app, &deck, "endless").await;
     let r = act(&app, &run, "act=end").await;
     assert_eq!(r.hx_redirect.as_deref(), Some(deck.as_str()));
     assert_eq!(
@@ -299,7 +289,7 @@ async fn plain_forms_work_without_htmx() {
 }
 
 #[tokio::test]
-async fn questions_can_be_added_flagged_and_deleted() {
+async fn questions_can_be_added_and_deleted() {
     let app = app();
     let deck = import(&app).await;
     let r = post(
@@ -319,8 +309,6 @@ async fn questions_can_be_added_flagged_and_deleted() {
         .next()
         .unwrap()
         .to_string();
-    post(&app, &format!("/items/{id}/flag"), "").await;
-    assert!(get(&app, &deck).await.body.contains("unflag"));
     post(&app, &format!("/items/{id}/delete"), "").await;
     let after = get(&app, &deck).await.body;
     assert!(after.contains("Capital of France?") && !after.contains("Largest planet?"));
@@ -376,21 +364,16 @@ async fn settings_save_validates_and_never_shows_the_key() {
     );
     let page = get(&app, "/settings").await.body;
     assert!(page.contains("Server URL"));
-    let at = |label: &str| {
-        meno_core::settings::all()
-            .iter()
-            .position(|s| s.label == label)
-            .unwrap_or_else(|| panic!("no setting called {label}"))
-    };
+    let at = field;
     let (url, model) = (at("Server URL"), at("Model"));
-    let bad = post(&app, "/settings", &format!("s{url}=ftp%3A%2F%2Fnope")).await;
+    let bad = post(&app, "/settings", &format!("{url}=ftp%3A%2F%2Fnope")).await;
     assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(bad.body.contains("must start with http"));
     let body = format!(
-        "s{url}=http%3A%2F%2Fhost%3A1%2Fv1&s{model}=m&s{}=sk-secret-value&s{}=3&s{}=0.5",
+        "{url}=http%3A%2F%2Fhost%3A1%2Fv1&{model}=m&{}=sk-secret-value&{}=30&{}=2",
         at("API key"),
-        at("Question quality bar"),
-        at("Duplicate threshold")
+        at("Questions to write at first"),
+        at("Endless auto-advance (seconds)")
     );
     let ok = post(&app, "/settings", &body).await;
     assert_eq!(ok.status, StatusCode::SEE_OTHER, "{}", ok.body);
@@ -405,7 +388,7 @@ async fn settings_save_validates_and_never_shows_the_key() {
     post(
         &app,
         "/settings",
-        &format!("s{url}=http%3A%2F%2Fhost%3A1%2Fv1"),
+        &format!("{url}=http%3A%2F%2Fhost%3A1%2Fv1"),
     )
     .await;
     assert_eq!(
@@ -854,11 +837,17 @@ fn open_guard() -> Guard {
     }
 }
 
-fn languages_index() -> usize {
+/// The form field name of the setting with this label.
+fn field(label: &str) -> String {
     meno_core::settings::all()
         .iter()
-        .position(|s| s.label == "OCR languages")
-        .unwrap()
+        .find(|s| s.label == label)
+        .unwrap_or_else(|| panic!("no setting called {label}"))
+        .key()
+}
+
+fn languages_index() -> String {
+    field("OCR languages")
 }
 
 #[tokio::test]
@@ -872,7 +861,7 @@ async fn ocr_languages_are_check_boxes_named_in_words() {
     let page = get(&app, "/settings").await.body;
     let box_for = |code: &str, name: &str, on: bool| {
         format!(
-            r#"<input type="checkbox" name="s{n}" value="{code}" {}> {name}</label>"#,
+            r#"<input type="checkbox" name="{n}" value="{code}" {}> {name}</label>"#,
             if on { "checked" } else { "" }
         )
     };
@@ -881,7 +870,7 @@ async fn ocr_languages_are_check_boxes_named_in_words() {
     assert!(page.contains(&box_for("fra", "French", false)));
     assert!(!page.contains("osd"), "orientation data is not a language");
     assert!(
-        page.contains(&format!(r#"<input type="hidden" name="s{n}" value="">"#)),
+        page.contains(&format!(r#"<input type="hidden" name="{n}" value="">"#)),
         "the empty field marks the form as carrying the languages"
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -895,14 +884,14 @@ async fn ticked_languages_are_saved_english_last_and_none_is_refused() {
     let (app, shared) = app_with(open_guard(), cfg, &[]);
     let n = languages_index();
 
-    let ok = post(&app, "/settings", &format!("s{n}=&s{n}=eng&s{n}=spa")).await;
+    let ok = post(&app, "/settings", &format!("{n}=&{n}=eng&{n}=spa")).await;
     assert_eq!(ok.status, StatusCode::SEE_OTHER, "{}", ok.body);
     assert_eq!(
         shared.with(|i| i.cfg.ocr.languages.clone()).await,
         "spa+eng"
     );
 
-    let none = post(&app, "/settings", &format!("s{n}=")).await;
+    let none = post(&app, "/settings", &format!("{n}=")).await;
     assert_eq!(none.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(none.body.contains("choose at least one language"));
     assert_eq!(
@@ -912,7 +901,12 @@ async fn ticked_languages_are_saved_english_last_and_none_is_refused() {
     );
 
     // A form without the field (other settings only) leaves it alone.
-    post(&app, "/settings", "s8=0.9").await;
+    post(
+        &app,
+        "/settings",
+        &format!("{}=9", field("Questions to write at first")),
+    )
+    .await;
     assert_eq!(
         shared.with(|i| i.cfg.ocr.languages.clone()).await,
         "spa+eng"
@@ -932,11 +926,16 @@ async fn without_tesseract_the_page_says_why_and_the_value_is_kept() {
     assert!(page.contains("Tesseract is not installed"));
     assert!(page.contains("Spanish, English"), "says what is set now");
     assert!(
-        !page.contains(&format!(r#"name="s{n}""#)),
+        !page.contains(&format!(r#"name="{n}""#)),
         "no boxes, so saving the form cannot wipe the value"
     );
     // Saving the rest of the form keeps it.
-    let ok = post(&app, "/settings", "s8=0.9").await;
+    let ok = post(
+        &app,
+        "/settings",
+        &format!("{}=9", field("Questions to write at first")),
+    )
+    .await;
     assert_eq!(ok.status, StatusCode::SEE_OTHER);
     assert_eq!(
         shared.with(|i| i.cfg.ocr.languages.clone()).await,
@@ -946,7 +945,7 @@ async fn without_tesseract_the_page_says_why_and_the_value_is_kept() {
 
 // ------------------------------------------------ deck tabs and regenerate
 
-/// A deck of three questions (the second flagged) and one note.
+/// A deck of three questions and one note.
 async fn deck_with_notes(replies: &'static [&'static str]) -> (Router, Shared, i64) {
     let (app, shared) = app_with(open_guard(), Config::default(), replies);
     let id = shared
@@ -959,8 +958,6 @@ async fn deck_with_notes(replies: &'static [&'static str]) -> (Router, Shared, i
             i.store
                 .add_note(deck, "cells.md", "Mitochondria make ATP.", &["Mitochondria make ATP.".into()])
                 .unwrap();
-            let second = i.store.items(deck).unwrap()[1].id;
-            i.store.set_flagged(second, true).unwrap();
             deck
         })
         .await;
@@ -1055,27 +1052,56 @@ async fn several_notes_files_are_uploaded_at_once_and_you_land_on_the_notes_tab(
 }
 
 #[tokio::test]
-async fn the_regenerate_button_asks_first_and_says_what_goes_and_what_stays() {
+async fn the_write_control_adds_or_replaces_and_asks_before_replacing() {
     let (app, _, id) = deck_with_notes(&[]).await;
     let page = get(&app, &format!("/decks/{id}")).await.body;
     assert!(
-        page.contains(&format!(r#"action="/decks/{id}/regenerate""#))
-            && page.contains(">Rebuild questions</button>"),
+        page.contains(&format!(r#"action="/decks/{id}/write""#))
+            && page.contains(">Write questions</button>"),
         "{page}"
     );
     assert!(
-        page.contains("Replace 2 questions with 20 new ones written from your 1 note? Their study history is lost. The flagged question stays."),
+        page.contains(r#"value="more">Add more questions"#),
         "{page}"
+    );
+    assert!(
+        page.contains(r#"value="replace">Replace them all"#),
+        "{page}"
+    );
+    assert!(
+        page.contains("Replace 3 questions with 20 new ones written from your 1 note? Their study history is lost."),
+        "{page}"
+    );
+    assert!(
+        !page.contains("Rebuild questions") && !page.contains("Generate more questions"),
+        "the two old buttons are one control now"
     );
     // Also reachable from the Notes tab, where notes are added.
     assert!(get(&app, &format!("/decks/{id}?tab=notes"))
         .await
         .body
-        .contains(">Rebuild questions</button>"));
+        .contains(">Write questions</button>"));
 }
 
 #[tokio::test]
-async fn regenerate_replaces_the_unflagged_questions_once_the_new_ones_arrive() {
+async fn writing_questions_posts_to_one_place_and_does_what_was_chosen() {
+    let (app, shared, id) = deck_with_notes(&[GEN, PASS, GEN, PASS]).await;
+    let r = post(&app, &format!("/decks/{id}/write"), "how=more").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    settle_regen(&shared, id).await;
+    assert_eq!(
+        questions(&shared, id).await.len(),
+        4,
+        "added beside the three"
+    );
+    let r = post(&app, &format!("/decks/{id}/write"), "how=replace").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    settle_regen(&shared, id).await;
+    assert_eq!(questions(&shared, id).await.len(), 1, "replaced them all");
+}
+
+#[tokio::test]
+async fn regenerate_replaces_every_question_once_the_new_ones_arrive() {
     let (app, shared, id) = deck_with_notes(&[GEN, PASS]).await;
     let r = post(&app, &format!("/decks/{id}/regenerate"), "").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
@@ -1086,18 +1112,14 @@ async fn regenerate_replaces_the_unflagged_questions_once_the_new_ones_arrive() 
     );
     settle_regen(&shared, id).await;
     let now = questions(&shared, id).await;
-    assert_eq!(now.len(), 2, "{now:?}");
-    assert!(
-        now.iter().any(|q| q.contains("Second kept")),
-        "the flagged one stays"
-    );
+    assert_eq!(now.len(), 1, "{now:?}");
     assert!(
         now.iter().any(|q| q.contains("What makes ATP")),
         "the new one is in"
     );
     assert!(!now.iter().any(|q| q.contains("old?")));
     let page = get(&app, &format!("/decks/{id}")).await.body;
-    assert!(page.contains("2 questions replaced with 1 new"), "{page}");
+    assert!(page.contains("3 questions replaced with 1 new"), "{page}");
 }
 
 /// Wait for the background job and apply its reply, the way a page load does.
@@ -1144,7 +1166,10 @@ async fn regenerate_without_notes_is_disabled_and_refused() {
     let deck = import(&app).await;
     let id: i64 = deck.rsplit('/').next().unwrap().parse().unwrap();
     let page = get(&app, &deck).await.body;
-    assert!(page.contains("<button disabled"), "{page}");
+    assert!(
+        page.contains(r#"value="more">Add more questions"#) && !page.contains(r#"value="replace""#),
+        "without notes there is nothing to replace from: {page}"
+    );
     let r = post(&app, &format!("/decks/{id}/regenerate"), "").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     assert!(get(&app, &deck).await.body.contains("has no notes"));
@@ -1218,4 +1243,179 @@ async fn an_unreachable_model_shows_a_banner_on_the_library() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     panic!("no banner");
+}
+
+/// An endless session whose first question has been given up on, so its
+/// feedback is showing. Returns the run id and the page.
+async fn endless_in_feedback(app: &Router, deck: &str) -> (String, String) {
+    let run = start(app, deck, "endless").await;
+    let page = run_page(app, &run).await;
+    let r = act(
+        app,
+        &run,
+        &format!("n={}&act=giveup", enc(&stamp_of(&page))),
+    )
+    .await;
+    assert!(r.body.contains("Incorrect"), "{}", r.body);
+    (run, r.body)
+}
+
+#[tokio::test]
+async fn a_question_is_edited_from_the_session_and_you_come_back_to_it() {
+    let app = app();
+    let deck = import(&app).await;
+    let (run, page) = endless_in_feedback(&app, &deck).await;
+    assert!(page.contains(r#"value="edit""#) && page.contains(r#"value="delete""#));
+    assert!(page.contains("Why wrong"), "the explanation slot is there");
+    assert!(!page.contains(">Why<"), "the old label is gone");
+    let r = act(&app, &run, &format!("n={}&act=edit", enc(&stamp_of(&page)))).await;
+    let to = r.hx_redirect.expect("a redirect to the editor");
+    assert!(
+        to.starts_with("/items/") && to.ends_with(&format!("/edit?run={run}")),
+        "{to}"
+    );
+    let form_page = get(&app, &to).await.body;
+    assert!(
+        form_page.contains(&format!(r#"name="run" value="{run}""#)),
+        "{form_page}"
+    );
+    assert!(
+        form_page.contains(&format!(r#"href="/run/{run}""#)),
+        "cancel returns to the session"
+    );
+    let saved = post(
+        &app,
+        to.split('?').next().unwrap(),
+        &format!("run={run}&text={}", enc("Q: Rewritten question?\nA: yes\n")),
+    )
+    .await;
+    assert_eq!(
+        saved.location.as_deref(),
+        Some(format!("/run/{run}").as_str())
+    );
+    assert!(
+        run_page(&app, &run).await.contains("Rewritten question?"),
+        "the session shows the new text"
+    );
+}
+
+#[tokio::test]
+async fn a_question_is_deleted_from_the_session_after_asking_twice() {
+    let app = app();
+    let deck = import(&app).await;
+    let (run, page) = endless_in_feedback(&app, &deck).await;
+    let before = get(&app, &deck).await.body;
+    let n = enc(&stamp_of(&page));
+    act(&app, &run, &format!("n={n}&act=delete")).await;
+    assert_eq!(
+        get(&app, &deck).await.body,
+        before,
+        "the first press only asks"
+    );
+    let r = act(&app, &run, &format!("n={n}&act=delete")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let after = get(&app, &deck).await.body;
+    assert_ne!(after, before, "the question is gone from the deck");
+}
+
+#[tokio::test]
+async fn the_stats_page_lists_the_questions_to_work_on_and_accuracy_by_type() {
+    let app = app();
+    let deck = import(&app).await;
+    let (run, page) = endless_in_feedback(&app, &deck).await;
+    act(&app, &run, &format!("n={}&act=next", enc(&stamp_of(&page)))).await;
+    let stats = get(&app, "/stats").await.body;
+    assert!(stats.contains("Questions to work on"), "{stats}");
+    assert!(
+        stats.contains("Question types") && stats.contains("Short answer"),
+        "{stats}"
+    );
+}
+
+#[tokio::test]
+async fn difficulty_and_types_are_chosen_on_the_deck_not_in_the_settings() {
+    let (app, _) = app_with(open_guard(), Config::default(), &[]);
+    let settings = get(&app, "/settings").await.body;
+    assert!(
+        !settings.contains("Question difficulty") && !settings.contains("Question types"),
+        "they are per deck, so not global settings"
+    );
+    let deck = import(&app).await;
+    let page = get(&app, &deck).await.body;
+    assert!(page.contains("New questions"), "{page}");
+    for label in [
+        "Easy: recall a fact",
+        "Hard: apply and compare",
+        "Fill in the blank",
+        "Multiple choice",
+    ] {
+        assert!(page.contains(label), "{label}");
+    }
+    assert!(
+        !page.contains(r#"name="difficulty" value="hard" checked"#),
+        "no difficulty is ticked by default"
+    );
+    assert!(
+        page.contains(r#"name="types" value="cloze" checked"#),
+        "every type is ticked by default"
+    );
+}
+
+#[tokio::test]
+async fn a_decks_style_is_saved_shown_and_reset_for_that_deck_alone() {
+    let (app, shared) = app_with(open_guard(), Config::default(), &[]);
+    let deck = import(&app).await;
+    let other = post(
+        &app,
+        "/decks/import",
+        &format!("text={}&name=Other", enc("Q: x?\nA: y\n")),
+    )
+    .await
+    .location
+    .unwrap();
+    let r = post(
+        &app,
+        &format!("{deck}/style"),
+        "difficulty=hard&difficulty=easy&types=cloze",
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.location.as_deref(), Some(deck.as_str()));
+    let page = get(&app, &deck).await.body;
+    assert!(page.contains("easy + hard · Fill in the blank"), "{page}");
+    assert!(
+        page.contains(r#"name="difficulty" value="hard" checked"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"name="types" value="cloze" checked"#),
+        "{page}"
+    );
+    assert!(
+        !page.contains(r#"name="types" value="short" checked"#),
+        "{page}"
+    );
+    let untouched = get(&app, &other).await.body;
+    assert!(
+        untouched.contains("any difficulty · every type"),
+        "another deck is unchanged"
+    );
+
+    let id: i64 = deck.trim_start_matches("/decks/").parse().unwrap();
+    let stored = shared.with(move |i| i.store.deck_style(id).unwrap()).await;
+    assert_eq!(stored.types, [meno_core::config::QuestionType::Cloze]);
+
+    // Nothing ticked is the default again; junk values are ignored.
+    post(
+        &app,
+        &format!("{deck}/style"),
+        "difficulty=brutal&types=essay",
+    )
+    .await;
+    assert!(get(&app, &deck)
+        .await
+        .body
+        .contains("any difficulty · every type"));
+    let missing = post(&app, "/decks/999/style", "types=cloze").await;
+    assert_eq!(missing.location.as_deref(), Some("/"));
 }

@@ -42,7 +42,7 @@ The suite runs without a model: the model sits behind a trait with a scripted fa
 | Scheduling, grading, the endless engine | `crates/meno-core/src/{schedule,grade,endless}.rs` |
 | Question generation and the quality gate | `crates/meno-core/src/generate.rs`; requests and background jobs in `session/jobs.rs` |
 | TeX rendering | `crates/meno-core/src/tex/` |
-| What happens during a test, deck or endless session | `crates/meno-core/src/session/run/` |
+| What happens during a flashcard or endless session | `crates/meno-core/src/session/run/` |
 | A terminal screen | `crates/meno-tui/src/app/<screen>.rs` and `crates/meno-tui/src/ui/<screen>.rs` |
 | A web page | `crates/meno-web/src/view.rs` (HTML) and `crates/meno-web/src/routes.rs` (handlers) |
 | Web sessions, login and the origin check | `crates/meno-web/src/{state,auth}.rs` |

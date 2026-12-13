@@ -86,6 +86,10 @@ impl Feed {
         }
     }
 
+    pub(super) fn replace_draft(&mut self, id: ItemId, draft: &ItemDraft) {
+        self.stream.replace_draft(id, draft);
+    }
+
     /// Keep a few generated questions ahead of the learner without ever making
     /// them wait: requests are made in the background, and a failure just
     /// means carrying on with the deck's own questions.

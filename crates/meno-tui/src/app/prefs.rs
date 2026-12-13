@@ -5,6 +5,7 @@ use meno_core::input::KeyEvent;
 
 use super::{App, Derived, Screen};
 use crate::settings::{self, SettingsView};
+use meno_core::settings::Saved;
 
 pub fn hint(sv: &SettingsView) -> String {
     if sv.picking.is_some() {
@@ -46,20 +47,14 @@ impl App {
 
     /// Make `draft` the live configuration and write it to disk.
     fn apply_settings(&mut self, draft: meno_core::config::Config) {
-        // A symlinked config is managed elsewhere (e.g. Home Manager, which
-        // links into the read-only Nix store): apply it for this session only.
-        let managed = self.config_path.as_ref().is_some_and(|p| {
-            std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
-        });
-        if let (Some(path), false) = (&self.config_path, managed) {
-            if let Err(e) = draft.save(path) {
-                self.set_error(format!("Could not save settings: {e}"));
-                return;
-            }
+        let saved = meno_core::settings::save(&draft, self.config_path.as_deref());
+        if let Saved::Failed(e) = saved {
+            self.set_error(format!("Could not save settings: {e}"));
+            return;
         }
         self.derived = Derived::from(&draft, &self.factory);
         self.cfg = draft;
-        if managed {
+        if saved == Saved::SessionOnly {
             self.set_status("Changed for this session; your config is managed by Nix");
         } else {
             self.set_status("Settings saved");

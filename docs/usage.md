@@ -20,25 +20,19 @@ Scanned pages take the picture out of the PDF (JPEG, or uncompressed or Flate pi
 
 Only the extracted text is kept, not the original file. Long notes are split into chunks, and each round of generation draws on the chunks it has used least, so a long set of notes is covered rather than one corner of it. A question remembers which note it was written from; deleting the note keeps the question.
 
-On a deck that has notes, **every** kind of generation uses them: `g` on the deck, the questions written after a test, and endless sessions. Add notes to any deck (including an imported one) with `a`, or use `meno notes add/list/remove`. Adding a file with the same name as an existing note replaces it.
+On a deck that has notes, **every** kind of generation uses them: `g` on the deck and endless sessions. Add notes to any deck (including an imported one) with `a`, or use `meno notes add/list/remove`. Adding a file with the same name as an existing note replaces it.
 
 **Questions and notes side by side.** The deck screen has two halves: the questions on the left, the notes on the right (name, size and how many chunks). `Tab`, `→` or `o` move the cursor to the notes; `Tab`, `←` or `h` bring it back. In the notes half `↑↓` select and `d` deletes a note (after asking; its questions are kept). In `meno-web` the deck page has a **Questions** tab and a **Notes** tab: the Notes tab has the upload form, which takes several files at once (hold Ctrl or Shift in the file window), and the list of notes with a delete button for each.
 
-**Rebuild questions** (`R` on the deck; *Rebuild questions* under *More options* in `meno-web`) throws away the deck's questions and writes a fresh set from all its notes, as many as *First batch* (20 by default). It says first how many questions it will replace and asks you to confirm, because their study history goes with them. **Flagged questions are kept.** The new questions are written first and the old ones are removed only when they arrive, so if the model is down, or the quality gate rejects every new question, nothing changes. It needs notes: a deck without any is refused with a message. *Generate more questions* (`g`) is the other button: it adds questions beside the ones you have.
+**Write questions** (`g` on the deck; *Write questions* under *More options* in `meno-web`) is one control with two choices. *Add more* writes questions beside the ones you have. *Replace them all* throws away the deck's questions and writes a fresh set from all its notes, as many as *First batch* (20 by default). It says first how many questions it will replace and asks you to confirm, because their study history goes with them. The new questions are written first and the old ones are removed only when they arrive, so if the model is down, or the quality gate rejects every new question, nothing changes. Replacing needs notes: a deck without any is refused with a message.
 
 The model quality matters most here. A small local model writes plainer questions than a large one, and it will reject many of its own candidates on short notes; give it more material, or a bigger model.
 
 ## Editing a question
 
-In a deck, `Enter` on a question (the *edit* link in `meno-web`) opens it in the same text format as a deck file: `Q:` and `A:` lines, `Why:`, `Tags:`, `{{blanks}}` for fill-in, `- [x]` for the right option. Changing the answer resets that question's schedule; changing only the wording keeps it. `+` adds a new question the same way.
+In a deck, `Enter` on a question (the *edit* link in `meno-web`) opens it in the same text format as a deck file: `Q:` and `A:` lines, `Why:` (optional, for decks you write by hand), `Tags:`, `{{blanks}}` for fill-in, `- [x]` for the right option. Changing the answer resets that question's schedule; changing only the wording keeps it. `+` adds a new question the same way.
 
 ## Study modes
-
-### Test
-
-A scored run over a deck, shuffled, with a length you set (default 20). You type an answer, optionally say how sure you are (`1` guessing, `2` fairly sure, `3` certain), and then see whether you were right. A correct answer given with high confidence is scheduled further out than a lucky guess. When the test ends, new questions are generated from what you missed.
-
-`T` on a deck tests only questions with a given tag.
 
 ### Flashcards
 
@@ -46,12 +40,16 @@ Shows the questions that are due, then new ones (default 10 per deck per session
 
 ### Endless
 
-**Study is Endless.** `Enter` on a deck in the library (the *Study* button in `meno-web`) starts it; Flashcards and Test are under the deck screen (*More options* in `meno-web`). There is no length and no confirmation between questions:
+**Study is Endless.** `Enter` on a deck in the library (the *Study* button in `meno-web`) starts it; Flashcards are under the deck screen (*More options* in `meno-web`). There is no length and no confirmation between questions:
 
 - Your questions come first (due, then new, then the rest), mixed with generated ones as they arrive. When you have been through everything, the deck goes round again.
 - A question you miss returns after four others, up to three more times, until you get it right.
 - New questions are written in the background, aimed at your recent misses, and kept ahead of you. If the model is unavailable you carry on with your own questions.
-- A correct answer moves on by itself after a short pause. A wrong answer waits so you can read the explanation.
+- A correct answer moves on by itself after a short pause. A wrong answer waits so you can read what went wrong.
+- **When you are wrong**, the model reads *your* answer and says what the mistake was ("Why wrong"), using the passage of your notes the question came from. Nothing written in advance is shown, so the explanation answers what you actually said.
+- **Source.** A question written from your notes shows the note it came from and the sentence in it that matches best, so you can check a doubtful question against your own material.
+- **Fix it on the spot.** `e` edits the question you just saw and `d` deletes it (press twice). Nothing is recorded for a question you delete.
+- **Choose what is written, per deck.** On the deck screen, before you start (`m` in the terminal; the *New questions* box on the deck page in `meno-web`), tick how hard the new questions should be (easy recalls a fact, medium asks why, hard applies and compares; tick several to mix them, or none to match the deck) and which kinds to write (short answer, fill in the blank, multiple choice). Each deck keeps its own choice, it travels in the `.meno` file, and it steers every batch of new questions for that deck, including the ones written while you study. Questions already in the deck are not changed. To change it, leave the session and set it again.
 
 `Esc` ends it. You are scored on **improvement**: the share of questions you got wrong that you later got right. You also see what you learned, how many weak spots you strengthened, your best streak, and a list of what is still unsolved.
 
@@ -59,17 +57,16 @@ Shows the questions that are due, then new ones (default 10 per deck per session
 
 | Where | Keys |
 |---|---|
-| Library | `Enter` study (Endless) · `o` open the deck · `N` new deck from notes · `f` flashcards · `F` all decks · `i` import a deck file · `S` stats · `s` settings · `D` delete deck · `?` help · `q` quit |
-| Deck | `Enter` edit the selected question · `+` add a question (in the editor `Ctrl-S` saves, `Esc` cancels; same format as a deck file) · `n` study · `t` test · `T` test by tag · `f` flashcards · `g` generate more · `R` regenerate (replace the questions, asks first) · `a` add notes · `Tab` switch between questions and notes · in the notes half `d` delete note · `e` export (.meno) · `X` export to share · `E` Anki export · `x` flag · `d` delete question · `Esc` back |
-| Test | type and `Enter` to submit · cloze: `Enter` moves between blanks · choice: `↑↓` or `1`-`9` · `1`/`2`/`3` confidence · `y`/`n` overrule the mark · `x` flag · `Esc` ends (answers so far are kept) |
-| Flashcards | `Space` reveal · `1` Again · `2` Hard · `3` Good · `4` Easy · `x` flag |
-| Endless | `Enter` submit · `Ctrl-G` I don't know · `Ctrl-F` flag this question and skip it · `y`/`n` overrule a wrong mark · `x` flag · `Esc` end and see your score |
+| Library | `Enter` study (Endless) · `o` open the deck · `N` new deck (from notes, or from a deck file) · `F` flashcards for every deck · `S` stats · `s` settings · `D` delete deck · `?` help · `q` quit |
+| Deck | `n` study · `m` question style (how hard, which kinds) · `a` add notes · `Enter` edit the selected question · `+` add a question (in the editor `Ctrl-S` saves, `Esc` cancels; same format as a deck file) · `d` delete a question · `f` flashcards · `g` write questions (add more, or replace them all) · `e` export (a backup, a copy to share, or for Anki) · `Tab` switch between questions and notes · in the notes half `d` delete note · `D` delete deck · `?` help · `Esc` back |
+| Flashcards | `Space` reveal · `1` Again · `2` Hard · `3` Good · `4` Easy · `e` edit · `d` delete (press twice) · `?` help |
+| Endless | `Enter` submit · `Ctrl-G` I don't know · then `Enter` next · `y`/`n` overrule the mark · `e` edit the question (`Ctrl-S` saves) · `d` delete it (press twice) · `?` help · `Esc` end and see your score |
 | File picker | `↑↓` move · `Enter` open or choose · `Ctrl-D` add the whole folder (notes only) · `←` or `Backspace` parent folder · type to filter · `Tab` show all files · `Ctrl-H` hidden files · `~` home · `Esc` cancel |
-| Settings | `↑↓` select (sections are grouped) · `Enter` change a setting (it takes effect and is saved at once; advanced ones are under the *Advanced settings* row) · OCR languages: `↑↓` move · `Space` tick · `Enter` done · `t` test connection · `Esc` back |
+| Settings | `↑↓` select (sections are grouped) · `Enter` change a setting (it takes effect and is saved at once) · OCR languages: `↑↓` move · `Space` tick · `Enter` done · `t` test connection · `Esc` back |
 
 In endless mode, keys do nothing during the pause after a correct answer, and `Enter` on an empty answer is ignored, so a habitual second `Enter` can never answer the next question with nothing.
 
-A **flagged** question is excluded from tests and study until you unflag it. Generated questions are not labelled in the interface, so flag (`x`) or delete (`d`) any that turn out to be wrong.
+Generated questions are not labelled in the interface, so edit (`e`) or delete (`d`) any that turn out to be wrong. The footer at the bottom of each screen shows only the few keys you reach for first, and `?` lists the rest.
 
 ## How answers are graded
 
@@ -77,7 +74,7 @@ Typed answers are compared after ignoring case, punctuation and leading articles
 
 ## Stats
 
-Press `S` in the library for your streak, per-deck progress and accuracy, accuracy by tag, reviews per day and a due-date forecast.
+Press `S` in the library for your streak, per-deck progress and accuracy, accuracy by question type, the questions you miss most (the ones to work on), reviews per day and a due-date forecast. Reviews per day count every answer: endless and flashcards.
 
 ## Command line
 
@@ -114,7 +111,7 @@ meno-web --bind 127.0.0.1:9000    another port
 meno-web --open                   also open the page in your browser
 ```
 
-The pages mirror the terminal screens: the library (make a deck from notes, import a `.meno` file or paste deck text), a deck (study it in any mode, add, flag or delete questions, add or delete notes, generate more, export), the test, flashcard and endless sessions, results, stats and settings. The look follows the terminal app: monospace, boxed panels and bracketed buttons, with keys `1`–`4` for choices and ratings and `g`, `s`, `,` for Library, Stats and Settings. Pages are plain HTML that works without JavaScript apart from live updates (a model's verdict arriving, endless auto-advance) and typeset math, which use bundled copies of htmx and [KaTeX](https://katex.org), so nothing is loaded from the internet. Without JavaScript, math shows as its TeX source.
+The pages mirror the terminal screens: the library (make a deck from notes, import a `.meno` file or paste deck text), a deck (study it, add, edit or delete questions, add or delete notes, write questions, export), the flashcard and endless sessions, results, stats and settings. The look follows the terminal app: monospace, boxed panels and bracketed buttons, with keys `1`–`4` for choices and ratings and `g`, `s`, `,` for Library, Stats and Settings. Pages are plain HTML that works without JavaScript apart from live updates (a model's verdict arriving, endless auto-advance) and typeset math, which use bundled copies of htmx and [KaTeX](https://katex.org), so nothing is loaded from the internet. Without JavaScript, math shows as its TeX source.
 
 ### Self-hosting
 

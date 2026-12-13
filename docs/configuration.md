@@ -44,9 +44,11 @@ Before a page is read, its ruled lines are erased: blanks to write in, table rul
 - **Turning it off.** Set `ocr.command` to empty and every scanned page goes to the vision model.
 - **Seeing where the time goes.** `MENO_TRACE_INGEST=1 meno notes add ...` prints the time of each stage to stderr.
 
-## Basic and advanced settings
+## What the settings screen shows
 
-The settings screen (and the web *Settings* page) shows the choices most people need first: the server, model, API key, the model for images and scans, the languages in your notes, how many questions to write at first, the endless pause (in seconds) and whether to ask how sure you are (off by default; it only applies to tests). Everything else (temperature, token budget, timeout, quality and duplicate thresholds, text-recognition tuning, retention, test length) is under *Advanced*. A change takes effect and is saved as soon as you make it. If your config file is managed by Nix, the change lasts for the session and Meno says so.
+The settings screen (and the web *Settings* page) shows only the few things people change: the server, model, API key, the model for images and scans, the languages in your notes, how many questions to write at first, and the endless pause (in seconds). A change takes effect and is saved as soon as you make it. If your config file is managed by Nix, the change lasts for the session and Meno says so.
+
+Everything else is a tuning knob and lives in the config file only (see the reference below): temperature, token budget, timeout, reasoning effort, the quality bar, the duplicate threshold, retention, new cards per deck, text-recognition tuning. Edit the file (`meno paths` prints where it is) and restart. How hard new questions are, and which kinds, is chosen per deck on the deck screen, not here.
 
 ## Settings reference
 
@@ -67,15 +69,13 @@ The settings screen (and the web *Settings* page) shows the choices most people 
 | `llm.max_tokens` | `4096` | Reply budget |
 | `llm.reasoning_effort` | `none` | Sent as `reasoning_effort`; empty omits it |
 | `llm.timeout_secs` | `120` | Per request |
-| `generation.count` | `5` | Questions generated per request; `0` turns generation off |
+| `generation.count` | `5` | Questions asked for per request while studying and on "write questions"; `0` turns automatic writing off |
 | `generation.first_batch` | `20` | Questions written when a deck is first made from notes |
 | `generation.min_score` | `4` | Verifier score (1-5) required on every criterion |
 | `generation.duplicate_threshold` | `0.8` | Text similarity at which a candidate is dropped before verification |
 | `study.retention` | `0.9` | Target probability of recall at review time; higher means more frequent reviews |
 | `study.new_per_deck` | `10` | New cards introduced per flashcard session |
 | `study.interleave` | `true` | Mix decks in flashcard sessions |
-| `study.test_length` | `20` | Questions per test |
-| `study.ask_confidence` | `true` | Ask "how sure are you?" in tests |
 | `study.endless_auto_advance_ms` | `700` | Pause before a correct endless answer moves on; `0` waits for `Enter` |
 
 ## Nix modules

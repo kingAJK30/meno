@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 
-use crate::store::{DeckId, Result, Store};
+use crate::config::QuestionType;
+use crate::model::Kind;
+use crate::store::{DeckId, ItemId, Result, Store};
 
 const DAY: i64 = 86_400;
 
@@ -30,8 +32,6 @@ impl DeckStats {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stats {
     pub decks: Vec<DeckStats>,
-    /// (tag, reviews, correct), most-reviewed first. Includes deck tags.
-    pub by_tag: Vec<(String, usize, usize)>,
     /// Consecutive days with at least one review, ending today (or yesterday,
     /// if nothing has been reviewed yet today).
     pub streak_days: u32,
@@ -40,6 +40,34 @@ pub struct Stats {
     pub last_14_days: Vec<usize>,
     /// Items coming due per day for the next 7 days; index 0 is "now or overdue, through today".
     pub forecast: Vec<usize>,
+    /// Accuracy by kind of question, in the order short, cloze, choice. A kind
+    /// with no reviews is left out.
+    pub by_type: Vec<TypeStats>,
+    /// The questions missed most, worst first (at most 8).
+    pub weak: Vec<WeakSpot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeStats {
+    pub kind: QuestionType,
+    pub reviews: usize,
+    pub correct: usize,
+}
+
+impl TypeStats {
+    pub fn accuracy(&self) -> f64 {
+        self.correct as f64 / self.reviews.max(1) as f64
+    }
+}
+
+/// A question the learner keeps getting wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeakSpot {
+    pub item: ItemId,
+    pub deck: String,
+    pub prompt: String,
+    pub reviews: usize,
+    pub misses: usize,
 }
 
 impl Store {
@@ -49,12 +77,11 @@ impl Store {
         let today = (now.timestamp() + off).div_euclid(DAY);
 
         let mut decks = Vec::new();
-        let mut deck_tags = std::collections::HashMap::new();
         for d in self.decks()? {
             let p = self.deck_progress(d.id, now)?;
             let mature: i64 = self.conn().query_row(
                 "SELECT COUNT(*) FROM items i JOIN memory_state m ON m.item_id = i.id
-                 WHERE i.deck_id = ?1 AND i.flagged = 0 AND m.stability >= 21",
+                 WHERE i.deck_id = ?1 AND m.stability >= 21",
                 [d.id],
                 |r| r.get(0),
             )?;
@@ -63,7 +90,6 @@ impl Store {
                 [d.id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            deck_tags.insert(d.id, d.tags.clone());
             decks.push(DeckStats {
                 deck: d.id,
                 name: d.name,
@@ -76,13 +102,15 @@ impl Store {
             });
         }
 
-        // Per-tag accuracy and the set of active days.
-        let mut tag_counts: std::collections::HashMap<String, (usize, usize)> = Default::default();
+        // The set of active days, reviews per day, accuracy by kind and misses by question.
         let mut days = BTreeSet::new();
         let mut per_day = [0usize; 14];
+        let mut type_counts: std::collections::BTreeMap<QuestionType, (usize, usize)> =
+            Default::default();
+        let mut item_counts: std::collections::HashMap<ItemId, (usize, usize)> = Default::default();
         {
             let mut stmt = self.conn().prepare(
-                "SELECT r.reviewed_at, r.correct, i.tags, i.deck_id FROM reviews r JOIN items i ON i.id = r.item_id",
+                "SELECT r.reviewed_at, r.correct, i.kind, i.id FROM reviews r JOIN items i ON i.id = r.item_id",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((
@@ -93,29 +121,23 @@ impl Store {
                 ))
             })?;
             for row in rows {
-                let (at, correct, tags, deck) = row?;
+                let (at, correct, kind, item) = row?;
+                if let Ok(kind) = serde_json::from_str::<Kind>(&kind) {
+                    let e = type_counts.entry(QuestionType::of(&kind)).or_default();
+                    e.0 += 1;
+                    e.1 += usize::from(correct);
+                }
+                let e = item_counts.entry(item).or_default();
+                e.0 += 1;
+                e.1 += usize::from(!correct);
                 let day = (at + off).div_euclid(DAY);
                 days.insert(day);
                 let age = today - day;
                 if (0..14).contains(&age) {
                     per_day[13 - age as usize] += 1;
                 }
-                let mut all: Vec<String> = serde_json::from_str(&tags)?;
-                all.extend(deck_tags.get(&deck).cloned().unwrap_or_default());
-                all.sort();
-                all.dedup();
-                for t in all {
-                    let e = tag_counts.entry(t.to_lowercase()).or_default();
-                    e.0 += 1;
-                    e.1 += usize::from(correct);
-                }
             }
         }
-        let mut by_tag: Vec<(String, usize, usize)> = tag_counts
-            .into_iter()
-            .map(|(t, (n, c))| (t, n, c))
-            .collect();
-        by_tag.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
         let mut streak = 0u32;
         let mut d = if days.contains(&today) {
@@ -129,9 +151,9 @@ impl Store {
         }
 
         let mut forecast = vec![0usize; 7];
-        let mut stmt = self.conn().prepare(
-            "SELECT m.due FROM memory_state m JOIN items i ON i.id = m.item_id WHERE i.flagged = 0",
-        )?;
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT m.due FROM memory_state m JOIN items i ON i.id = m.item_id ")?;
         for due in stmt.query_map([], |r| r.get::<_, i64>(0))? {
             let ahead = (due? + off).div_euclid(DAY) - today;
             if ahead < 7 {
@@ -139,13 +161,47 @@ impl Store {
             }
         }
 
+        let by_type = type_counts
+            .into_iter()
+            .map(|(kind, (reviews, correct))| TypeStats {
+                kind,
+                reviews,
+                correct,
+            })
+            .collect();
+
+        // Worst first: most misses, then the highest share of misses.
+        let mut missed: Vec<(ItemId, usize, usize)> = item_counts
+            .into_iter()
+            .filter(|(_, (_, misses))| *misses > 0)
+            .map(|(id, (reviews, misses))| (id, reviews, misses))
+            .collect();
+        missed.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then((b.2 * a.1).cmp(&(a.2 * b.1)))
+                .then(a.0.cmp(&b.0))
+        });
+        let mut weak = Vec::new();
+        for (id, reviews, misses) in missed.into_iter().take(8) {
+            let Some(item) = self.item(id)? else { continue };
+            let deck = self.deck(item.deck_id)?.map(|d| d.name).unwrap_or_default();
+            weak.push(WeakSpot {
+                item: id,
+                deck,
+                prompt: item.draft.display_prompt(),
+                reviews,
+                misses,
+            });
+        }
+
         Ok(Stats {
             decks,
-            by_tag,
             streak_days: streak,
             reviewed_today: per_day[13],
             last_14_days: per_day.to_vec(),
             forecast,
+            by_type,
+            weak,
         })
     }
 }
@@ -166,7 +222,6 @@ mod tests {
             rating,
             correct: rating != Rating::Again,
             answer: None,
-            confidence: None,
         };
         s.record_review(&input, &Scheduler::default(), at).unwrap();
     }
@@ -195,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_accuracy_tags_and_today() {
+    fn counts_accuracy_and_today() {
         let (mut s, ids) = setup();
         let now = Utc::now();
         review(&mut s, ids[0], Rating::Good, now);
@@ -206,10 +261,6 @@ mod tests {
         assert_eq!(st.decks[0].reviews, 3);
         assert_eq!(st.decks[0].correct, 2);
         assert!((st.decks[0].accuracy().unwrap() - 2.0 / 3.0).abs() < 1e-9);
-        let bio = st.by_tag.iter().find(|t| t.0 == "bio").unwrap();
-        assert_eq!((bio.1, bio.2), (3, 2), "deck tag counts every review");
-        let x = st.by_tag.iter().find(|t| t.0 == "x").unwrap();
-        assert_eq!((x.1, x.2), (2, 1), "item tag counts only that item");
         assert_eq!(st.decks[0].new, 1);
     }
 
@@ -273,6 +324,51 @@ mod tests {
             st.forecast[0], 1,
             "overdue item counts as due today: {:?}",
             st.forecast
+        );
+    }
+
+    #[test]
+    fn the_worst_questions_and_accuracy_by_type_are_reported() {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = s
+            .import_deck(
+                &parse_deck("# Deck: A\n\nQ: hard one?\nA: 1\n\nC: The {{sky}} is blue.\n\nQ: easy?\nA: 3\n")
+                    .unwrap(),
+            )
+            .unwrap();
+        let ids: Vec<i64> = s.items(d).unwrap().iter().map(|i| i.id).collect();
+        let now = Utc::now();
+        for _ in 0..3 {
+            review(&mut s, ids[0], Rating::Again, now);
+        }
+        review(&mut s, ids[0], Rating::Good, now);
+        review(&mut s, ids[1], Rating::Again, now);
+        review(&mut s, ids[2], Rating::Good, now);
+        let st = s.stats(now, 0).unwrap();
+        let weak: Vec<(&str, usize, usize)> = st
+            .weak
+            .iter()
+            .map(|w| (w.prompt.as_str(), w.reviews, w.misses))
+            .collect();
+        assert_eq!(
+            weak,
+            [("hard one?", 4, 3), ("The […] is blue.", 1, 1)],
+            "the question never missed is not a weak spot"
+        );
+        let by: Vec<(QuestionType, usize, usize)> = st
+            .by_type
+            .iter()
+            .map(|t| (t.kind, t.reviews, t.correct))
+            .collect();
+        assert_eq!(
+            by,
+            [(QuestionType::Short, 5, 2), (QuestionType::Cloze, 1, 0)]
+        );
+        s.delete_item(ids[0]).unwrap();
+        assert_eq!(
+            s.stats(now, 0).unwrap().weak.len(),
+            1,
+            "a deleted question is no longer worth practising"
         );
     }
 }

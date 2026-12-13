@@ -48,7 +48,6 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App, run: &Run) {
     );
     match step {
         Step::Answer(a) => draw_answer(f, rest, d, a),
-        Step::Confidence(given) => draw_confidence(f, rest, d, given),
         Step::Feedback(fb) => draw_feedback(f, rest, d, fb, spin),
         Step::Front => draw_front(f, rest, d),
         Step::Back => draw_back(f, rest, d),
@@ -63,25 +62,6 @@ fn draw_waiting(f: &mut Frame, area: Rect, spin: &str) {
             Line::from("  This only happens when the deck has nothing left to ask.").style(dim()),
         ]),
         area,
-    );
-}
-
-fn draw_confidence(f: &mut Frame, area: Rect, d: &ItemDraft, given: &Given) {
-    let [shown, ask] = Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).areas(area);
-    f.render_widget(
-        Paragraph::new(given_display(d, given))
-            .block(Block::new().borders(Borders::ALL).title(" Your answer ")),
-        shown,
-    );
-    f.render_widget(
-        Paragraph::new(Text::from(vec![
-            Line::from("How sure are you?").style(bold()),
-            Line::from(""),
-            Line::from("  1  just guessing"),
-            Line::from("  2  fairly sure"),
-            Line::from("  3  certain"),
-        ])),
-        ask,
     );
 }
 
@@ -117,15 +97,28 @@ fn draw_feedback(f: &mut Frame, area: Rect, d: &ItemDraft, fb: &Feedback, spin: 
         Explanation::Ready(why) => {
             lines.push(Line::from(""));
             lines.push(Line::from(vec![
-                Span::styled("Why: ", dim()),
+                Span::styled("Why wrong: ", dim()),
                 Span::raw(tx(why)),
             ]));
         }
         Explanation::Pending => {
             lines.push(Line::from(""));
-            lines.push(Line::from(format!("{spin} Asking the model to explain…")).style(dim()));
+            lines.push(Line::from(format!("{spin} Working out what went wrong…")).style(dim()));
         }
         Explanation::Absent => {}
+    }
+    if let Some(src) = &fb.source {
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::styled("Source: ", dim()),
+            Span::raw(src.filename.clone()),
+        ]));
+        if !src.excerpt.is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!("  “{}”", tx(&src.excerpt)),
+                dim(),
+            )));
+        }
     }
     f.render_widget(
         Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }),

@@ -34,36 +34,13 @@ impl Rating {
     }
 }
 
-/// Self-reported confidence given before the answer is revealed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Confidence {
-    Low = 1,
-    Medium = 2,
-    High = 3,
-}
-
-impl Confidence {
-    pub fn from_i64(n: i64) -> Option<Self> {
-        match n {
-            1 => Some(Self::Low),
-            2 => Some(Self::Medium),
-            3 => Some(Self::High),
-            _ => None,
-        }
-    }
-}
-
-/// The rating a test attempt feeds to the scheduler.
-///
-/// Wrong is always `Again`. A correct answer given with low confidence counts
-/// as `Hard` (it was a guess, so review it sooner) and with high confidence as
-/// `Easy`.
-pub fn rating_from_test(correct: bool, confidence: Option<Confidence>) -> Rating {
-    match (correct, confidence) {
-        (false, _) => Rating::Again,
-        (true, Some(Confidence::Low)) => Rating::Hard,
-        (true, Some(Confidence::High)) => Rating::Easy,
-        (true, _) => Rating::Good,
+/// The rating an answered question feeds to the scheduler: right is `Good`,
+/// wrong is `Again`. (Flashcards are rated by the learner instead.)
+pub fn rating_from_answer(correct: bool) -> Rating {
+    if correct {
+        Rating::Good
+    } else {
+        Rating::Again
     }
 }
 
@@ -238,14 +215,9 @@ mod tests {
     }
 
     #[test]
-    fn test_ratings_use_confidence() {
-        assert_eq!(
-            rating_from_test(false, Some(Confidence::High)),
-            Rating::Again
-        );
-        assert_eq!(rating_from_test(true, Some(Confidence::Low)), Rating::Hard);
-        assert_eq!(rating_from_test(true, None), Rating::Good);
-        assert_eq!(rating_from_test(true, Some(Confidence::High)), Rating::Easy);
+    fn an_answer_is_good_or_again() {
+        assert_eq!(rating_from_answer(true), Rating::Good);
+        assert_eq!(rating_from_answer(false), Rating::Again);
     }
 
     #[test]

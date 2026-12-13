@@ -18,10 +18,11 @@ fn folder(tag: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
     dir
 }
 
-/// Press N, name the deck, and choose `file` in the picker.
+/// Press N, choose "from your notes", name the deck, and choose `file` in the picker.
 fn new_deck(t: &mut TestApp, name: &str, dir: &std::path::Path, file: &str) {
     t.app.import_dir = dir.to_path_buf();
     t.key('N');
+    t.key('n');
     t.type_str(name);
     t.enter();
     assert!(
@@ -86,7 +87,7 @@ fn a_whole_folder_can_be_added_with_ctrl_d() {
     let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.app.import_dir = dir.clone();
     t.key('\n');
-    t.enter(); // open the deck
+    t.open_deck(); // open the deck
     t.key('a');
     t.ctrl('d');
     t.job();
@@ -191,7 +192,7 @@ fn notes_can_be_listed_and_deleted_and_their_questions_stay() {
         .unwrap();
     let item = t.app.store.items(deck.id).unwrap()[0].id;
     t.app.store.link_item_to_note(item, Some(note)).unwrap();
-    t.enter();
+    t.open_deck();
     // The notes are on screen beside the questions, with no dialog to open.
     assert!(t.text().contains("n.md"), "{}", t.text());
     assert!(t.text().contains("What organelle produces ATP?"));
@@ -213,7 +214,8 @@ fn importing_a_deck_that_exists_asks_whether_to_replace_it() {
     let dir = folder("clash", &[("bio.txt", DECK.as_bytes())]);
     let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.app.import_dir = dir.clone();
-    t.key('i');
+    t.key('N');
+    t.key('f');
     t.type_str("bio");
     t.code(KeyCode::Down);
     t.enter();
@@ -231,7 +233,8 @@ fn importing_a_deck_that_exists_asks_whether_to_replace_it() {
         .collect();
     assert_eq!(names, vec!["Bio", "Bio (2)"]);
 
-    t.key('i');
+    t.key('N');
+    t.key('f');
     t.type_str("bio");
     t.code(KeyCode::Down);
     t.enter();
@@ -241,7 +244,8 @@ fn importing_a_deck_that_exists_asks_whether_to_replace_it() {
         2,
         "replace keeps the count"
     );
-    t.key('i');
+    t.key('N');
+    t.key('f');
     t.type_str("bio");
     t.code(KeyCode::Down);
     t.enter();
@@ -258,8 +262,9 @@ fn importing_a_deck_that_exists_asks_whether_to_replace_it() {
 fn a_deck_exports_to_meno_with_or_without_progress_and_imports_back() {
     let dir = folder("export", &[]);
     let mut t = TestApp::new(DECK, quiet(), vec![]);
-    t.enter();
+    t.open_deck();
     t.key('e');
+    t.key('b');
     for _ in 0.."Bio.meno".len() {
         t.code(KeyCode::Backspace);
     }
@@ -272,7 +277,8 @@ fn a_deck_exports_to_meno_with_or_without_progress_and_imports_back() {
         t.status_text()
     );
 
-    t.key('X');
+    t.key('e');
+    t.key('s');
     for _ in 0.."Bio.meno".len() {
         t.code(KeyCode::Backspace);
     }
@@ -300,7 +306,7 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 
 // ------------------------------------------------- the deck screen: two panes
 
-/// A deck of three questions and one note; the second question is flagged.
+/// A deck of three questions and one note.
 fn deck_with_notes(
     replies: Vec<&'static str>,
 ) -> (
@@ -331,8 +337,7 @@ fn deck_with_notes(
         .into_iter()
         .map(|i| i.id)
         .collect();
-    t.app.store.set_flagged(ids[1], true).unwrap();
-    t.enter(); // open the deck
+    t.open_deck(); // open the deck
     (t, deck, ids)
 }
 
@@ -356,7 +361,7 @@ fn the_deck_shows_questions_and_notes_side_by_side() {
         "both at once: {s}"
     );
     assert!(s.contains("Notes · 1"), "{s}");
-    assert!(s.contains("~3 words"), "{s}");
+    assert!(s.contains("3 words"), "{s}");
 }
 
 #[test]
@@ -383,17 +388,14 @@ fn tab_and_the_arrows_move_the_cursor_between_the_halves() {
 }
 
 #[test]
-fn regenerate_asks_first_and_says_what_goes_and_what_stays() {
+fn regenerate_asks_first_and_says_what_goes() {
     let (mut t, deck, _) = deck_with_notes(vec![]);
-    t.key('R');
+    t.key('g');
+    t.key('r');
     let s = t.text();
     assert!(
-        s.contains("Replace 2 questions with 20 new ones written from your 1 note"),
+        s.contains("Replace 3 questions with 20 new ones written from your 1 note"),
         "{s}"
-    );
-    assert!(
-        s.contains("question stays. (y/n)"),
-        "the flagged one is said to stay: {s}"
     );
     t.key('n');
     assert_eq!(questions(&t, deck).len(), 3, "no is no");
@@ -401,9 +403,10 @@ fn regenerate_asks_first_and_says_what_goes_and_what_stays() {
 }
 
 #[test]
-fn regenerate_replaces_the_unflagged_questions_once_the_new_ones_arrive() {
+fn regenerate_replaces_every_question_once_the_new_ones_arrive() {
     let (mut t, deck, _) = deck_with_notes(vec![GEN, GOOD]);
-    t.key('R');
+    t.key('g');
+    t.key('r');
     t.key('y');
     assert!(
         t.status_text().contains("old ones stay until"),
@@ -417,11 +420,7 @@ fn regenerate_replaces_the_unflagged_questions_once_the_new_ones_arrive() {
     );
     t.job();
     let now = questions(&t, deck);
-    assert_eq!(now.len(), 2, "{now:?}");
-    assert!(
-        now.iter().any(|q| q.contains("Second kept")),
-        "flagged stays"
-    );
+    assert_eq!(now.len(), 1, "{now:?}");
     assert!(
         now.iter().any(|q| q.contains("What makes ATP")),
         "the new one"
@@ -431,7 +430,7 @@ fn regenerate_replaces_the_unflagged_questions_once_the_new_ones_arrive() {
         "the old ones are gone"
     );
     assert!(
-        t.status_text().contains("2 questions replaced with 1 new"),
+        t.status_text().contains("3 questions replaced with 1 new"),
         "{}",
         t.status_text()
     );
@@ -444,7 +443,8 @@ fn regenerate_replaces_the_unflagged_questions_once_the_new_ones_arrive() {
 #[test]
 fn a_failed_regeneration_changes_nothing() {
     let (mut t, deck, _) = deck_with_notes(vec![]); // the model has nothing to say
-    t.key('R');
+    t.key('g');
+    t.key('r');
     t.key('y');
     t.job();
     assert_eq!(questions(&t, deck).len(), 3, "{:?}", questions(&t, deck));
@@ -460,7 +460,8 @@ fn a_failed_regeneration_changes_nothing() {
 fn a_regeneration_the_quality_gate_rejects_changes_nothing() {
     const BAD: &str = r#"{"correct":1,"clear":1,"answerable":1,"duplicate":false,"reason":"no"}"#;
     let (mut t, deck, _) = deck_with_notes(vec![GEN, BAD]);
-    t.key('R');
+    t.key('g');
+    t.key('r');
     t.key('y');
     t.job();
     assert_eq!(questions(&t, deck).len(), 3);
@@ -475,8 +476,9 @@ fn a_regeneration_the_quality_gate_rejects_changes_nothing() {
 #[test]
 fn regenerate_needs_notes() {
     let mut t = TestApp::new(DECK, quiet(), vec![]);
-    t.enter();
-    t.key('R');
+    t.open_deck();
+    t.key('g');
+    t.key('r');
     assert!(t.status_is_error());
     assert!(t.status_text().contains("no notes"), "{}", t.status_text());
     assert!(t.app.modal.is_none());

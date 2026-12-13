@@ -21,9 +21,11 @@ struct FakeEnv {
     settings: RunSettings,
     reviews: Vec<ReviewInput>,
     fail_recording: bool,
-    flags: Vec<(ItemId, bool)>,
     judged: Vec<(Ask, String)>,
-    explained: Vec<(Ask, String)>,
+    explained: Vec<(Ask, String, Option<String>)>,
+    citations: HashMap<ItemId, crate::notes::Citation>,
+    deleted: Vec<ItemId>,
+    fail_delete: bool,
     generations: Vec<(Ask, DeckId, usize)>,
     generation_works: bool,
     notes: Vec<(String, bool)>,
@@ -34,15 +36,18 @@ impl FakeEnv {
     fn new() -> Self {
         FakeEnv {
             settings: RunSettings {
-                ask_confidence: false,
-                auto_advance_ms: 700,
+                // Off, so a right answer waits for Enter like a wrong one;
+                // the tests of the pause set it themselves.
+                auto_advance_ms: 0,
                 generation_count: 0,
             },
             reviews: vec![],
             fail_recording: false,
-            flags: vec![],
             judged: vec![],
             explained: vec![],
+            citations: HashMap::new(),
+            deleted: vec![],
+            fail_delete: false,
             generations: vec![],
             generation_works: true,
             notes: vec![],
@@ -67,18 +72,24 @@ impl RunEnv for FakeEnv {
         self.reviews.push(input.clone());
         Ok(())
     }
-    fn set_flagged(&mut self, item: ItemId, flagged: bool) -> Result<(), String> {
-        self.flags.push((item, flagged));
-        Ok(())
-    }
     fn baseline(&self, item: ItemId) -> Baseline {
         self.baselines.get(&item).copied().unwrap_or_default()
     }
     fn judge(&mut self, ask: Ask, _item: &ItemDraft, answer: String) {
         self.judged.push((ask, answer));
     }
-    fn explain(&mut self, ask: Ask, _item: &ItemDraft, answer: String) {
-        self.explained.push((ask, answer));
+    fn explain(&mut self, ask: Ask, _item: &ItemDraft, answer: String, source: Option<String>) {
+        self.explained.push((ask, answer, source));
+    }
+    fn citation(&self, item: ItemId) -> Option<crate::notes::Citation> {
+        self.citations.get(&item).cloned()
+    }
+    fn delete_item(&mut self, item: ItemId) -> Result<(), String> {
+        if self.fail_delete {
+            return Err("locked".into());
+        }
+        self.deleted.push(item);
+        Ok(())
     }
     fn generate(&mut self, ask: Ask, deck: DeckId, _misses: Vec<ItemDraft>, count: usize) -> bool {
         if self.generation_works {
@@ -107,7 +118,6 @@ fn items(src: &str) -> Vec<Item> {
             id: i as i64 + 1,
             deck_id: DECK,
             draft,
-            flagged: false,
         })
         .collect()
 }
@@ -170,7 +180,7 @@ fn answer_right(run: &mut Run, env: &mut FakeEnv) -> Signal {
 #[test]
 fn a_correct_answer_is_recorded_and_the_next_question_shown() {
     let mut env = FakeEnv::new();
-    let mut run = start(RunKind::Test, THREE, &mut env);
+    let mut run = start(RunKind::Endless, THREE, &mut env);
     typ(&mut run, &mut env, "a1");
     key(&mut run, &mut env, KeyCode::Enter);
     assert_eq!(feedback(&run).verdict(), Some(true));
@@ -188,7 +198,7 @@ fn a_correct_answer_is_recorded_and_the_next_question_shown() {
             review.rating,
             review.correct
         ),
-        (1, Some(SESSION), Mode::Test, Rating::Good, true)
+        (1, Some(SESSION), Mode::Endless, Rating::Good, true)
     );
     assert_eq!(review.answer.as_deref(), Some("a1"));
     assert_eq!((run.answered(), run.correct), (1, 1));
@@ -198,38 +208,19 @@ fn a_correct_answer_is_recorded_and_the_next_question_shown() {
 #[test]
 fn a_fixed_run_finishes_when_the_questions_run_out() {
     let mut env = FakeEnv::new();
-    let mut run = start(RunKind::Test, THREE, &mut env);
-    assert_eq!(answer_right(&mut run, &mut env), Signal::Continue);
-    assert_eq!(answer_right(&mut run, &mut env), Signal::Continue);
-    assert_eq!(answer_right(&mut run, &mut env), Signal::Finish);
+    let mut run = start(RunKind::Cards, THREE, &mut env);
+    for expected in [Signal::Continue, Signal::Continue, Signal::Finish] {
+        key(&mut run, &mut env, KeyCode::Char(' '));
+        assert_eq!(key(&mut run, &mut env, KeyCode::Char('3')), expected);
+    }
     assert_eq!(env.reviews.len(), 3);
-}
-
-#[test]
-fn tests_ask_for_confidence_and_it_changes_the_rating() {
-    let mut env = FakeEnv::new();
-    env.settings.ask_confidence = true;
-    let mut run = start(RunKind::Test, THREE, &mut env);
-    typ(&mut run, &mut env, "a1");
-    key(&mut run, &mut env, KeyCode::Enter);
-    assert!(
-        matches!(run.active().unwrap().step, Step::Confidence(_)),
-        "asks before showing the result"
-    );
-    key(&mut run, &mut env, KeyCode::Char('3'));
-    key(&mut run, &mut env, KeyCode::Enter);
-    assert_eq!(env.reviews[0].rating, Rating::Easy, "certain and right");
-    assert_eq!(
-        env.reviews[0].confidence,
-        Some(crate::schedule::Confidence::High)
-    );
 }
 
 #[test]
 fn a_failed_recording_keeps_the_learner_on_the_question_with_the_error_showing() {
     let mut env = FakeEnv::new();
     env.fail_recording = true;
-    let mut run = start(RunKind::Test, THREE, &mut env);
+    let mut run = start(RunKind::Endless, THREE, &mut env);
     typ(&mut run, &mut env, "a1");
     key(&mut run, &mut env, KeyCode::Enter);
     assert_eq!(key(&mut run, &mut env, KeyCode::Enter), Signal::Continue);
@@ -244,13 +235,14 @@ fn a_failed_recording_keeps_the_learner_on_the_question_with_the_error_showing()
 #[test]
 fn escape_depends_on_the_kind_and_on_whether_anything_was_answered() {
     let mut env = FakeEnv::new();
-    let mut run = start(RunKind::Test, THREE, &mut env);
+    let mut run = start(RunKind::Cards, THREE, &mut env);
     assert_eq!(
         key(&mut run, &mut env, KeyCode::Esc),
         Signal::Leave,
         "nothing answered: just go back"
     );
-    answer_right(&mut run, &mut env);
+    key(&mut run, &mut env, KeyCode::Char(' '));
+    key(&mut run, &mut env, KeyCode::Char('3'));
     assert_eq!(
         key(&mut run, &mut env, KeyCode::Esc),
         Signal::ConfirmEnd,
@@ -269,7 +261,7 @@ fn escape_depends_on_the_kind_and_on_whether_anything_was_answered() {
 #[test]
 fn a_close_answer_goes_to_the_judge_and_the_verdict_is_applied() {
     let mut env = FakeEnv::new();
-    let mut run = start(RunKind::Test, WORDS, &mut env);
+    let mut run = start(RunKind::Endless, WORDS, &mut env);
     typ(&mut run, &mut env, "the alpha of it");
     key(&mut run, &mut env, KeyCode::Enter);
     let ask = Ask::Question {
@@ -292,7 +284,7 @@ fn a_close_answer_goes_to_the_judge_and_the_verdict_is_applied() {
 #[test]
 fn a_reply_is_wanted_only_by_the_question_and_session_it_was_for() {
     let mut env = FakeEnv::new();
-    let mut run = start(RunKind::Test, THREE, &mut env);
+    let mut run = start(RunKind::Endless, THREE, &mut env);
     let first = Ask::Question {
         session: SESSION,
         answered: 0,
@@ -318,7 +310,7 @@ fn a_reply_is_wanted_only_by_the_question_and_session_it_was_for() {
 #[test]
 fn a_verdict_arriving_after_the_learner_decided_does_not_overrule_them() {
     let mut env = FakeEnv::new();
-    let mut run = start(RunKind::Test, WORDS, &mut env);
+    let mut run = start(RunKind::Endless, WORDS, &mut env);
     typ(&mut run, &mut env, "the alpha of it");
     key(&mut run, &mut env, KeyCode::Enter);
     key(&mut run, &mut env, KeyCode::Char('n'));
@@ -329,7 +321,7 @@ fn a_verdict_arriving_after_the_learner_decided_does_not_overrule_them() {
 #[test]
 fn an_unreachable_judge_hands_the_decision_to_the_learner() {
     let mut env = FakeEnv::new();
-    let mut run = start(RunKind::Test, WORDS, &mut env);
+    let mut run = start(RunKind::Endless, WORDS, &mut env);
     typ(&mut run, &mut env, "the alpha of it");
     key(&mut run, &mut env, KeyCode::Enter);
     run.on_judged(Err("connection refused".into()), &mut env);
@@ -340,7 +332,7 @@ fn an_unreachable_judge_hands_the_decision_to_the_learner() {
 #[test]
 fn a_wrong_answer_with_no_stored_explanation_asks_for_one_once() {
     let mut env = FakeEnv::new();
-    let mut run = start(RunKind::Test, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
+    let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
     typ(&mut run, &mut env, "nope");
     key(&mut run, &mut env, KeyCode::Enter);
     assert_eq!(env.explained.len(), 1);
@@ -366,13 +358,124 @@ fn a_wrong_answer_with_no_stored_explanation_asks_for_one_once() {
 }
 
 #[test]
-fn a_stored_explanation_is_never_asked_for() {
+fn a_stored_explanation_is_not_shown_the_model_explains_the_wrong_answer_instead() {
     let mut env = FakeEnv::new();
-    let mut run = start(RunKind::Test, THREE, &mut env);
+    let mut run = start(RunKind::Endless, THREE, &mut env);
     typ(&mut run, &mut env, "nope");
     key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(
+        env.explained.len(),
+        1,
+        "the wrong answer is explained even though the question carries a Why"
+    );
+    assert_eq!(env.explained[0].1, "nope", "about the learner's own answer");
+    assert_eq!(feedback(&run).explanation, Explanation::Pending);
+}
+
+#[test]
+fn a_right_answer_needs_no_explanation() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, THREE, &mut env);
+    typ(&mut run, &mut env, "a1");
+    key(&mut run, &mut env, KeyCode::Enter);
     assert!(env.explained.is_empty());
-    assert_eq!(feedback(&run).explanation, Explanation::Ready("w1".into()));
+    assert_eq!(feedback(&run).explanation, Explanation::Absent);
+}
+
+#[test]
+fn the_source_passage_is_shown_and_handed_to_the_explainer() {
+    let mut env = FakeEnv::new();
+    env.citations.insert(
+        1,
+        crate::notes::Citation {
+            note: 9,
+            filename: "cells.md".into(),
+            excerpt: "The mitochondrion makes ATP".into(),
+        },
+    );
+    let mut run = start(RunKind::Endless, THREE, &mut env);
+    typ(&mut run, &mut env, "nope");
+    key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(feedback(&run).source.as_ref().unwrap().filename, "cells.md");
+    assert_eq!(
+        env.explained[0].2.as_deref(),
+        Some("The mitochondrion makes ATP")
+    );
+}
+
+#[test]
+fn a_citation_without_a_passage_sends_the_explainer_nothing() {
+    let mut env = FakeEnv::new();
+    env.citations.insert(
+        1,
+        crate::notes::Citation {
+            note: 9,
+            filename: "cells.md".into(),
+            excerpt: String::new(),
+        },
+    );
+    let mut run = start(RunKind::Endless, THREE, &mut env);
+    typ(&mut run, &mut env, "nope");
+    key(&mut run, &mut env, KeyCode::Enter);
+    assert!(feedback(&run).source.is_some());
+    assert_eq!(env.explained[0].2, None);
+}
+
+#[test]
+fn e_asks_the_host_to_edit_and_the_edit_reaches_every_waiting_copy() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, THREE, &mut env);
+    let shown = run.item().unwrap().id;
+    typ(&mut run, &mut env, "nope");
+    key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(
+        key(&mut run, &mut env, KeyCode::Char('e')),
+        Signal::Edit(shown)
+    );
+    let mut fixed = run.item().unwrap().draft.clone();
+    fixed.prompt = "fixed?".into();
+    run.item_edited(shown, fixed);
+    assert_eq!(run.item().unwrap().draft.prompt, "fixed?");
+}
+
+#[test]
+fn d_needs_two_presses_and_then_skips_the_question_without_recording_it() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, THREE, &mut env);
+    let gone = run.item().unwrap().id;
+    typ(&mut run, &mut env, "nope");
+    key(&mut run, &mut env, KeyCode::Enter);
+    key(&mut run, &mut env, KeyCode::Char('d'));
+    assert!(env.deleted.is_empty(), "one press only asks");
+    assert!(env.notes.last().unwrap().0.contains("again"));
+    key(&mut run, &mut env, KeyCode::Char('x'));
+    key(&mut run, &mut env, KeyCode::Char('d'));
+    assert!(env.deleted.is_empty(), "another key cancels it");
+    key(&mut run, &mut env, KeyCode::Char('d'));
+    assert_eq!(env.deleted, [gone]);
+    assert!(
+        env.reviews.is_empty(),
+        "a deleted question leaves no review"
+    );
+    assert_ne!(
+        run.item().map(|i| i.id),
+        Some(gone),
+        "on to the next question"
+    );
+}
+
+#[test]
+fn a_failed_delete_keeps_the_question_on_screen() {
+    let mut env = FakeEnv::new();
+    env.fail_delete = true;
+    let mut run = start(RunKind::Endless, THREE, &mut env);
+    let shown = run.item().unwrap().id;
+    typ(&mut run, &mut env, "nope");
+    key(&mut run, &mut env, KeyCode::Enter);
+    key(&mut run, &mut env, KeyCode::Char('d'));
+    key(&mut run, &mut env, KeyCode::Char('d'));
+    assert_eq!(run.item().unwrap().id, shown);
+    assert!(env.notes.last().unwrap().1, "the error is shown");
 }
 
 // ------------------------------------------------------------------ endless
@@ -384,6 +487,7 @@ fn tick(run: &mut Run, env: &mut FakeEnv, at: Instant) -> Signal {
 #[test]
 fn a_correct_endless_answer_moves_on_by_itself_when_the_pause_is_over() {
     let mut env = FakeEnv::new();
+    env.settings.auto_advance_ms = 700;
     let mut run = start(RunKind::Endless, THREE, &mut env);
     let t0 = Instant::now();
     typ(&mut run, &mut env, "a1");
@@ -400,6 +504,7 @@ fn a_correct_endless_answer_moves_on_by_itself_when_the_pause_is_over() {
 #[test]
 fn keys_do_nothing_while_a_correct_endless_answer_is_about_to_move_on() {
     let mut env = FakeEnv::new();
+    env.settings.auto_advance_ms = 700;
     let mut run = start(RunKind::Endless, THREE, &mut env);
     typ(&mut run, &mut env, "a1");
     key(&mut run, &mut env, KeyCode::Enter);
@@ -407,12 +512,13 @@ fn keys_do_nothing_while_a_correct_endless_answer_is_about_to_move_on() {
         KeyCode::Enter,
         KeyCode::Char(' '),
         KeyCode::Char('n'),
-        KeyCode::Char('x'),
+        KeyCode::Char('d'),
+        KeyCode::Char('d'),
     ] {
         key(&mut run, &mut env, c);
     }
     assert_eq!(feedback(&run).verdict(), Some(true));
-    assert!(env.flags.is_empty() && env.reviews.is_empty());
+    assert!(env.deleted.is_empty() && env.reviews.is_empty());
     env.settings.auto_advance_ms = 0;
     key(&mut run, &mut env, KeyCode::Enter);
     assert_eq!(
@@ -436,30 +542,14 @@ fn an_empty_endless_answer_is_ignored_and_ctrl_g_gives_up() {
 }
 
 #[test]
-fn flagging_while_answering_skips_without_recording() {
-    let mut env = FakeEnv::new();
-    let mut run = start(RunKind::Endless, THREE, &mut env);
-    run.on_key(
-        KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
-        &mut env,
-    );
-    assert_eq!(env.flags, vec![(1, true)]);
-    assert!(
-        env.reviews.is_empty(),
-        "the broken question is not held against the learner"
-    );
-    assert_eq!(prompt(&run), "q2?");
-}
-
-#[test]
 fn a_session_with_nothing_left_and_generation_off_finishes() {
     let mut env = FakeEnv::new();
     let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
-    let signal = run.on_key(
-        KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
-        &mut env,
-    );
-    assert_eq!(signal, Signal::Finish);
+    typ(&mut run, &mut env, "wrong");
+    key(&mut run, &mut env, KeyCode::Enter);
+    key(&mut run, &mut env, KeyCode::Char('d'));
+    let signal = key(&mut run, &mut env, KeyCode::Char('d'));
+    assert_eq!(signal, Signal::Finish, "deleting the last question ends it");
     assert!(env
         .notes
         .iter()
@@ -557,10 +647,11 @@ fn waiting_for_questions_retries_by_the_clock_not_by_answers() {
     let mut env = FakeEnv::new().generating(5);
     let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
     run.generation_arrived(vec![], &mut env); // nothing usable: backed off, request cleared
-    run.on_key(
-        KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
-        &mut env,
-    ); // flag the only question
+                                              // Delete the only question.
+    typ(&mut run, &mut env, "wrong");
+    key(&mut run, &mut env, KeyCode::Enter);
+    key(&mut run, &mut env, KeyCode::Char('d'));
+    key(&mut run, &mut env, KeyCode::Char('d'));
     assert!(run.active().is_none(), "waiting for questions");
     let t0 = Instant::now();
     tick(&mut run, &mut env, t0);
@@ -577,6 +668,7 @@ fn waiting_for_questions_retries_by_the_clock_not_by_answers() {
 #[test]
 fn how_the_learner_stood_is_noted_the_first_time_a_question_appears() {
     let mut env = FakeEnv::new();
+    env.settings.auto_advance_ms = 700;
     env.baselines.insert(
         1,
         Baseline {
@@ -622,6 +714,7 @@ fn flashcards_reveal_then_rate() {
 }
 
 fn answer_right_endless(run: &mut Run, env: &mut FakeEnv) {
+    env.settings.auto_advance_ms = 700;
     let text = match &run.item().expect("a question").draft.kind {
         crate::model::Kind::Short { answers } => answers[0].clone(),
         other => panic!("unexpected {other:?}"),

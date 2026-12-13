@@ -7,26 +7,22 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
 use meno_core::config::{Config, LlmConfig};
 use meno_core::deckfile::Incoming;
-use meno_core::endless::{Baseline, Improvement};
-use meno_core::generate::Report;
-use meno_core::ingest::{self, Extracted, NoteSource};
+use meno_core::ingest::{self, NoteSource};
 use meno_core::input::{KeyCode, KeyEvent, KeyModifiers};
 use meno_core::llm::Llm;
 use meno_core::model::{ItemDraft, Kind};
-use meno_core::notes::NoteId;
 use meno_core::schedule::Scheduler;
+use meno_core::session::desk::{self, Desk, Plan};
+use meno_core::session::intake::{Intake, Next, Report};
 use meno_core::session::jobs::{
     plan_regeneration, request_generation, request_regeneration, Ask, JobResult, Jobs,
     Regeneration, Request,
 };
-use meno_core::session::run::{
-    Feed, Mark, Phase, Questions, Run, RunEnv, RunKind, RunSettings, Signal, Step,
-};
-use meno_core::store::{DeckId, Item, ItemId, Source, Store};
-use meno_core::study::{QueueOptions, ReviewInput, SessionSummary};
+use meno_core::session::run::{Mark, Phase, Run, RunEnv, RunKind, Signal, Step};
+use meno_core::session::settle::{settle, Delivery, Generation};
+use meno_core::store::{DeckId, ItemId, Store};
 
 /// Builds the model client from config. Replaceable in tests.
 pub type Factory = Box<dyn Fn(&LlmConfig) -> Arc<dyn Llm> + Send>;
@@ -44,18 +40,7 @@ pub struct Notice {
     pub error: bool,
 }
 
-/// How a finished study session went.
-pub struct Results {
-    pub title: String,
-    pub kind: RunKind,
-    pub summary: SessionSummary,
-    pub missed: Vec<Item>,
-    pub deck_id: Option<DeckId>,
-    /// New questions are still being written after this test.
-    pub generating: bool,
-    pub improvement: Option<Improvement>,
-    pub generated_kept: usize,
-}
+pub use meno_core::session::desk::Results;
 
 pub enum Session {
     Run(Box<Run>),
@@ -73,14 +58,8 @@ pub enum Outcome {
     Stay,
     Results,
     Leave(Option<DeckId>),
-}
-
-/// Text a model read from images, for the user to check before it is saved.
-pub struct PendingNotes {
-    pub deck: DeckId,
-    pub notes: Vec<Extracted>,
-    /// Questions to write once the review is over (a deck just made from notes).
-    pub first_batch: Option<usize>,
+    /// The learner asked to edit this question mid-session.
+    Edit(ItemId),
 }
 
 pub struct Inner {
@@ -93,88 +72,15 @@ pub struct Inner {
     jobs: Jobs,
     inbox: Arc<Mutex<VecDeque<JobResult>>>,
     /// Image notes a model has read, waiting for the user to keep or drop them.
-    pub pending_notes: Option<PendingNotes>,
+    pub pending_notes: Option<Intake>,
     /// A deck file whose name is taken, waiting for replace-or-new.
     pub pending_import: Option<Incoming>,
     sessions: HashMap<String, Entry>,
     pub notice: Option<Notice>,
     pub conn_status: Option<String>,
+    /// Why the AI model cannot be used, from the last connection test.
+    pub model_problem: Option<String>,
     rng: fastrand::Rng,
-}
-
-/// The real host of a run: what a `RunEnv` is backed by on the server.
-struct Host<'a> {
-    store: &'a mut Store,
-    scheduler: &'a Scheduler,
-    jobs: &'a mut Jobs,
-    llm: &'a Arc<dyn Llm>,
-    cfg: &'a Config,
-    notice: &'a mut Option<Notice>,
-}
-
-impl RunEnv for Host<'_> {
-    fn settings(&self) -> RunSettings {
-        RunSettings {
-            ask_confidence: self.cfg.study.ask_confidence,
-            auto_advance_ms: self.cfg.study.endless_auto_advance_ms,
-            generation_count: self.cfg.generation.count,
-        }
-    }
-
-    fn record_review(&mut self, input: &ReviewInput) -> Result<(), String> {
-        self.store
-            .record_review(input, self.scheduler, Utc::now())
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-
-    fn set_flagged(&mut self, item: ItemId, flagged: bool) -> Result<(), String> {
-        self.store
-            .set_flagged(item, flagged)
-            .map_err(|e| e.to_string())
-    }
-
-    fn baseline(&self, item: ItemId) -> Baseline {
-        let state = self.store.memory_state(item).ok().flatten();
-        Baseline {
-            was_new: state.is_none(),
-            was_weak: state.is_some_and(|s| s.lapses > 0),
-        }
-    }
-
-    fn judge(&mut self, ask: Ask, item: &ItemDraft, answer: String) {
-        self.jobs.judge(self.llm.clone(), ask, item.clone(), answer);
-    }
-
-    fn explain(&mut self, ask: Ask, item: &ItemDraft, answer: String) {
-        self.jobs
-            .explain(self.llm.clone(), ask, item.clone(), answer);
-    }
-
-    fn generate(&mut self, ask: Ask, deck: DeckId, misses: Vec<ItemDraft>, count: usize) -> bool {
-        match request_generation(
-            self.store,
-            self.jobs,
-            self.llm,
-            self.cfg,
-            Request {
-                deck,
-                misses,
-                count,
-                ask: Some(ask),
-            },
-        ) {
-            Ok(()) => true,
-            Err(e) => {
-                self.notify(e, true);
-                false
-            }
-        }
-    }
-
-    fn notify(&mut self, text: String, error: bool) {
-        *self.notice = Some(Notice { text, error });
-    }
 }
 
 /// Which step of a question a run is on, for the forms that act on it.
@@ -183,7 +89,6 @@ pub fn step_code(run: &Run) -> u8 {
         Phase::Waiting => 9,
         Phase::Active(a) => match a.step {
             Step::Answer(_) => 0,
-            Step::Confidence(_) => 1,
             Step::Feedback(_) => 2,
             Step::Front => 3,
             Step::Back => 4,
@@ -257,14 +162,10 @@ fn keys_for(run: &Run, act: &str, f: &Fields) -> Vec<KeyEvent> {
             keys
         }
         ("giveup", 0) => ctrl('g'),
-        ("flagq", 0) => ctrl('f'),
-        ("conf1", 1) => key('1'),
-        ("conf2", 1) => key('2'),
-        ("conf3", 1) => key('3'),
-        ("confskip", 1) => vec![enter],
         ("right", 2) => key('y'),
         ("wrong", 2) => key('n'),
-        ("flag", 2 | 4) => key('x'),
+        ("edit", 2 | 4) => key('e'),
+        ("delete", 2 | 4) => key('d'),
         ("next", 2) => vec![enter],
         ("reveal", 3) => key(' '),
         ("g1", 4) => key('1'),
@@ -296,6 +197,7 @@ impl Inner {
             sessions: HashMap::new(),
             notice: None,
             conn_status: None,
+            model_problem: None,
             rng: fastrand::Rng::new(),
         }
     }
@@ -330,6 +232,12 @@ impl Inner {
         self.sessions.get(id).map(|e| &e.session)
     }
 
+    /// A question edited and saved while a session was showing it: the session
+    /// takes the new text.
+    pub fn item_edited(&mut self, id: &str, item: ItemId, draft: ItemDraft) {
+        self.with_run(id, |run, _| run.item_edited(item, draft));
+    }
+
     /// Run `f` on a session's run with a host to act through.
     fn with_run<R>(
         &mut self,
@@ -339,15 +247,17 @@ impl Inner {
         let mut entry = self.sessions.remove(id)?;
         let out = match &mut entry.session {
             Session::Run(run) => {
-                let mut host = Host {
+                let notice = &mut self.notice;
+                let mut say = |text: String, error: bool| *notice = Some(Notice { text, error });
+                let mut desk = Desk {
                     store: &mut self.store,
                     scheduler: &self.scheduler,
                     jobs: &mut self.jobs,
                     llm: &self.llm,
                     cfg: &self.cfg,
-                    notice: &mut self.notice,
+                    say: &mut say,
                 };
-                Some(f(run, &mut host))
+                Some(f(run, &mut desk))
             }
             Session::Done(_) => None,
         };
@@ -371,119 +281,37 @@ impl Inner {
         id
     }
 
-    fn begin(
-        &mut self,
-        kind: RunKind,
-        title: String,
-        deck_id: Option<DeckId>,
-        decks: &[DeckId],
-        questions: Questions,
-    ) -> Result<String, String> {
-        let session = self
-            .store
-            .start_session(kind.review_mode(), decks, Utc::now())
-            .map_err(|e| e.to_string())?;
-        let mut host = Host {
+    /// Run `f` with the desk that backs a study session (notices go to the page).
+    fn with_desk<R>(&mut self, f: impl FnOnce(&mut Desk) -> R) -> R {
+        let notice = &mut self.notice;
+        let mut say = |text: String, error: bool| *notice = Some(Notice { text, error });
+        let mut desk = Desk {
             store: &mut self.store,
             scheduler: &self.scheduler,
             jobs: &mut self.jobs,
             llm: &self.llm,
             cfg: &self.cfg,
-            notice: &mut self.notice,
+            say: &mut say,
         };
-        let (run, signal) = Run::start(kind, title, deck_id, session, questions, &mut host);
+        f(&mut desk)
+    }
+
+    fn begin(&mut self, plan: Result<Plan, String>) -> Result<String, String> {
+        let (run, signal) = self.with_desk(|desk| desk.begin(plan?))?;
         let id = self.insert(Session::Run(Box::new(run)));
         self.settle(&id, signal);
         Ok(id)
     }
 
-    pub fn start_test(&mut self, deck: DeckId, tag: Option<String>) -> Result<String, String> {
-        let name = self.deck_name(deck)?;
-        let items = self
-            .store
-            .test_items(
-                &[deck],
-                tag.as_deref(),
-                self.cfg.study.test_length,
-                &mut self.rng,
-            )
-            .map_err(|e| e.to_string())?;
-        if items.is_empty() {
-            return Err(match tag {
-                Some(t) => format!("No questions tagged \"{t}\""),
-                None => "This deck has no questions to test".into(),
-            });
-        }
-        self.begin(
-            RunKind::Test,
-            format!("Test: {name}"),
-            Some(deck),
-            &[deck],
-            Questions::fixed(items),
-        )
-    }
-
     /// Flashcards over `decks`; `None` studies every deck.
     pub fn start_cards(&mut self, decks: Option<Vec<DeckId>>) -> Result<String, String> {
-        let (decks, title) = match decks {
-            Some(d) if d.len() == 1 => (d.clone(), self.deck_name(d[0])?),
-            Some(d) => (d, "selected decks".into()),
-            None => (
-                self.store
-                    .decks()
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .map(|d| d.id)
-                    .collect(),
-                "all decks".into(),
-            ),
-        };
-        let opts = QueueOptions {
-            new_per_deck: self.cfg.study.new_per_deck,
-            interleave: self.cfg.study.interleave,
-        };
-        let items = self
-            .store
-            .study_queue(&decks, Utc::now(), &opts)
-            .map_err(|e| e.to_string())?;
-        if items.is_empty() {
-            return Err("Nothing due. Come back later, or add more questions.".into());
-        }
-        let deck_id = (decks.len() == 1).then(|| decks[0]);
-        self.begin(
-            RunKind::Cards,
-            format!("Flashcards: {title}"),
-            deck_id,
-            &decks,
-            Questions::fixed(items),
-        )
+        let plan = desk::plan_cards(&self.store, &self.cfg, decks);
+        self.begin(plan)
     }
 
     pub fn start_endless(&mut self, deck: DeckId) -> Result<String, String> {
-        let name = self.deck_name(deck)?;
-        let pool = self
-            .store
-            .endless_pool(&[deck], Utc::now(), &mut self.rng)
-            .map_err(|e| e.to_string())?;
-        if pool.is_empty() {
-            return Err("This deck has no questions to start from".into());
-        }
-        let feed = Feed::new(pool, fastrand::Rng::with_seed(self.rng.u64(..)));
-        self.begin(
-            RunKind::Endless,
-            format!("Endless: {name}"),
-            Some(deck),
-            &[deck],
-            Questions::Stream(Box::new(feed)),
-        )
-    }
-
-    fn deck_name(&self, deck: DeckId) -> Result<String, String> {
-        match self.store.deck(deck) {
-            Ok(Some(d)) => Ok(d.name),
-            Ok(None) => Err("No such deck".into()),
-            Err(e) => Err(e.to_string()),
-        }
+        let plan = desk::plan_endless(&self.store, &mut self.rng, deck);
+        self.begin(plan)
     }
 
     /// Ask the model for new questions for a deck, with no session waiting for them.
@@ -492,10 +320,12 @@ impl Inner {
         deck: DeckId,
         misses: Vec<ItemDraft>,
     ) -> Result<(), String> {
-        let count = self.cfg.generation.count;
-        if count == 0 {
-            return Err("Question generation is off (set \"Questions per test\" above 0)".into());
-        }
+        // Asking for more questions by hand works even when automatic writing
+        // is turned off in the config file.
+        let count = match self.cfg.generation.count {
+            0 => 5,
+            n => n,
+        };
         request_generation(
             &self.store,
             &mut self.jobs,
@@ -565,6 +395,7 @@ impl Inner {
     fn settle(&mut self, id: &str, signal: Signal) -> Outcome {
         match signal {
             Signal::Continue => Outcome::Stay,
+            Signal::Edit(item) => Outcome::Edit(item),
             // The page asked the learner before sending "end".
             Signal::Finish | Signal::ConfirmEnd => self.finish_run(id),
             Signal::Leave => {
@@ -587,57 +418,23 @@ impl Inner {
             return Outcome::Stay;
         };
         let deck_id = run.deck_id;
-        let (improvement, generated_kept) = (run.improvement(), run.generated_kept());
-        let summary = self.store.finish_session(run.session, Utc::now());
-        let missed = match &improvement {
-            Some(imp) => self.store.items_by_ids(&imp.still_wrong),
-            None => self.store.missed_items(run.session),
-        };
-        let (summary, missed) = match (summary, missed) {
-            (Ok(s), Ok(m)) => (s, m),
-            (Err(e), _) => {
-                self.notify(e.to_string(), true);
-                return Outcome::Leave(deck_id);
+        match self.with_desk(|desk| desk.finish(&run)) {
+            Ok(Some(results)) => {
+                self.sessions.insert(
+                    id.to_string(),
+                    Entry {
+                        session: Session::Done(Box::new(results)),
+                        touched: Instant::now(),
+                    },
+                );
+                Outcome::Results
             }
-            (_, Err(e)) => {
-                self.notify(e.to_string(), true);
-                return Outcome::Leave(deck_id);
+            Ok(None) => Outcome::Leave(deck_id),
+            Err(e) => {
+                self.notify(e, true);
+                Outcome::Leave(deck_id)
             }
-        };
-        if run.answered() == 0 {
-            return Outcome::Leave(deck_id);
         }
-        let count = self.cfg.generation.count;
-        let generating = match deck_id {
-            Some(deck) if run.kind.generates_when_finished() && count > 0 => {
-                let misses = missed.iter().map(|i| i.draft.clone()).collect();
-                match self.generate_for_deck(deck, misses) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        self.notify(e, true);
-                        false
-                    }
-                }
-            }
-            _ => false,
-        };
-        self.sessions.insert(
-            id.to_string(),
-            Entry {
-                session: Session::Done(Box::new(Results {
-                    title: run.title.clone(),
-                    kind: run.kind,
-                    summary,
-                    missed,
-                    deck_id,
-                    generating,
-                    improvement,
-                    generated_kept,
-                })),
-                touched: Instant::now(),
-            },
-        );
-        Outcome::Results
     }
 
     // ------------------------------------------------------------- replies
@@ -653,14 +450,7 @@ impl Inner {
             let Some(job) = job else { return };
             self.jobs.handled();
             match job {
-                JobResult::Generated {
-                    deck,
-                    deck_name,
-                    report,
-                    notes,
-                    ask,
-                    replacing,
-                } => self.on_generated(deck, deck_name, report, notes, ask, replacing),
+                JobResult::Generated { done, ask } => self.on_generated(done, ask),
                 // Notes are read while the request waits, so this is never queued.
                 JobResult::Extracted { .. } => {}
                 JobResult::Judged { ask, verdict } => {
@@ -686,115 +476,45 @@ impl Inner {
         })
     }
 
-    fn on_generated(
-        &mut self,
-        deck: DeckId,
-        deck_name: String,
-        report: Result<Report, String>,
-        notes: Vec<Option<NoteId>>,
-        ask: Option<Ask>,
-        replacing: Vec<ItemId>,
-    ) {
-        for e in self.sessions.values_mut() {
-            if let Session::Done(r) = &mut e.session {
-                r.generating = false;
-            }
-        }
+    fn on_generated(&mut self, done: Generation, ask: Option<Ask>) {
         let live = ask.and_then(|a| self.asker(&a));
-        match (report, live) {
-            (Err(e), Some(id)) => {
-                self.with_run(&id, |run, env| run.generation_failed(&e, env));
-            }
-            (Err(e), None) if !replacing.is_empty() => self.notify(
-                format!(
-                    "Couldn't write new questions, so your deck is unchanged. {}",
-                    meno_core::friendly::from_text_or_self(&e)
-                ),
-                true,
-            ),
-            (Err(e), None) => self.notify(
-                format!(
-                    "Couldn't write questions: {}",
-                    meno_core::friendly::from_text_or_self(&e)
-                ),
-                true,
-            ),
-            (Ok(report), Some(id)) => {
-                let added = self.insert_generated(deck, &report.accepted, &notes);
+        let settled = settle(&mut self.store, done, live.is_some());
+        match (settled.outcome, live) {
+            (Delivery::ForRun(added), Some(id)) => {
                 if let Some(signal) =
                     self.with_run(&id, |run, env| run.generation_arrived(added, env))
                 {
                     self.settle(&id, signal);
                 }
             }
-            (Ok(report), None) => {
-                if !replacing.is_empty() && report.accepted.is_empty() {
-                    // Nothing to replace them with: keep what the deck has.
-                    self.notify(
-                        "Couldn't write new questions, so your deck is unchanged".to_string(),
-                        true,
-                    );
-                    return;
-                }
-                let added = self.insert_generated(deck, &report.accepted, &notes);
-                if replacing.is_empty() {
-                    self.notify(
-                        format!("Added {} questions to \"{deck_name}\"", added.len()),
-                        false,
-                    );
-                } else {
-                    // The new ones are stored first, so a failure here loses nothing.
-                    let removed = match self.store.delete_unflagged_items(&replacing) {
-                        Ok(n) => n,
-                        Err(e) => {
-                            self.notify(e.to_string(), true);
-                            0
-                        }
-                    };
-                    self.notify(
-                        format!(
-                            "Rebuilt \"{deck_name}\": {removed} questions replaced with {} new ones",
-                            added.len()
-                        ),
-                        false,
-                    );
-                }
+            (Delivery::RunFailed(e), Some(id)) => {
+                self.with_run(&id, |run, env| run.generation_failed(&e, env));
             }
+            (Delivery::Told { message, error }, _) => self.notify(message, error),
+            // A run is only "live" when it is Some, and the other outcomes
+            // are only produced for a live run.
+            (_, None) => {}
         }
-    }
-
-    fn insert_generated(
-        &mut self,
-        deck: DeckId,
-        accepted: &[ItemDraft],
-        notes: &[Option<NoteId>],
-    ) -> Vec<Item> {
-        let mut added = Vec::new();
-        for (i, draft) in accepted.iter().enumerate() {
-            let note = notes.get(i).copied().flatten();
-            match self.store.add_item(deck, draft, Source::Ai).and_then(|id| {
-                self.store.link_item_to_note(id, note)?;
-                self.store.item(id)
-            }) {
-                Ok(Some(item)) => added.push(item),
-                Ok(None) => {}
-                Err(e) => self.notify(e.to_string(), true),
-            }
+        if settled.save_failed {
+            self.notify(meno_core::friendly::SAVE_FAILED, true);
         }
-        added
     }
 
     fn on_connection(&mut self, result: Result<Vec<String>, String>) {
-        self.conn_status = Some(meno_core::friendly::connection_result(
-            &result,
-            &self.cfg.llm.model,
-        ));
+        let outcome = meno_core::friendly::connection_result(&result, &self.cfg.llm.model);
+        self.conn_status = Some(
+            outcome
+                .clone()
+                .err()
+                .unwrap_or_else(|| "Connected ✓".into()),
+        );
+        self.model_problem = outcome.err();
     }
 
     /// Whether a session's page needs to keep asking for updates, and how often.
     pub fn poll_ms(&self, id: &str) -> Option<u32> {
         match self.session(id)? {
-            Session::Done(r) => r.generating.then_some(1000),
+            Session::Done(_) => None,
             Session::Run(run) => match &run.phase {
                 Phase::Waiting => Some(1000),
                 Phase::Active(a) => match &a.step {
@@ -849,9 +569,7 @@ impl Shared {
 
 /// What happened to a batch of uploaded notes.
 pub struct NotesReport {
-    pub added: usize,
-    pub failed: Vec<String>,
-    pub warnings: Vec<String>,
+    pub notes: Report,
     /// Image notes are waiting for the user to check them.
     pub review: bool,
 }
@@ -884,9 +602,9 @@ impl Inner {
             .map_err(|e| e.to_string())?;
         let first = Some(self.cfg.generation.first_batch);
         let report = self.take_notes(deck, files, first);
-        if report.added == 0 && !report.review {
+        if report.notes.added == 0 && !report.review {
             let _ = self.store.delete_deck(deck);
-            return Err(report.failed.join("; "));
+            return Err(report.notes.failed.join("; "));
         }
         Ok((deck, report))
     }
@@ -901,63 +619,54 @@ impl Inner {
     ) -> NotesReport {
         let kit = ingest::ReaderKit::new(&self.cfg, self.vision());
         let batch = ingest::extract_all(&files, &kit.readers());
-        let added = ingest::store_batch(&mut self.store, deck, batch);
-        let review = !added.to_confirm.is_empty();
+        let (intake, report) = Intake::add(&mut self.store, deck, batch, first_batch);
+        let review = intake.current().is_some();
         if review {
-            self.pending_notes = Some(PendingNotes {
-                deck,
-                notes: added.to_confirm,
-                first_batch,
-            });
+            self.pending_notes = Some(intake);
         } else {
-            self.write_first_batch(deck, first_batch);
+            self.write_first_batch(intake);
         }
         NotesReport {
-            added: added.stored.len(),
-            failed: added.failed,
-            warnings: added.warnings,
+            notes: report,
             review,
         }
     }
 
     /// Keep the image notes at these positions, drop the rest, and move on.
     pub fn finish_note_review(&mut self, keep: &[usize]) -> Option<DeckId> {
-        let pending = self.pending_notes.take()?;
-        let mut kept = 0;
-        for (i, note) in pending.notes.iter().enumerate() {
-            if keep.contains(&i) {
-                match ingest::add_note(&mut self.store, pending.deck, note) {
-                    Ok(_) => kept += 1,
-                    Err(e) => self.notify(e.to_string(), true),
-                }
+        let mut intake = self.pending_notes.take()?;
+        let deck = intake.deck();
+        let mut position = 0;
+        while intake.current().is_some() {
+            if let Err(e) = intake.decide(&mut self.store, keep.contains(&position)) {
+                self.notify(e, true);
             }
+            position += 1;
         }
-        if kept == 0 && pending.first_batch.is_some() {
-            let has = self
-                .store
-                .notes(pending.deck)
-                .map(|n| !n.is_empty())
-                .unwrap_or(false);
-            if !has {
-                self.notify("No notes were kept, so no questions were written", true);
-                return Some(pending.deck);
-            }
+        if !self.write_first_batch(intake) {
+            self.notify("No notes were kept, so no questions were written", true);
         }
-        self.write_first_batch(pending.deck, pending.first_batch);
-        Some(pending.deck)
+        Some(deck)
     }
 
-    fn write_first_batch(&mut self, deck: DeckId, count: Option<usize>) {
-        let Some(count) = count else { return };
-        let has_notes = self
-            .store
-            .notes(deck)
-            .map(|n| !n.is_empty())
-            .unwrap_or(false);
-        if !has_notes {
-            return;
+    /// Write the first questions if the intake asks for them. Returns false
+    /// when they were wanted but there were no notes to write them from.
+    fn write_first_batch(&mut self, intake: Intake) -> bool {
+        let deck = intake.deck();
+        match intake.finish(&self.store) {
+            Next::Nothing => true,
+            Next::NoNotes => false,
+            Next::Write(count) => {
+                if let Err(e) = self.generate_from_notes(deck, count) {
+                    self.notify(e, true);
+                }
+                true
+            }
         }
-        let made = request_generation(
+    }
+
+    fn generate_from_notes(&mut self, deck: DeckId, count: usize) -> Result<(), String> {
+        request_generation(
             &self.store,
             &mut self.jobs,
             &self.llm,
@@ -968,9 +677,6 @@ impl Inner {
                 count,
                 ask: None,
             },
-        );
-        if let Err(e) = made {
-            self.notify(e, true);
-        }
+        )
     }
 }

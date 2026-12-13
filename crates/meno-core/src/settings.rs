@@ -38,12 +38,8 @@ pub struct Setting {
     pub section: &'static str,
     pub label: &'static str,
     pub help: &'static str,
-    /// On/off: Enter flips it instead of opening an editor.
-    pub toggle: bool,
     /// Shown masked.
     pub secret: bool,
-    /// Folded away behind "Advanced" until asked for.
-    pub advanced: bool,
     /// Chosen by ticking options in a list rather than typed.
     pub picks: Option<Picks>,
     get: Getter,
@@ -51,6 +47,18 @@ pub struct Setting {
 }
 
 impl Setting {
+    /// A stable name for this setting in a form, from its label, so a form
+    /// keeps working when settings are added or reordered.
+    pub fn key(&self) -> String {
+        let slug: String = self
+            .label
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        format!("set-{}", slug.trim_matches('-'))
+    }
+
     pub fn get(&self, c: &Config) -> String {
         (self.get)(c)
     }
@@ -97,9 +105,7 @@ fn text(
         section: "",
         label,
         help,
-        toggle: false,
         secret: false,
-        advanced: false,
         picks: None,
         get: Box::new(move |c| get(c).to_string()),
         set: Box::new(move |c, s| {
@@ -123,9 +129,7 @@ where
         section: "",
         label,
         help,
-        toggle: false,
         secret: false,
-        advanced: false,
         picks: None,
         get: Box::new(move |c| get(c).to_string()),
         set: Box::new(move |c, s| {
@@ -136,29 +140,6 @@ where
                 return Err(format!("{label} must be between {lo} and {hi}"));
             }
             set(c, v);
-            Ok(())
-        }),
-    }
-}
-
-fn toggle(
-    label: &'static str,
-    help: &'static str,
-    get: fn(&Config) -> bool,
-    set: fn(&mut Config, bool),
-) -> Setting {
-    Setting {
-        section: "",
-        label,
-        help,
-        toggle: true,
-        secret: false,
-        advanced: false,
-        picks: None,
-        get: Box::new(move |c| if get(c) { "yes" } else { "no" }.into()),
-        set: Box::new(move |c, _| {
-            let flipped = !get(c);
-            set(c, flipped);
             Ok(())
         }),
     }
@@ -217,17 +198,6 @@ fn group(section: &'static str, items: Vec<Setting>) -> Vec<Setting> {
         .collect()
 }
 
-/// Mark every setting in `items` as advanced (folded away until asked for).
-fn advanced(items: Vec<Setting>) -> Vec<Setting> {
-    items
-        .into_iter()
-        .map(|s| Setting {
-            advanced: true,
-            ..s
-        })
-        .collect()
-}
-
 /// A whole-seconds view of a setting stored in milliseconds.
 fn seconds(
     label: &'static str,
@@ -260,8 +230,10 @@ fn seconds(
     }
 }
 
-/// Basic settings come first, in the order people need them; the advanced
-/// ones follow and stay folded away until asked for.
+/// The settings, in the order people need them. Only what a person actually
+/// changes is here; the tuning knobs (retention, the quality bar, token budgets,
+/// OCR internals, and so on) live in the config file and are listed in
+/// docs/configuration.md.
 static ALL: LazyLock<Vec<Setting>> = LazyLock::new(|| {
     let mut all = Vec::new();
     all.extend(group(
@@ -319,143 +291,76 @@ static ALL: LazyLock<Vec<Setting>> = LazyLock::new(|| {
                 |c| c.study.endless_auto_advance_ms,
                 |c, v| c.study.endless_auto_advance_ms = v,
             ),
-            toggle(
-                "Ask how sure you are",
-                "rate your confidence before seeing the result (tests only)",
-                |c| c.study.ask_confidence,
-                |c, v| c.study.ask_confidence = v,
-            ),
         ],
     ));
-    all.extend(advanced(group(
-        "Studying (advanced)",
-        vec![
-            number(
-                "Target retention",
-                "0.70-0.99; higher means more frequent reviews",
-                (0.7, 0.99),
-                |c| c.study.retention,
-                |c, v| c.study.retention = v,
-            ),
-            number(
-                "New cards per deck",
-                "introduced per flashcard session",
-                (0, 500),
-                |c| c.study.new_per_deck,
-                |c, v| c.study.new_per_deck = v,
-            ),
-            toggle(
-                "Interleave decks",
-                "mix decks in flashcard sessions",
-                |c| c.study.interleave,
-                |c, v| c.study.interleave = v,
-            ),
-            number(
-                "Test length",
-                "questions per test",
-                (1, 500),
-                |c| c.study.test_length,
-                |c, v| c.study.test_length = v,
-            ),
-            number(
-                "Questions per test",
-                "new questions written after each test; 0 turns it off",
-                (0, 50),
-                |c| c.generation.count,
-                |c, v| c.generation.count = v,
-            ),
-            number(
-                "Question quality bar",
-                "1-5; a new question must score at least this on every check",
-                (1, 5),
-                |c| c.generation.min_score,
-                |c, v| c.generation.min_score = v,
-            ),
-            number(
-                "Duplicate threshold",
-                "0-1; how alike two questions must be to count as the same",
-                (0.1, 1.0),
-                |c| c.generation.duplicate_threshold,
-                |c, v| c.generation.duplicate_threshold = v,
-            ),
-        ],
-    )));
-    all.extend(advanced(group(
-        "AI model (advanced)",
-        vec![
-            text(
-                "API key variable",
-                "name of an environment variable holding the key",
-                |c| &c.llm.api_key_env,
-                |c, v| c.llm.api_key_env = v,
-            ),
-            number(
-                "Temperature",
-                "0.0 to 2.0",
-                (0.0, 2.0),
-                |c| c.llm.temperature,
-                |c, v| c.llm.temperature = v,
-            ),
-            number(
-                "Max tokens",
-                "reply budget; raise for reasoning models",
-                (16, 200_000),
-                |c| c.llm.max_tokens,
-                |c, v| c.llm.max_tokens = v,
-            ),
-            text(
-                "Reasoning effort",
-                "none, low, medium or high; blank to leave unset",
-                |c| &c.llm.reasoning_effort,
-                |c, v| c.llm.reasoning_effort = v,
-            ),
-            number(
-                "Timeout (s)",
-                "how long to wait for each reply",
-                (1, 3600),
-                |c| c.llm.timeout_secs,
-                |c, v| c.llm.timeout_secs = v,
-            ),
-        ],
-    )));
-    all.extend(advanced(group(
-        "Reading notes (advanced)",
-        vec![
-            text(
-                "Text recognition program",
-                "reads scanned pages quickly; blank turns it off",
-                |c| &c.ocr.command,
-                |c, v| c.ocr.command = v,
-            ),
-            number(
-                "Recognition confidence",
-                "pages read below this (0-100) go to the image model",
-                (0.0, 100.0),
-                |c| c.ocr.min_confidence,
-                |c, v| c.ocr.min_confidence = v,
-            ),
-            number(
-                "Image requests at once",
-                "1 unless your server handles several requests in parallel",
-                (1, 16),
-                |c| c.llm.vision_parallel,
-                |c, v| c.llm.vision_parallel = v,
-            ),
-            number(
-                "Image pages per file",
-                "most pages of one file sent to the image model; the rest keep their recognised text",
-                (0, 1000),
-                |c| c.ocr.vision_pages,
-                |c, v| c.ocr.vision_pages = v,
-            ),
-        ],
-    )));
     all
 });
 
 /// Every setting, in display order, grouped by section.
 pub fn all() -> &'static [Setting] {
     &ALL
+}
+
+/// Apply a submitted form to `cfg`: each field is named by [`Setting::key`].
+/// A field the form did not send is left as it is, a blank secret keeps the
+/// current one, a ticked list arrives as repeated values (with an empty one
+/// that says the list was on the form).
+/// Returns what was wrong; on any error `cfg` may be partly changed, so apply
+/// to a copy.
+pub fn apply_posted(cfg: &mut Config, fields: &[(String, String)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for setting in all() {
+        let key = setting.key();
+        let sent = || fields.iter().filter(|(k, _)| *k == key);
+        let result = if setting.picks.is_some() {
+            if sent().next().is_none() {
+                continue;
+            }
+            let ticked: Vec<String> = sent()
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty())
+                .collect();
+            setting.set_picked(cfg, &ticked)
+        } else {
+            let Some((_, given)) = fields.iter().rev().find(|(k, _)| *k == key) else {
+                continue;
+            };
+            if setting.secret && given.is_empty() {
+                continue;
+            }
+            setting.set(cfg, given)
+        };
+        if let Err(e) = result {
+            errors.push(e);
+        }
+    }
+    errors
+}
+
+/// What became of writing the settings to disk.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Saved {
+    Written,
+    /// The config file is a symlink (managed by Nix or Home Manager, into a
+    /// read-only store): the change lasts for this session only.
+    SessionOnly,
+    /// There is no config file to write (tests, or none chosen).
+    NoFile,
+    Failed(String),
+}
+
+/// Write `cfg` to `path`, unless that file is managed elsewhere.
+pub fn save(cfg: &Config, path: Option<&std::path::Path>) -> Saved {
+    let Some(path) = path else {
+        return Saved::NoFile;
+    };
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Saved::SessionOnly;
+    }
+    match cfg.save(path) {
+        Ok(()) => Saved::Written,
+        Err(e) => Saved::Failed(e.to_string()),
+    }
 }
 
 /// The OCR languages to tick: those Tesseract has, with the chosen ones on.
@@ -513,6 +418,56 @@ mod tests {
 
     fn setting() -> &'static Setting {
         all().iter().find(|s| s.label == "OCR languages").unwrap()
+    }
+
+    fn posted(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_posted_form_changes_what_it_sends_and_keeps_the_rest() {
+        let mut c = Config::default();
+        c.llm.api_key = "secret".into();
+        let errors = apply_posted(
+            &mut c,
+            &posted(&[
+                ("set-model", "m2"),
+                ("set-api-key", ""),
+                ("set-questions-to-write-at-first", "30"),
+            ]),
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(c.llm.model, "m2");
+        assert_eq!(c.llm.api_key, "secret", "a blank secret is kept");
+        assert_eq!(c.generation.first_batch, 30);
+        let errors = apply_posted(&mut c, &posted(&[("set-server-url", "ftp://x")]));
+        assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn a_symlinked_config_is_session_only_and_none_is_no_file() {
+        let dir = std::env::temp_dir().join(format!("meno-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("real.toml");
+        std::fs::write(&target, "").unwrap();
+        let link = dir.join("config.toml");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let c = Config::default();
+        assert_eq!(save(&c, Some(&link)), Saved::SessionOnly);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
+        assert_eq!(save(&c, Some(&dir.join("new.toml"))), Saved::Written);
+        assert_eq!(save(&c, None), Saved::NoFile);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn every_setting_has_its_own_stable_form_key() {
+        let keys: std::collections::HashSet<String> = all().iter().map(|s| s.key()).collect();
+        assert_eq!(keys.len(), all().len());
+        assert!(keys.contains("set-server-url"));
     }
 
     #[test]

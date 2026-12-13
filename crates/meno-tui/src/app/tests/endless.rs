@@ -22,6 +22,16 @@ fn start(n: usize, gen: usize, replies: Vec<&'static str>) -> TestApp {
     t
 }
 
+/// Delete the question on screen the way a person would: answer it, then `d` twice.
+fn delete_the_question(t: &mut TestApp) {
+    t.app.cfg.study.endless_auto_advance_ms = 0; // so the feedback waits for the keys
+    let answer = t.right_answer();
+    t.type_str(&answer);
+    t.enter();
+    t.key('d');
+    t.key('d');
+}
+
 // ------------------------------------------------------------------ the stream
 
 #[test]
@@ -59,29 +69,16 @@ fn a_missed_question_comes_back_until_it_is_answered_correctly() {
 }
 
 #[test]
-fn flagging_a_question_stops_it_coming_back_even_as_a_retry() {
+fn deleting_a_question_stops_it_coming_back_even_as_a_retry() {
     let mut t = start(3, 0, vec![]);
     let first = t.prompt();
     t.type_str("zzz");
     t.enter();
-    t.key('x'); // wrong answers wait, so keys work: flag it from the feedback screen
-    t.enter();
+    t.key('d'); // wrong answers wait, so keys work: delete it from the feedback screen
+    t.key('d');
     for _ in 0..9 {
         assert_ne!(t.prompt(), first);
         t.answer(true);
-    }
-}
-
-#[test]
-fn ctrl_f_flags_and_skips_a_question_without_recording_an_answer() {
-    let mut t = start(2, 0, vec![]);
-    t.ctrl('f');
-    assert_eq!(t.recorded(), 0, "a broken question is not held against you");
-    assert_eq!(t.prompt(), "q2?", "it moved straight on");
-    assert!(t.app.store.items(1).unwrap()[0].flagged);
-    for _ in 0..4 {
-        t.answer(true);
-        assert_eq!(t.prompt(), "q2?", "and it never comes back");
     }
 }
 
@@ -96,8 +93,8 @@ fn an_empty_deck_cannot_start_a_session() {
     t.app.store.import_deck(&empty).unwrap();
     t.app.show_library(0).unwrap();
     t.key('n');
-    assert_eq!(t.screen_name(), "library");
-    assert!(t.status_is_error());
+    // Nothing to study: the deck opens instead, where notes can be added.
+    assert_eq!(t.screen_name(), "deck");
 }
 
 // -------------------------------------------------------------- ending and score
@@ -259,7 +256,7 @@ fn when_the_deck_runs_dry_it_waits_for_generated_questions_then_carries_on() {
     let gen = r#"[{"type":"short","question":"Fresh one?","answers":["f1"]}]"#;
     let mut t = start(1, 1, vec!["[]", gen, GOOD]);
     t.job(); // an empty batch: the run backs off
-    t.ctrl('f'); // flag the only question: nothing is left to ask
+    delete_the_question(&mut t);
     assert!(t.waiting());
     assert!(t.text().contains("Writing more questions"), "{}", t.text());
     t.key('q'); // typing does nothing while waiting
@@ -283,7 +280,7 @@ fn when_the_deck_runs_dry_it_waits_for_generated_questions_then_carries_on() {
 fn a_run_stuck_waiting_with_the_model_down_retries_slowly_and_does_not_hammer_it() {
     let mut t = start(1, 1, vec![]); // every model call fails
     t.job();
-    t.ctrl('f');
+    delete_the_question(&mut t);
     assert!(t.waiting());
     for _ in 0..3 {
         t.tick(0);
@@ -301,7 +298,7 @@ fn a_run_stuck_waiting_with_the_model_down_retries_slowly_and_does_not_hammer_it
 #[test]
 fn a_run_with_nothing_left_to_ask_and_generation_off_ends_instead_of_waiting_forever() {
     let mut t = start(1, 0, vec![]);
-    t.ctrl('f'); // flag the only question; no model to write more
+    delete_the_question(&mut t);
     assert_ne!(
         t.screen_name(),
         "run",
@@ -371,7 +368,8 @@ fn keys_do_nothing_while_a_correct_answer_is_about_to_move_on() {
         KeyCode::Enter,
         KeyCode::Char(' '),
         KeyCode::Char('n'),
-        KeyCode::Char('x'),
+        KeyCode::Char('d'),
+        KeyCode::Char('d'),
     ] {
         t.code(c);
     }
@@ -380,7 +378,10 @@ fn keys_do_nothing_while_a_correct_answer_is_about_to_move_on() {
         Some(true),
         "`n` did not mark the correct answer wrong"
     );
-    assert!(!t.item().flagged, "`x` did not flag it");
+    assert!(
+        t.app.store.item(t.item().id).unwrap().is_some(),
+        "`d` did not delete it"
+    );
     assert_eq!(
         t.recorded(),
         0,
@@ -455,8 +456,12 @@ fn with_auto_advance_off_enter_moves_on_and_keys_work() {
     let mut t = with_pause(TWO, 0);
     t.type_str("a1");
     t.enter();
-    t.key('x');
-    assert!(t.item().flagged, "keys work when nothing auto-advances");
+    t.key('d');
+    assert!(
+        t.status_text().contains("again"),
+        "keys work when nothing auto-advances"
+    );
+    t.key('x'); // any other key cancels the delete
     t.enter();
     assert_eq!(t.prompt(), "q2?");
 }
