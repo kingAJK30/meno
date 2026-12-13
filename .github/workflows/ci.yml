@@ -31,10 +31,11 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout
-      - uses: rustsec/audit-check
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          tool: cargo-audit
+      - run: cargo audit
 
   nix:
     runs-on: ubuntu-latest
