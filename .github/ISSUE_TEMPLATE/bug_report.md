@@ -10,6 +10,6 @@ labels: needs-triage
 1.
 
 **Environment**
-- Front-end: terminal (`meno`) / browser (`meno-web`)
+- Front-end: terminal (`meno`) / browser (`meno web`)
 - OS and how you installed Meno (Nix, Cargo, Docker):
 - Model server and model (if it involves generation or grading):

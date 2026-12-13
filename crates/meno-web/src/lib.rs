@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod routes;
+pub mod serve;
 pub mod state;
 pub mod view;
 
@@ -11,4 +12,5 @@ mod tests;
 
 pub use auth::Guard;
 pub use routes::router;
+pub use serve::{run, WebArgs};
 pub use state::{default_factory, Factory, Inner, Shared};

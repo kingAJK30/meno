@@ -3,8 +3,7 @@
 #   irm https://raw.githubusercontent.com/kingAJK30/meno/main/install.ps1 | iex
 #
 # It downloads the Windows build from the GitHub release, checks its SHA-256
-# checksum, and puts meno.exe (the terminal app) and meno-web.exe (the browser
-# version) in %LOCALAPPDATA%\Programs\meno, which it adds to your PATH (for you
+# checksum, and puts meno.exe (the terminal app; `meno web` is the browser version) in %LOCALAPPDATA%\Programs\meno, which it adds to your PATH (for you
 # only). It does not need administrator rights and changes nothing else.
 #
 # To choose a version or a folder, set these first (in the same window):
@@ -102,14 +101,10 @@ try {
 
     Expand-Archive -Path $zip -DestinationPath $Tmp -Force
     $src = Join-Path $Tmp "meno-$Version-$Target"
-    foreach ($exe in 'meno.exe', 'meno-web.exe') {
-        if (-not (Test-Path (Join-Path $src $exe))) { Fail "the download did not contain $exe." }
-    }
+    if (-not (Test-Path (Join-Path $src "meno.exe"))) { Fail "the download did not contain meno.exe." }
     New-Item -ItemType Directory -Path $Dir -Force | Out-Null
-    foreach ($exe in 'meno.exe', 'meno-web.exe') {
-        try { Copy-Item -Path (Join-Path $src $exe) -Destination (Join-Path $Dir $exe) -Force }
-        catch { Fail "couldn't write $exe to $Dir. Is Meno running? Close it and try again." }
-    }
+    try { Copy-Item -Path (Join-Path $src "meno.exe") -Destination (Join-Path $Dir "meno.exe") -Force }
+    catch { Fail "couldn't write meno.exe to $Dir. Is Meno running? Close it and try again." }
 } finally {
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
 }
@@ -137,7 +132,7 @@ if ($changedPath) { Write-Host "Added $Dir to your PATH. Open a new terminal win
 Write-Host ''
 Write-Host 'Next:'
 Write-Host '  meno          open the app (press ? for the keys)'
-Write-Host '  meno-web      the same in your browser'
+Write-Host '  meno web      the same in your browser'
 Write-Host ''
 Write-Host 'To write questions from your notes Meno needs an AI model. The easiest is Ollama:'
 Write-Host '  https://ollama.com   then:  ollama pull qwen3:8b'

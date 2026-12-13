@@ -48,7 +48,7 @@ pub fn library_problem(path: &Path, e: &StoreError) -> String {
             )
         }
         (_, Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)) => format!(
-            "{shown} is in use by another program. Is Meno (or meno-web) already running?"
+            "{shown} is in use by another program. Is Meno (or meno web) already running?"
         ),
         (_, Some(ErrorCode::DiskFull)) => format!(
             "There is no room on the disk to open {shown}. Free some space and try again."

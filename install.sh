@@ -4,17 +4,17 @@
 #   curl -fsSL https://raw.githubusercontent.com/kingAJK30/meno/main/install.sh | sh
 #
 # It downloads the build for this machine from the GitHub release, checks its
-# SHA-256 checksum, and puts `meno` (the terminal app) and `meno-web` (the
-# browser version) in ~/.local/bin. Nothing else on the machine is touched, and
-# it never asks for sudo.
+# SHA-256 checksum, and puts `meno` in ~/.local/bin (the terminal app; `meno web`
+# is the browser version). Nothing else on the machine is touched, and it never
+# asks for sudo.
 #
 # Options (or the environment variable in brackets):
 #   --version vX.Y.Z   install that release                       [MENO_VERSION]
 #   --pre              the newest release even if it is a pre-release
-#   --dir DIR          where to put the programs (default ~/.local/bin) [MENO_INSTALL_DIR]
+#   --dir DIR          where to put the program (default ~/.local/bin) [MENO_INSTALL_DIR]
 #   --help
 #
-# To remove Meno: delete the two programs, and (if you want your decks gone too)
+# To remove Meno: delete the program, and (if you want your decks gone too)
 # the folders printed by `meno paths`.
 
 set -eu
@@ -40,11 +40,11 @@ Install Meno on Linux or macOS.
 Options (pass them after `sh -s --` when piping):
   --version vX.Y.Z   install that release                    (env MENO_VERSION)
   --pre              the newest release, even if it is a pre-release
-  --dir DIR          where to put the programs, default ~/.local/bin (env MENO_INSTALL_DIR)
+  --dir DIR          where to put the program, default ~/.local/bin (env MENO_INSTALL_DIR)
   --help             this text
 
 It checks the download against the release's SHA-256 checksums and never asks
-for sudo. To remove Meno, delete the two programs it installed; "meno paths"
+for sudo. To remove Meno, delete the program it installed; "meno paths"
 shows where your decks and settings are kept.
 HELP
 }
@@ -175,18 +175,16 @@ fi
 
 tar -xzf "$tmp/$archive" -C "$tmp"
 src="$tmp/meno-$version-$target"
-[ -f "$src/meno" ] && [ -f "$src/meno-web" ] || fail "the download did not contain the programs I expected."
+[ -f "$src/meno" ] || fail "the download did not contain the program I expected."
 
 mkdir -p "$dir" || fail "couldn't create $dir (use --dir to choose another place)."
-for program in meno meno-web; do
-  cp "$src/$program" "$dir/$program.new"
-  chmod 755 "$dir/$program.new"
-  mv -f "$dir/$program.new" "$dir/$program"
-done
+cp "$src/meno" "$dir/meno.new"
+chmod 755 "$dir/meno.new"
+mv -f "$dir/meno.new" "$dir/meno"
 # A file fetched by a browser carries a "from the internet" mark that macOS
 # blocks; one fetched here does not, but clear it in case.
 if [ "$(uname -s)" = "Darwin" ]; then
-  xattr -d com.apple.quarantine "$dir/meno" "$dir/meno-web" 2>/dev/null || true
+  xattr -d com.apple.quarantine "$dir/meno" 2>/dev/null || true
 fi
 
 say ""
@@ -208,7 +206,7 @@ esac
 say ""
 say "Next:"
 say "  meno          open the app (press ? for the keys)"
-say "  meno-web      the same in your browser"
+say "  meno web      the same in your browser"
 say ""
 say "To write questions from your notes Meno needs an AI model. The easiest is Ollama:"
 say "  https://ollama.com   then:  ollama pull qwen3:8b"

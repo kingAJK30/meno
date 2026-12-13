@@ -93,6 +93,8 @@ enum Cmd {
     List,
     /// Print the config and database locations.
     Paths,
+    /// Open Meno in your browser instead of the terminal.
+    Web(meno_web::WebArgs),
 }
 
 #[derive(Subcommand)]
@@ -123,6 +125,11 @@ fn main() -> Result<()> {
             db_path.display()
         );
         return Ok(());
+    }
+
+    if let Some(Cmd::Web(args)) = cli.command {
+        // The server opens the library itself.
+        return meno_web::run(args, Some(config_path), Some(db_path));
     }
 
     let cfg = Config::load(&config_path)
@@ -166,7 +173,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Some(Cmd::Paths) => unreachable!(),
+        Some(Cmd::Paths | Cmd::Web(_)) => unreachable!(),
         None => run_tui(store, cfg, config_path),
     }
 }

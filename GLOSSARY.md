@@ -28,5 +28,5 @@
 - **Deck archive**: the `.meno` file: a zip with a versioned JSON manifest and the text of each note. It holds a whole deck and is how a deck is exported, backed up and shared.
 - **Progress**: a deck's memory states and review history. Included in an archive by default; left out when exporting to share.
 - **Input**: a front-end-neutral key event (`KeyEvent` in `meno-core::input`). The terminal converts crossterm keys to it once; the web front-end builds the same events from form posts, so a run cannot tell which front-end drives it.
-- **Web session**: a study run held on the `meno-web` server and addressed by a random id in the page's URL. Not a login session: sign-in is a separate cookie holding the access token.
-- **Access token**: the shared secret `meno-web` requires when it listens beyond loopback.
+- **Web session**: a study run held on the `meno web` server and addressed by a random id in the page's URL. Not a login session: sign-in is a separate cookie holding the access token.
+- **Access token**: the shared secret `meno web` requires when it listens beyond loopback.
