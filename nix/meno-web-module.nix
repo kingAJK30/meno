@@ -23,9 +23,9 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.meno-web;
-      defaultText = lib.literalExpression "meno.packages.\${pkgs.stdenv.hostPlatform.system}.meno-web";
-      description = "The meno-web package to run.";
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      defaultText = lib.literalExpression "meno.packages.\${pkgs.stdenv.hostPlatform.system}.default";
+      description = "The meno package to run (it serves the web front-end with `meno web`).";
     };
 
     address = lib.mkOption {
@@ -71,7 +71,7 @@ in
       after = [ "network.target" ];
       serviceConfig = {
         ExecStart = lib.escapeShellArgs ([
-          "${cfg.package}/bin/meno-web"
+          "${cfg.package}/bin/meno" "web"
           "--bind" "${cfg.address}:${toString cfg.port}"
           "--db" "/var/lib/meno-web/meno.db"
           "--config" (if cfg.settings == { } then "/var/lib/meno-web/config.toml" else toml.generate "meno-config.toml" cfg.settings)

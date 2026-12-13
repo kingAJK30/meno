@@ -58,18 +58,10 @@
         mainProgram = "meno";
         testFlags = [ "--workspace" ];
       } // args);
-      meno-web = pkgs: args: build pkgs ({
-        pname = "meno-web";
-        crate = "meno-web";
-        description = "Web front-end for Meno, served on a local port";
-        mainProgram = "meno-web";
-        testFlags = [ "-p" "meno-web" ];
-      } // args);
     in
     {
       packages = forAll (pkgs: rec {
         meno = self.lib.mkMeno pkgs;
-        meno-web = self.lib.mkMenoWeb pkgs;
         default = meno;
       });
 
@@ -81,14 +73,13 @@
         };
         web = {
           type = "app";
-          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.meno-web}/bin/meno-web";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/meno web";
           meta.description = "Meno in the browser";
         };
       });
 
       overlays.default = final: _prev: {
         meno = self.lib.mkMeno final;
-        meno-web = self.lib.mkMenoWeb final;
       };
 
       homeModules.default = import ./nix/home-manager-module.nix self;
@@ -96,10 +87,8 @@
       nixosModules.meno-web = import ./nix/meno-web-module.nix self;
 
       lib.mkMeno = pkgs: meno pkgs { };
-      lib.mkMenoWeb = pkgs: meno-web pkgs { };
       # With other Tesseract languages: `meno.lib.mkMenoWith pkgs { ocrLanguages = [ "eng" "spa" ]; }`.
       lib.mkMenoWith = meno;
-      lib.mkMenoWebWith = meno-web;
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
@@ -110,7 +99,6 @@
 
       checks = forAll (pkgs: {
         meno = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-        meno-web = self.packages.${pkgs.stdenv.hostPlatform.system}.meno-web;
       });
 
       formatter = forAll (pkgs: pkgs.nixpkgs-fmt);

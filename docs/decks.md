@@ -65,7 +65,7 @@ Keywords are case-insensitive, and errors name the line they are on. A complete 
 
 ## Math
 
-Write TeX between dollar signs. The terminal app shows it as Unicode text and `meno-web` typesets it with KaTeX (see [`examples/maths.txt`](../examples/maths.txt)):
+Write TeX between dollar signs. The terminal app shows it as Unicode text and `meno web` typesets it with KaTeX (see [`examples/maths.txt`](../examples/maths.txt)):
 
 ```text
 Q: Solve $ax^2 + bx + c = 0$.

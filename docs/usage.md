@@ -6,7 +6,7 @@ All three study modes record into the same memory: a question's schedule does no
 
 The main way to make a deck is to give Meno your notes and let the model write the questions.
 
-1. In the library press `N` (or run `meno new "Deck name" FILE…`, or use the *New deck from your notes* form in `meno-web`).
+1. In the library press `N` (or run `meno new "Deck name" FILE…`, or use the *New deck from your notes* form in `meno web`).
 2. Name the deck, then choose your notes in the file picker. In the terminal picker `Enter` adds a file and `Ctrl-D` adds a whole folder (the highlighted one, or the one you are in); the command line accepts files and folders, and the web form accepts several files at once.
 3. Meno reads the files, stores their text, and the model writes the first batch of questions in the background (20 by default; the *First batch* setting). They pass the same quality gate as any generated question, with one extra rule: a question must be answerable from your notes, and its answer stated in them.
 
@@ -22,15 +22,15 @@ Only the extracted text is kept, not the original file. Long notes are split int
 
 On a deck that has notes, **every** kind of generation uses them: `g` on the deck and endless sessions. Add notes to any deck (including an imported one) with `a`, or use `meno notes add/list/remove`. Adding a file with the same name as an existing note replaces it.
 
-**Questions and notes side by side.** The deck screen has two halves: the questions on the left, the notes on the right (name, size and how many chunks). `Tab`, `→` or `o` move the cursor to the notes; `Tab`, `←` or `h` bring it back. In the notes half `↑↓` select and `d` deletes a note (after asking; its questions are kept). In `meno-web` the deck page has a **Questions** tab and a **Notes** tab: the Notes tab has the upload form, which takes several files at once (hold Ctrl or Shift in the file window), and the list of notes with a delete button for each.
+**Questions and notes side by side.** The deck screen has two halves: the questions on the left, the notes on the right (name, size and how many chunks). `Tab`, `→` or `o` move the cursor to the notes; `Tab`, `←` or `h` bring it back. In the notes half `↑↓` select and `d` deletes a note (after asking; its questions are kept). In `meno web` the deck page has a **Questions** tab and a **Notes** tab: the Notes tab has the upload form, which takes several files at once (hold Ctrl or Shift in the file window), and the list of notes with a delete button for each.
 
-**Write questions** (`g` on the deck; *Write questions* under *More options* in `meno-web`) is one control with two choices. *Add more* writes questions beside the ones you have. *Replace them all* throws away the deck's questions and writes a fresh set from all its notes, as many as *First batch* (20 by default). It says first how many questions it will replace and asks you to confirm, because their study history goes with them. The new questions are written first and the old ones are removed only when they arrive, so if the model is down, or the quality gate rejects every new question, nothing changes. Replacing needs notes: a deck without any is refused with a message.
+**Write questions** (`g` on the deck; *Write questions* under *More options* in `meno web`) is one control with two choices. *Add more* writes questions beside the ones you have. *Replace them all* throws away the deck's questions and writes a fresh set from all its notes, as many as *First batch* (20 by default). It says first how many questions it will replace and asks you to confirm, because their study history goes with them. The new questions are written first and the old ones are removed only when they arrive, so if the model is down, or the quality gate rejects every new question, nothing changes. Replacing needs notes: a deck without any is refused with a message.
 
 The model quality matters most here. A small local model writes plainer questions than a large one, and it will reject many of its own candidates on short notes; give it more material, or a bigger model.
 
 ## Editing a question
 
-In a deck, `Enter` on a question (the *edit* link in `meno-web`) opens it in the same text format as a deck file: `Q:` and `A:` lines, `Why:` (optional, for decks you write by hand), `Tags:`, `{{blanks}}` for fill-in, `- [x]` for the right option. Changing the answer resets that question's schedule; changing only the wording keeps it. `+` adds a new question the same way.
+In a deck, `Enter` on a question (the *edit* link in `meno web`) opens it in the same text format as a deck file: `Q:` and `A:` lines, `Why:` (optional, for decks you write by hand), `Tags:`, `{{blanks}}` for fill-in, `- [x]` for the right option. Changing the answer resets that question's schedule; changing only the wording keeps it. `+` adds a new question the same way.
 
 ## Study modes
 
@@ -40,7 +40,7 @@ Shows the questions that are due, then new ones (default 10 per deck per session
 
 ### Endless
 
-**Study is Endless.** `Enter` on a deck in the library (the *Study* button in `meno-web`) starts it; Flashcards are under the deck screen (*More options* in `meno-web`). There is no length and no confirmation between questions:
+**Study is Endless.** `Enter` on a deck in the library (the *Study* button in `meno web`) starts it; Flashcards are under the deck screen (*More options* in `meno web`). There is no length and no confirmation between questions:
 
 - Your questions come first (due, then new, then the rest), mixed with generated ones as they arrive. When you have been through everything, the deck goes round again.
 - A question you miss returns after four others, up to three more times, until you get it right.
@@ -49,7 +49,7 @@ Shows the questions that are due, then new ones (default 10 per deck per session
 - **When you are wrong**, the model reads *your* answer and says what the mistake was ("Why wrong"), using the passage of your notes the question came from. Nothing written in advance is shown, so the explanation answers what you actually said.
 - **Source.** A question written from your notes shows the note it came from and the sentence in it that matches best, so you can check a doubtful question against your own material.
 - **Fix it on the spot.** `e` edits the question you just saw and `d` deletes it (press twice). Nothing is recorded for a question you delete.
-- **Choose what is written, per deck.** On the deck screen, before you start (`m` in the terminal; the *New questions* box on the deck page in `meno-web`), tick how hard the new questions should be (easy recalls a fact, medium asks why, hard applies and compares; tick several to mix them, or none to match the deck) and which kinds to write (short answer, fill in the blank, multiple choice). Each deck keeps its own choice, it travels in the `.meno` file, and it steers every batch of new questions for that deck, including the ones written while you study. Questions already in the deck are not changed. To change it, leave the session and set it again.
+- **Choose what is written, per deck.** On the deck screen, before you start (`m` in the terminal; the *New questions* box on the deck page in `meno web`), tick how hard the new questions should be (easy recalls a fact, medium asks why, hard applies and compares; tick several to mix them, or none to match the deck) and which kinds to write (short answer, fill in the blank, multiple choice). Each deck keeps its own choice, it travels in the `.meno` file, and it steers every batch of new questions for that deck, including the ones written while you study. Questions already in the deck are not changed. To change it, leave the session and set it again.
 
 `Esc` ends it. You are scored on **improvement**: the share of questions you got wrong that you later got right. You also see what you learned, how many weak spots you strengthened, your best streak, and a list of what is still unsolved.
 
@@ -82,7 +82,7 @@ Your decks, notes and progress live in one SQLite file (`meno paths` prints wher
 
 - **"is damaged, or is not a Meno library".** Meno checks the file when it starts and refuses a damaged one without changing it. Close Meno, move the damaged file aside and copy `meno.db.bak` to the original name (or import a `.meno` export into a fresh library).
 - **"made by a newer Meno".** The library was written by a newer version. Update Meno; an older one will not open it rather than misread it.
-- **"in use by another program".** Another Meno (or `meno-web`) holds the file. The terminal app and `meno-web` can run at the same time and wait for each other briefly, so this is rare.
+- **"in use by another program".** Another Meno (or `meno web`) holds the file. The terminal app and `meno web` can run at the same time and wait for each other briefly, so this is rare.
 - **"disk is full" / "can't write".** The thing you were doing was not saved, and nothing saved before is affected. A question you were answering is not recorded until it can be. Free some space and try again; if you were rebuilding a deck's questions, the old ones are kept unless every new one was saved.
 - **A crash or power cut** in the middle of writing leaves the library as it was at the last completed save. A deck being rebuilt keeps its old questions until the new ones are stored.
 - **"has a mistake in it" (settings file).** The message names the file and the line. Meno never rewrites a settings file it cannot read, so fix the line by hand, or move the file away to start again with the defaults.
@@ -113,25 +113,25 @@ meno paths                    print the config and database locations
 
 ## Web mode
 
-`meno-web` serves the same library, scheduling and study modes in a browser. It uses the same database and config as the terminal app, so reviews made in either show up in both.
+`meno web` serves the same library, scheduling and study modes in a browser. It uses the same database and config as the terminal app, so reviews made in either show up in both.
 
 ```text
-meno-web [--bind ADDR] [--open] [--config FILE] [--db FILE] [--token TOKEN]
+meno web [--bind ADDR] [--open] [--config FILE] [--db FILE] [--token TOKEN]
 
-meno-web                          serve on http://127.0.0.1:7878
-meno-web --bind 127.0.0.1:9000    another port
-meno-web --open                   also open the page in your browser
+meno web                          serve on http://127.0.0.1:7878
+meno web --bind 127.0.0.1:9000    another port
+meno web --open                   also open the page in your browser
 ```
 
 The pages mirror the terminal screens: the library (make a deck from notes, import a `.meno` file or paste deck text), a deck (study it, add, edit or delete questions, add or delete notes, write questions, export), the flashcard and endless sessions, results, stats and settings. The look follows the terminal app: monospace, boxed panels and bracketed buttons, with keys `1`–`4` for choices and ratings and `g`, `s`, `,` for Library, Stats and Settings. Pages are plain HTML that works without JavaScript apart from live updates (a model's verdict arriving, endless auto-advance) and typeset math, which use bundled copies of htmx and [KaTeX](https://katex.org), so nothing is loaded from the internet. Without JavaScript, math shows as its TeX source.
 
 ### Self-hosting
 
-By default the server listens on loopback only, and refuses requests whose `Host` is not `localhost`, `127.0.0.1` or `::1`. Listening on anything else requires an access token, and `meno-web` will not start without one:
+By default the server listens on loopback only, and refuses requests whose `Host` is not `localhost`, `127.0.0.1` or `::1`. Listening on anything else requires an access token, and `meno web` will not start without one:
 
 ```sh
 export MENO_WEB_TOKEN=a-long-random-string   # 8+ characters of letters, digits and -._~+/=
-meno-web --bind 0.0.0.0:7878
+meno web --bind 0.0.0.0:7878
 ```
 
 Visitors sign in once with the token (a `HttpOnly`, `SameSite=Strict` cookie); scripts can send `Authorization: Bearer <token>`. Prefer the environment variable to `--token`, since command lines are visible to other users. Every state-changing request must come from the page's own origin, pasted text is capped at 4 MB and uploads (notes, deck files) at 64 MB, ten wrong tokens in a minute lock the server for the rest of that minute, and the settings page never shows your API key. Pages are sent with a strict Content-Security-Policy (no inline scripts). See [SECURITY.md](../SECURITY.md) for what is and is not defended against.
@@ -151,11 +151,11 @@ It is a single-user app: everyone who has the token shares one library.
 **Docker.** The image keeps its library and settings in the `/data` volume:
 
 ```sh
-docker build -t meno-web .
-docker run -d -p 7878:7878 -v meno-data:/data -e MENO_WEB_TOKEN=change-me-please meno-web
+docker build -t meno .
+docker run -d -p 7878:7878 -v meno-data:/data -e MENO_WEB_TOKEN=change-me-please meno
 ```
 
-**Nix.** `nix run github:kingAJK30/meno#web` tries it; `nixosModules.meno-web` runs it as a service (`services.meno-web`, see [configuration](configuration.md#nix-modules)).
+**Nix.** `nix run github:kingAJK30/meno#web` tries it; `nixosModules.meno-web` runs `meno web` as a service (`services.meno-web`, see [configuration](configuration.md#nix-modules)).
 
 ### Notes on the web
 

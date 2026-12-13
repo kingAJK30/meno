@@ -4,6 +4,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## Unreleased
 
+### Changed
+- **`meno web` replaces the separate `meno-web` program.** The browser version is a subcommand of `meno`, so there is one program to install, update and remove. It takes the same options (`--bind`, `--open`, `--token`) and the global `--config` and `--db`. Releases, the install scripts, the Homebrew and Scoop packages and the Docker image carry only `meno`; the Nix `meno-web` package and `mkMenoWeb` are gone (use `meno`, or `nix run github:kingAJK30/meno#web`), and `services.meno-web` now runs `meno web`. An old `meno-web` left in your install folder can be deleted.
+
 ## 0.9.0 - 2026-12-12
 
 The first public beta. Changes since the first commit:

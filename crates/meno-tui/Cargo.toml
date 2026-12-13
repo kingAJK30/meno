@@ -14,6 +14,7 @@ chrono = "0.4.45"
 clap = { version = "4.6", features = ["derive"] }
 fastrand = "2.5.0"
 meno-core.workspace = true
+meno-web = { path = "../meno-web" }
 ratatui = "0.30.2"
 
 [dev-dependencies]

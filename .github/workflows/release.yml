@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag such as v1.0.0 to build binaries for every platform, publish a
-# GitHub release (with checksums and the install scripts), push the meno-web
+# GitHub release (with checksums and the install scripts), push the web
 # image to GHCR and, for a stable release, update the Homebrew and Scoop
 # packages. A tag with a hyphen (v1.0.0-rc.1) is a pre-release: it is marked as
 # one, its image is not tagged `latest`, and the package managers are not touched.
@@ -39,8 +39,7 @@ jobs:
           exe=""
           if [ "${{ runner.os }}" = "Windows" ]; then exe=".exe"; fi
           mkdir "$name"
-          cp "target/${{ matrix.target }}/release/meno$exe" \
-             "target/${{ matrix.target }}/release/meno-web$exe" LICENSE README.md "$name"/
+          cp "target/${{ matrix.target }}/release/meno$exe" LICENSE README.md "$name"/
           if [ "${{ runner.os }}" = "Windows" ]; then
             archive="$name.zip"
             7z a -tzip "$archive" "$name" > /dev/null

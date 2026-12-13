@@ -40,15 +40,14 @@ mkrelease() { # tag, then the targets it has builds for
       *) exe="" ;;
     esac
     printf '#!/bin/sh\necho "meno %s"\n' "${tag#v}" > "$work/stage/$name/meno$exe"
-    printf '#!/bin/sh\necho web\n' > "$work/stage/$name/meno-web$exe"
-    chmod +x "$work/stage/$name/meno$exe" "$work/stage/$name/meno-web$exe"
+    chmod +x "$work/stage/$name/meno$exe"
     case "$target" in
       *windows*)
         python3 - "$work/stage" "$name" "$work/site/download/$tag/$name.zip" <<'PY'
 import sys, os, zipfile
 stage, name, out = sys.argv[1:4]
 with zipfile.ZipFile(out, "w") as z:
-    for exe in ("meno.exe", "meno-web.exe"):
+    for exe in ("meno.exe",):
         info = zipfile.ZipInfo(f"{name}/{exe}")
         info.external_attr = 0o755 << 16
         z.writestr(info, open(os.path.join(stage, name, exe)).read())
@@ -97,8 +96,7 @@ sh_run() { sh "$here/install.sh" "$@"; }
 
 d="$work/sh1"
 check "installs the newest stable release by default" sh_run --dir "$d"
-check "  and the programs run" test "$("$d/meno" --version)" = "meno 1.0.0"
-check "  both of them are there" test -x "$d/meno-web"
+check "  and the program runs" test "$("$d/meno" --version)" = "meno 1.0.0"
 d="$work/sh2"
 sh_run --pre --dir "$d" >/dev/null 2>&1
 check "--pre installs the newest release of any kind" test "$("$d/meno" --version 2>/dev/null)" = "meno 1.1.0-rc.1"
@@ -128,7 +126,7 @@ if command -v pwsh >/dev/null 2>&1; then
   }
   d="$work/ps1"
   check "installs the newest stable release, piped into iex" ps_run MENO_INSTALL_DIR="$d"
-  check "  and both programs are there" test -f "$d/meno.exe" -a -f "$d/meno-web.exe"
+  check "  and the program is there" test -f "$d/meno.exe"
   d="$work/ps2"
   refuses "a download that fails its checksum is refused" ps_run MENO_VERSION=v0.9.0 MENO_INSTALL_DIR="$d"
   check "  and nothing is installed" test ! -e "$d/meno.exe"
