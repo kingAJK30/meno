@@ -1,0 +1,29 @@
+{
+    "version": "@VERSION@",
+    "description": "Study tool: your notes become questions, asked until you know them",
+    "homepage": "https://github.com/kingAJK30/meno",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/kingAJK30/meno/releases/download/v@VERSION@/meno-v@VERSION@-x86_64-pc-windows-msvc.zip",
+            "hash": "@SHA_X86_64_PC_WINDOWS_MSVC@",
+            "extract_dir": "meno-v@VERSION@-x86_64-pc-windows-msvc"
+        }
+    },
+    "bin": [
+        "meno.exe",
+        "meno-web.exe"
+    ],
+    "notes": "To write questions Meno needs an AI model (https://ollama.com, then: ollama pull qwen3:8b). To read scans and photos it also needs Tesseract (winget install UB-Mannheim.TesseractOCR). Without a model you can still import a deck file and use flashcards.",
+    "checkver": {
+        "github": "https://github.com/kingAJK30/meno"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/kingAJK30/meno/releases/download/v$version/meno-v$version-x86_64-pc-windows-msvc.zip",
+                "extract_dir": "meno-v$version-x86_64-pc-windows-msvc"
+            }
+        }
+    }
+}

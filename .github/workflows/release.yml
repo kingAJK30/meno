@@ -1,8 +1,10 @@
 name: Release
 
-# Push a tag such as v1.0.0 to build binaries, publish a GitHub release and
-# push the meno-web image to GHCR. A tag with a hyphen (v1.0.0-rc.1) is a
-# pre-release: it is marked as one and its image is not tagged `latest`.
+# Push a tag such as v1.0.0 to build binaries for every platform, publish a
+# GitHub release (with checksums and the install scripts), push the meno-web
+# image to GHCR and, for a stable release, update the Homebrew and Scoop
+# packages. A tag with a hyphen (v1.0.0-rc.1) is a pre-release: it is marked as
+# one, its image is not tagged `latest`, and the package managers are not touched.
 on:
   push:
     tags: ["v*"]
@@ -14,41 +16,126 @@ permissions:
 jobs:
   binaries:
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, name: linux-x86_64 }
-          - { os: macos-latest, name: macos-arm64 }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --workspace
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --workspace --target ${{ matrix.target }}
       - name: Package
+        shell: bash
         run: |
-          dir=meno-${{ github.ref_name }}-${{ matrix.name }}
-          mkdir "$dir"
-          cp target/release/meno target/release/meno-web LICENSE README.md "$dir"/
-          tar czf "$dir.tar.gz" "$dir"
+          set -euo pipefail
+          name="meno-${{ github.ref_name }}-${{ matrix.target }}"
+          exe=""
+          if [ "${{ runner.os }}" = "Windows" ]; then exe=".exe"; fi
+          mkdir "$name"
+          cp "target/${{ matrix.target }}/release/meno$exe" \
+             "target/${{ matrix.target }}/release/meno-web$exe" LICENSE README.md "$name"/
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            archive="$name.zip"
+            7z a -tzip "$archive" "$name" > /dev/null
+          else
+            archive="$name.tar.gz"
+            tar czf "$archive" "$name"
+          fi
+          # "<hash>  <file>", the format sha256sum and shasum -c both read.
+          if command -v sha256sum > /dev/null; then
+            sha256sum "$archive" > "$archive.sha256"
+          else
+            shasum -a 256 "$archive" > "$archive.sha256"
+          fi
+          cat "$archive.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: binaries-${{ matrix.name }}
-          path: "*.tar.gz"
+          name: binaries-${{ matrix.target }}
+          path: |
+            meno-*.tar.gz
+            meno-*.zip
+            meno-*.sha256
 
   release:
     needs: binaries
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           # Only our binaries: the image job also leaves a Docker build record in
           # the run, which is not ours and need not be downloaded.
           pattern: binaries-*
           merge-multiple: true
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cat meno-*.sha256 > SHA256SUMS
+          cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
-          files: "*.tar.gz"
+          files: |
+            meno-*.tar.gz
+            meno-*.zip
+            SHA256SUMS
+            install.sh
+            install.ps1
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+  # Update the Homebrew tap and the Scoop bucket (separate repositories) with the
+  # new version and the checksums of what was just built. Stable releases only.
+  packages:
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          merge-multiple: true
+          path: built
+      - name: Update the package repositories
+        env:
+          # A personal access token with write access to the two package repos
+          # (repository secret PACKAGES_TOKEN). Without it this step only says so.
+          TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          packaging/render.sh "$version" built out
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::No PACKAGES_TOKEN secret, so Homebrew and Scoop were not updated."
+            echo "The files that would have been pushed:"; ls -R out
+            exit 0
+          fi
+          push() {
+            repo="$1"; src="$2"; dest="$3"
+            git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${OWNER}/${repo}.git" "tmp-${repo}"
+            mkdir -p "tmp-${repo}/$(dirname "$dest")"
+            cp "$src" "tmp-${repo}/${dest}"
+            cd "tmp-${repo}"
+            git config user.name "meno release"
+            git config user.email "actions@users.noreply.github.com"
+            git add -A
+            if git diff --cached --quiet; then echo "${repo}: already up to date"; else
+              git commit -m "meno ${version}"
+              git push
+            fi
+            cd ..
+          }
+          push homebrew-meno out/meno.rb Formula/meno.rb
+          push scoop-meno out/meno.json bucket/meno.json
 
   image:
     runs-on: ubuntu-latest

@@ -101,6 +101,7 @@ fn languages_have_names_and_unknown_codes_show_as_they_are() {
     assert!(LANGUAGE_NAMES.iter().all(|(c, _)| seen.insert(*c)));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_installed_languages_are_read_from_the_program() {
     use std::os::unix::fs::PermissionsExt;
@@ -144,6 +145,7 @@ fn languages_may_be_written_with_commas_or_spaces() {
     assert_eq!(language_list(" , "), "eng");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_comma_separated_language_list_is_checked_code_by_code() {
     use std::os::unix::fs::PermissionsExt;
@@ -310,6 +312,7 @@ fn detection_says_why_there_is_no_ocr() {
         .contains("not installed"));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_missing_language_names_what_is_installed() {
     use std::os::unix::fs::PermissionsExt;

@@ -352,7 +352,14 @@ impl Config {
     }
 }
 
-/// Where meno keeps its files (XDG on Linux).
+/// The person's home folder, on any system (`HOME` on Linux and macOS, the
+/// profile folder on Windows).
+pub fn home_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf())
+}
+
+/// Where meno keeps its files: XDG folders on Linux, `~/Library` on macOS and
+/// `AppData` on Windows.
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub config_file: PathBuf,
