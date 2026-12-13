@@ -41,13 +41,23 @@ Pick the line for your system. Each gives you two programs: `meno` (the terminal
 | System | Command |
 |---|---|
 | **macOS, Linux** | `brew install kingAJK30/meno/meno` |
-| **macOS, Linux** (no Homebrew) | `curl -fsSL https://raw.githubusercontent.com/kingAJK30/meno/main/install.sh \| sh` |
-| **Windows** (PowerShell) | `irm https://raw.githubusercontent.com/kingAJK30/meno/main/install.ps1 \| iex` |
-| **Windows** (Scoop) | `scoop bucket add meno https://github.com/kingAJK30/scoop-meno` then `scoop install meno` |
-| **Docker** (browser version) | `docker run -p 7878:7878 -v meno-data:/data -e MENO_WEB_TOKEN=pick-a-long-token ghcr.io/kingajk30/meno` |
+| **Windows** | `scoop bucket add meno https://github.com/kingAJK30/scoop-meno` then `scoop install meno` |
 | **Nix** | `nix run github:kingAJK30/meno` (or `#web`) |
+| **Docker** (browser version) | `docker run -p 7878:7878 -v meno-data:/data -e MENO_WEB_TOKEN=pick-a-long-token ghcr.io/kingajk30/meno` |
 
-The scripts download the build for your machine from the [latest release](https://github.com/kingAJK30/meno/releases/latest), check its SHA-256 checksum, and install into your own folder (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\meno` on Windows). They never ask for administrator rights, and you can read them first: [`install.sh`](install.sh), [`install.ps1`](install.ps1). Until the first stable release, add `--pre` (`sh -s -- --pre`) or set `MENO_PRE=1` to install the newest release candidate. To remove Meno, delete the two programs; `meno paths` shows where your decks are kept.
+**No Homebrew or Scoop?** One script does the same, and you can read it first ([`install.sh`](install.sh), [`install.ps1`](install.ps1)):
+
+```sh
+# macOS, Linux
+curl -fsSL https://raw.githubusercontent.com/kingAJK30/meno/main/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/kingAJK30/meno/main/install.ps1 | iex
+```
+
+The scripts download the build for your machine from the [latest release](https://github.com/kingAJK30/meno/releases/latest), check its SHA-256 checksum, and install into your own folder (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\meno` on Windows). They never ask for administrator rights,. Until the first stable release, add `--pre` (`sh -s -- --pre`) or set `MENO_PRE=1` to install the newest release candidate. To remove Meno, delete the two programs; `meno paths` shows where your decks are kept.
 
 Prebuilt downloads (macOS Apple Silicon and Intel, Linux x86_64 and arm64, Windows x86_64) are on the [releases page](https://github.com/kingAJK30/meno/releases), each with its checksum.
 
