@@ -6,6 +6,7 @@
 mod deck;
 mod generation;
 mod job_events;
+mod keys;
 mod library;
 mod modals;
 mod notes;
@@ -32,11 +33,11 @@ use meno_core::session::jobs::{Jobs, LlmFactory};
 
 pub use deck::{DeckView, ItemRow, Pane};
 pub use library::Library;
+pub use meno_core::session::desk::Results;
 pub use meno_core::session::run::{
     Active, AnswerState, Explanation, Feedback, Mark, Phase, Run, RunKind, Step,
 };
 pub use modals::Modal;
-pub use results::Results;
 
 pub enum Screen {
     Library(Library),

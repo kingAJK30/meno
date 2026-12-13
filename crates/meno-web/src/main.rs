@@ -57,16 +57,18 @@ async fn main() -> Result<()> {
         Paths::standard().ok_or_else(|| anyhow!("cannot determine your home directory"))?;
     let config_path = cli.config.unwrap_or(std_paths.config_file);
     let db_path = cli.db.unwrap_or(std_paths.database);
-    let cfg =
-        Config::load(&config_path).with_context(|| format!("loading {}", config_path.display()))?;
+    let cfg = Config::load(&config_path)
+        .map_err(|e| anyhow::anyhow!(meno_core::friendly::config_problem(&config_path, &e)))?;
     if let Some(dir) = db_path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    let store = Store::open(&db_path).with_context(|| format!("opening {}", db_path.display()))?;
+    let store = Store::open(&db_path)
+        .map_err(|e| anyhow!(meno_core::friendly::library_problem(&db_path, &e)))?;
 
     let guard = Guard {
         check_host: token.is_none(),
         token: token.clone(),
+        ..Default::default()
     };
     let shared = Shared::new(Inner::new(store, cfg, Some(config_path), default_factory()));
     shared.with(|i| i.test_connection()).await;

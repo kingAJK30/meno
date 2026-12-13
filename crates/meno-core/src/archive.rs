@@ -22,8 +22,9 @@ use crate::store::{insert_item, DeckId, Source, Store, StoreError};
 /// The manifest version this build writes and reads.
 pub const VERSION: u32 = 1;
 const FORMAT: &str = "meno-deck";
-/// No single entry in an archive may unpack to more than this.
-const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+/// Everything in an archive together may not unpack to more than this: a deck
+/// is text, and a small file that expands to gigabytes is not a deck.
+const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
@@ -64,6 +65,10 @@ struct Manifest {
 struct DeckInfo {
     name: String,
     tags: Vec<String>,
+    /// How new questions are written. Absent in older archives and when it is
+    /// the default.
+    #[serde(default, skip_serializing_if = "crate::config::Style::is_default")]
+    style: crate::config::Style,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,6 +88,9 @@ struct ItemEntry {
     tags: Vec<String>,
     /// "human" or "ai".
     source: String,
+    /// Flagging no longer exists; the field is still written (as false) so an
+    /// older Meno can read the file, and ignored on import.
+    #[serde(default)]
     flagged: bool,
     /// The `id` of the note it was written from, if any.
     note: Option<i64>,
@@ -211,7 +219,7 @@ pub fn export(store: &Store, deck: DeckId, opts: ExportOptions) -> Result<Vec<u8
     let mut items = Vec::new();
     {
         let mut stmt = conn.prepare(
-            "SELECT id, prompt, kind, explanation, tags, source, flagged, note_id
+            "SELECT id, prompt, kind, explanation, tags, source, note_id
              FROM items WHERE deck_id = ?1 ORDER BY position, id",
         )?;
         let rows: Vec<(i64, ItemEntry)> = stmt
@@ -226,8 +234,8 @@ pub fn export(store: &Store, deck: DeckId, opts: ExportOptions) -> Result<Vec<u8
                         tags: serde_json::from_str(&r.get::<_, String>(4)?)
                             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?,
                         source: r.get(5)?,
-                        flagged: r.get(6)?,
-                        note: r.get(7)?,
+                        flagged: false,
+                        note: r.get(6)?,
                         memory: None,
                         reviews: Vec::new(),
                     },
@@ -252,6 +260,7 @@ pub fn export(store: &Store, deck: DeckId, opts: ExportOptions) -> Result<Vec<u8
         deck: DeckInfo {
             name: summary.name,
             tags: summary.tags,
+            style: store.deck_style(deck)?,
         },
         notes: notes.iter().map(|(n, _)| n.clone()).collect(),
         items,
@@ -322,8 +331,9 @@ pub fn read(bytes: &[u8]) -> Result<Archive> {
     let invalid = |why: &str| ArchiveError::Invalid(why.to_string());
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| ArchiveError::Invalid(e.to_string()))?;
+    let mut budget = MAX_UNPACKED_BYTES;
     let manifest: Manifest = {
-        let text = entry_bytes(&mut zip, "manifest.json")?;
+        let text = entry_bytes(&mut zip, "manifest.json", &mut budget)?;
         // Read the version first so a newer format gets a useful message even
         // if its other fields no longer parse.
         let raw: serde_json::Value =
@@ -342,7 +352,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive> {
     }
     let mut notes = Vec::new();
     for n in &manifest.notes {
-        let text = entry_bytes(&mut zip, &n.file)?;
+        let text = entry_bytes(&mut zip, &n.file, &mut budget)?;
         notes.push((n.id, String::from_utf8_lossy(&text).into_owned()));
     }
     for item in &manifest.items {
@@ -357,14 +367,24 @@ pub fn read(bytes: &[u8]) -> Result<Archive> {
     Ok(Archive { manifest, notes })
 }
 
-fn entry_bytes(zip: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>> {
+fn entry_bytes(
+    zip: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
+    name: &str,
+    budget: &mut u64,
+) -> Result<Vec<u8>> {
     let file = zip
         .by_name(name)
         .map_err(|_| ArchiveError::Invalid(format!("{name} is missing")))?;
     let mut buf = Vec::new();
-    file.take(MAX_ENTRY_BYTES)
+    file.take(*budget + 1)
         .read_to_end(&mut buf)
         .map_err(|e| ArchiveError::Invalid(format!("{name}: {e}")))?;
+    if buf.len() as u64 > *budget {
+        return Err(ArchiveError::Invalid(
+            "the file unpacks to far more than a deck can hold".into(),
+        ));
+    }
+    *budget -= buf.len() as u64;
     Ok(buf)
 }
 
@@ -408,6 +428,21 @@ pub fn import(store: &mut Store, archive: &Archive, clash: OnClash) -> Result<De
         ],
     )?;
     let deck = tx.last_insert_rowid();
+    {
+        let mut style = m.deck.style.clone();
+        style.difficulty.sort();
+        style.difficulty.dedup();
+        style.types.sort();
+        style.types.dedup();
+        tx.execute(
+            "UPDATE decks SET difficulty = ?1, types = ?2 WHERE id = ?3",
+            params![
+                serde_json::to_string(&style.difficulty).map_err(StoreError::from)?,
+                serde_json::to_string(&style.types).map_err(StoreError::from)?,
+                deck
+            ],
+        )?;
+    }
 
     let mut note_ids = std::collections::HashMap::new();
     for ((_, text), entry) in archive.notes.iter().zip(&m.notes) {
@@ -433,9 +468,6 @@ pub fn import(store: &mut Store, archive: &Archive, clash: OnClash) -> Result<De
             tags: entry.tags.clone(),
         };
         let id = insert_item(&tx, deck, pos as i64, &draft, source_of(&entry.source))?;
-        if entry.flagged {
-            tx.execute("UPDATE items SET flagged = 1 WHERE id = ?1", [id])?;
-        }
         if let Some(note) = entry.note.and_then(|n| note_ids.get(&n)) {
             tx.execute(
                 "UPDATE items SET note_id = ?1 WHERE id = ?2",
@@ -514,23 +546,48 @@ mod tests {
             .unwrap();
         let item = s.items(d).unwrap()[0].id;
         s.link_item_to_note(item, Some(note)).unwrap();
-        s.set_flagged(s.items(d).unwrap()[2].id, true).unwrap();
         let sched = Scheduler::new(0.9);
         s.record_review(
             &ReviewInput {
                 item,
                 session: None,
-                mode: crate::study::Mode::Test,
+                mode: crate::study::Mode::Endless,
                 rating: Rating::Good,
                 correct: true,
                 answer: Some("mitochondria".into()),
-                confidence: Some(crate::schedule::Confidence::Medium),
             },
             &sched,
             chrono::Utc::now(),
         )
         .unwrap();
         (s, d)
+    }
+
+    #[test]
+    fn a_decks_style_travels_with_it_and_an_older_archive_gets_the_default() {
+        use crate::config::{Difficulty, QuestionType, Style};
+        let (s, d) = deck_with_everything();
+        let style = Style {
+            difficulty: vec![Difficulty::Hard],
+            types: vec![QuestionType::Cloze, QuestionType::Short],
+        };
+        s.set_deck_style(d, &style).unwrap();
+        let bytes = export(&s, d, ExportOptions::default()).unwrap();
+        let mut other = Store::open_in_memory().unwrap();
+        let id = import(&mut other, &read(&bytes).unwrap(), OnClash::New).unwrap();
+        let got = other.deck_style(id).unwrap();
+        assert_eq!(got.difficulty, [Difficulty::Hard]);
+        assert_eq!(got.types, [QuestionType::Short, QuestionType::Cloze]);
+
+        // A deck that never chose a style writes none, as older versions did.
+        let (plain, pd) = deck_with_everything();
+        let bytes = export(&plain, pd, ExportOptions::default()).unwrap();
+        let archive = read(&bytes).unwrap();
+        let json = serde_json::to_string(&archive.manifest).unwrap();
+        assert!(!json.contains("\"style\""), "{json}");
+        let mut again = Store::open_in_memory().unwrap();
+        let id = import(&mut again, &archive, OnClash::New).unwrap();
+        assert!(again.deck_style(id).unwrap().is_default());
     }
 
     #[test]
@@ -554,7 +611,6 @@ mod tests {
 
         assert_eq!(other.export_deck(id).unwrap(), s.export_deck(d).unwrap());
         let items = other.items(id).unwrap();
-        assert!(items[2].flagged);
         let first = items[0].id;
         let mem = other
             .memory_state(first)
@@ -674,5 +730,26 @@ mod tests {
     fn file_names_are_safe() {
         assert_eq!(file_name("Cell biology"), "Cell_biology.meno");
         assert_eq!(file_name("a/b: c?"), "a_b__c.meno");
+    }
+
+    #[test]
+    fn a_deck_file_that_unpacks_to_far_more_than_a_deck_is_refused() {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file("big.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(&vec![b'x'; 1 << 20]).unwrap();
+        let bytes = z.finish().unwrap().into_inner();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+        let mut small = 1000;
+        assert!(matches!(
+            entry_bytes(&mut zip, "big.txt", &mut small),
+            Err(ArchiveError::Invalid(why)) if why.contains("far more")
+        ));
+        let mut roomy = 2 << 20;
+        assert_eq!(
+            entry_bytes(&mut zip, "big.txt", &mut roomy).unwrap().len(),
+            1 << 20
+        );
     }
 }

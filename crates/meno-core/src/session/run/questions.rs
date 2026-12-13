@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 
+use crate::model::ItemDraft;
 use crate::store::{Item, ItemId};
 
 use super::feed::Feed;
@@ -45,6 +46,18 @@ impl Questions {
     pub(super) fn set_excluded(&mut self, id: ItemId, excluded: bool) {
         if let Questions::Stream(feed) = self {
             feed.set_excluded(id, excluded);
+        }
+    }
+
+    /// A question was edited: the copies still waiting take the new text.
+    pub(super) fn replace_draft(&mut self, id: ItemId, draft: &ItemDraft) {
+        match self {
+            Questions::Fixed { queue, .. } => {
+                for item in queue.iter_mut().filter(|i| i.id == id) {
+                    item.draft = draft.clone();
+                }
+            }
+            Questions::Stream(feed) => feed.replace_draft(id, draft),
         }
     }
 }

@@ -2,16 +2,17 @@
 
 use chrono::Utc;
 use meno_core::input::{KeyCode, KeyEvent};
-use meno_core::store::{DeckId, DeckSummary};
+use meno_core::store::DeckSummary;
 use meno_core::study::DeckProgress;
 
 use meno_core::archive::OnClash;
 use meno_core::deckfile::Incoming;
 
-use super::modals::Purpose;
+#[cfg(test)]
+use super::keys::binds_char;
+use super::keys::{bind, footer, lookup, Binding};
+use super::modals::Menu;
 use super::{App, Modal, Screen};
-use crate::picker::FilePicker;
-use meno_core::input::TextInput;
 
 pub struct DeckRow {
     pub deck: DeckSummary,
@@ -24,8 +25,66 @@ pub struct Library {
     pub sel: usize,
 }
 
+/// What a key does on the library.
+#[derive(Clone, Copy)]
+enum Act {
+    Down,
+    Up,
+    Study,
+    Open,
+    NewDeck,
+    AllCards,
+    Stats,
+    Settings,
+    Delete,
+    Help,
+    Quit,
+}
+
+/// Every key the library answers to. The footer shows only the few a person
+/// reaches for first (those with `shown` text); the rest are in the help (`?`).
+const KEYS: &[Binding<Act>] = &[
+    bind!([KeyCode::Down, KeyCode::Char('j')], "", "", Act::Down),
+    bind!([KeyCode::Up, KeyCode::Char('k')], "", "", Act::Up),
+    bind!(
+        [KeyCode::Enter, KeyCode::Char('n')],
+        "Enter",
+        "study",
+        Act::Study
+    ),
+    bind!(
+        [KeyCode::Char('o'), KeyCode::Char('l'), KeyCode::Right],
+        "o",
+        "open",
+        Act::Open
+    ),
+    bind!(
+        [KeyCode::Char('N'), KeyCode::Char('i')],
+        "N",
+        "new deck",
+        Act::NewDeck
+    ),
+    bind!(
+        [KeyCode::Char('F')],
+        "",
+        "flashcards, all decks",
+        Act::AllCards
+    ),
+    bind!([KeyCode::Char('S')], "", "stats", Act::Stats),
+    bind!([KeyCode::Char('s')], "", "settings", Act::Settings),
+    bind!([KeyCode::Char('D')], "", "delete deck", Act::Delete),
+    bind!([KeyCode::Char('?')], "?", "more", Act::Help),
+    bind!([KeyCode::Char('q'), KeyCode::Esc], "q", "quit", Act::Quit),
+];
+
 pub fn hint() -> String {
-    "↑↓ move · Enter study · o open deck · N new deck from notes · f flashcards · F flashcards, all decks · i import a deck · S stats · s settings · D delete deck · ? help · q quit".into()
+    footer(&[KEYS])
+}
+
+/// Whether the library has a binding on this printable key (for tests).
+#[cfg(test)]
+pub fn binds(c: char) -> bool {
+    binds_char(KEYS, c)
 }
 
 impl App {
@@ -45,50 +104,30 @@ impl App {
         let Screen::Library(lib) = &mut self.screen else {
             return;
         };
+        let Some(act) = lookup(KEYS, key.code) else {
+            return;
+        };
         let n = lib.rows.len();
         let selected = lib
             .rows
             .get(lib.sel)
-            .map(|r| (r.deck.id, r.deck.name.clone()));
-        match (key.code, selected) {
-            (KeyCode::Char('q') | KeyCode::Esc, _) => self.quit = true,
-            (KeyCode::Down | KeyCode::Char('j'), _) if n > 0 => lib.sel = (lib.sel + 1) % n,
-            (KeyCode::Up | KeyCode::Char('k'), _) if n > 0 => lib.sel = (lib.sel + n - 1) % n,
-            (KeyCode::Enter, Some((id, _))) => {
-                if lib.rows[lib.sel].deck.item_count == 0 {
-                    // Nothing to study yet: show the deck, where notes can be added.
-                    let r = self.show_deck(id, 0);
-                    self.report(r);
-                } else {
-                    self.start_endless(id);
-                }
-            }
-            (KeyCode::Char('o' | 'l') | KeyCode::Right, Some((id, _))) => {
+            .map(|r| (r.deck.id, r.deck.name.clone(), r.deck.item_count));
+        match (act, selected) {
+            (Act::Quit, _) => self.quit = true,
+            (Act::Down, _) if n > 0 => lib.sel = (lib.sel + 1) % n,
+            (Act::Up, _) if n > 0 => lib.sel = (lib.sel + n - 1) % n,
+            (Act::Study, Some((id, _, 0))) | (Act::Open, Some((id, _, _))) => {
+                // Nothing to study yet shows the deck, where notes can be added.
                 let r = self.show_deck(id, 0);
                 self.report(r);
             }
-            (KeyCode::Char('f'), Some((id, name))) => self.start_cards(vec![id], name),
-            (KeyCode::Char('n'), Some((id, _))) => self.start_endless(id),
-            (KeyCode::Char('F'), _) => {
-                let ids: Vec<DeckId> = lib.rows.iter().map(|r| r.deck.id).collect();
-                self.start_cards(ids, "All decks (interleaved)".into());
-            }
-            (KeyCode::Char('N'), _) => {
-                self.modal = Some(Modal::Prompt {
-                    title: "New deck from notes: name".into(),
-                    input: TextInput::default(),
-                    purpose: Purpose::NewDeck,
-                });
-            }
-            (KeyCode::Char('i'), _) => {
-                self.modal = Some(Modal::FilePicker(Box::new(FilePicker::new(
-                    &self.import_dir,
-                ))));
-            }
-            (KeyCode::Char('D'), Some((id, name))) => self.confirm_delete_deck(id, &name),
-            (KeyCode::Char('s'), _) => self.open_settings(),
-            (KeyCode::Char('S'), _) => self.open_stats(),
-            (KeyCode::Char('?'), _) => self.modal = Some(Modal::Help),
+            (Act::Study, Some((id, _, _))) => self.start_endless(id),
+            (Act::AllCards, _) => self.start_cards(None),
+            (Act::NewDeck, _) => self.modal = Some(Modal::Menu(Menu::new_deck())),
+            (Act::Delete, Some((id, name, _))) => self.confirm_delete_deck(id, &name),
+            (Act::Settings, _) => self.open_settings(),
+            (Act::Stats, _) => self.open_stats(),
+            (Act::Help, _) => self.modal = Some(Modal::Help),
             _ => {}
         }
     }

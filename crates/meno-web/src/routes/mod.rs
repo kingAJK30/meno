@@ -16,7 +16,14 @@ use meno_core::deckfile::{self, Incoming};
 use meno_core::format::parse_deck;
 use meno_core::ingest::NoteSource;
 use meno_core::settings;
+
+mod assets;
+mod items;
+mod settings_page;
+use assets::*;
+use items::*;
 use meno_core::store::{DeckId, Source};
+use settings_page::*;
 
 use crate::auth::{self, Guard};
 use crate::state::{Outcome, Session, Shared};
@@ -82,10 +89,11 @@ pub fn router(shared: Shared, guard: Guard) -> Router {
         .route("/decks/{id}/add", post(add_items))
         .route("/decks/{id}/generate", post(generate))
         .route("/decks/{id}/regenerate", post(regenerate))
+        .route("/decks/{id}/write", post(write))
         .route("/decks/{id}/study", post(study))
+        .route("/decks/{id}/style", post(set_style))
         .route("/study/cards", post(study_all))
         .route("/items/{id}/edit", get(edit_form).post(edit_save))
-        .route("/items/{id}/flag", post(flag_item))
         .route("/items/{id}/delete", post(delete_item))
         .route("/run/{id}", get(run_page))
         .route("/run/{id}/view", get(run_view))
@@ -94,6 +102,7 @@ pub fn router(shared: Shared, guard: Guard) -> Router {
         .route("/settings", get(settings_page).post(settings_save))
         .route("/settings/test", post(settings_test))
         .route("/settings/conn", get(settings_conn))
+        .route("/status", get(status))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(guard, auth::guard))
@@ -109,6 +118,17 @@ async fn security_headers(mut res: Response) -> Response {
         // Not "no-referrer": browsers then send `Origin: null` on form posts, which the
         // origin check rightly refuses.
         ("referrer-policy", "same-origin"),
+        // Nothing but our own files, no inline script (confirmations are
+        // `data-confirm`, handled in meno.js), no framing, no <base>, forms only to us.
+        // Inline styles stay allowed: KaTeX and the page set them.
+        (
+            "content-security-policy",
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+             img-src 'self' data:; font-src 'self'; connect-src 'self'; \
+             form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
+        ),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-resource-policy", "same-origin"),
     ] {
         h.insert(HeaderName::from_static(k), HeaderValue::from_static(v));
     }
@@ -155,10 +175,7 @@ fn fail(e: impl Display) -> Response {
             "Error",
             None,
             true,
-            &format!(
-                "<h1>Something went wrong</h1><p>{}</p>",
-                view::esc(&meno_core::friendly::from_text(&e.to_string()))
-            ),
+            "<h1>Something went wrong</h1><p>Please try again.</p>",
         )),
     )
         .into_response()
@@ -166,133 +183,6 @@ fn fail(e: impl Display) -> Response {
 
 async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Html(view::not_found())).into_response()
-}
-
-// ------------------------------------------------------------------- static
-
-async fn htmx_js() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/javascript"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-        ],
-        include_bytes!("../static/htmx.min.js").as_slice(),
-    )
-}
-
-async fn style_css() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/css"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        include_str!("../static/style.css"),
-    )
-}
-
-async fn meno_js() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/javascript"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        include_str!("../static/meno.js"),
-    )
-}
-
-// KaTeX is vendored so the page typesets math without any outside request.
-async fn katex_js() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/javascript"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-        ],
-        include_bytes!("../static/katex/katex.min.js").as_slice(),
-    )
-}
-
-async fn katex_css() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/css"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-        ],
-        include_str!("../static/katex/katex.min.css"),
-    )
-}
-
-async fn katex_font(Path(file): Path<String>) -> Response {
-    let bytes: &'static [u8] = match file.as_str() {
-        "KaTeX_AMS-Regular.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_AMS-Regular.woff2").as_slice()
-        }
-        "KaTeX_Caligraphic-Bold.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Caligraphic-Bold.woff2").as_slice()
-        }
-        "KaTeX_Caligraphic-Regular.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Caligraphic-Regular.woff2").as_slice()
-        }
-        "KaTeX_Fraktur-Bold.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Fraktur-Bold.woff2").as_slice()
-        }
-        "KaTeX_Fraktur-Regular.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Fraktur-Regular.woff2").as_slice()
-        }
-        "KaTeX_Main-Bold.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Main-Bold.woff2").as_slice()
-        }
-        "KaTeX_Main-BoldItalic.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Main-BoldItalic.woff2").as_slice()
-        }
-        "KaTeX_Main-Italic.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Main-Italic.woff2").as_slice()
-        }
-        "KaTeX_Main-Regular.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Main-Regular.woff2").as_slice()
-        }
-        "KaTeX_Math-BoldItalic.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Math-BoldItalic.woff2").as_slice()
-        }
-        "KaTeX_Math-Italic.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Math-Italic.woff2").as_slice()
-        }
-        "KaTeX_SansSerif-Bold.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_SansSerif-Bold.woff2").as_slice()
-        }
-        "KaTeX_SansSerif-Italic.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_SansSerif-Italic.woff2").as_slice()
-        }
-        "KaTeX_SansSerif-Regular.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_SansSerif-Regular.woff2").as_slice()
-        }
-        "KaTeX_Script-Regular.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Script-Regular.woff2").as_slice()
-        }
-        "KaTeX_Size1-Regular.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Size1-Regular.woff2").as_slice()
-        }
-        "KaTeX_Size2-Regular.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Size2-Regular.woff2").as_slice()
-        }
-        "KaTeX_Size3-Regular.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Size3-Regular.woff2").as_slice()
-        }
-        "KaTeX_Size4-Regular.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Size4-Regular.woff2").as_slice()
-        }
-        "KaTeX_Typewriter-Regular.woff2" => {
-            include_bytes!("../static/katex/fonts/KaTeX_Typewriter-Regular.woff2").as_slice()
-        }
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    (
-        [
-            (header::CONTENT_TYPE, "font/woff2"),
-            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-        ],
-        bytes,
-    )
-        .into_response()
 }
 
 // --------------------------------------------------------------------- auth
@@ -306,17 +196,29 @@ struct LoginForm {
     token: String,
 }
 
-async fn login(State(g): State<Guard>, Form(f): Form<LoginForm>) -> Response {
+async fn login(State(g): State<Guard>, h: HeaderMap, Form(f): Form<LoginForm>) -> Response {
+    // Behind a TLS proxy the cookie must never travel over plain HTTP.
+    let secure = h
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|p| p.eq_ignore_ascii_case("https"));
     match &g.token {
         Some(t) if auth::same(f.token.trim(), t) => (
             [(
                 header::SET_COOKIE,
-                format!("{}={t}; Path=/; HttpOnly; SameSite=Strict", auth::COOKIE),
+                format!(
+                    "{}={t}; Path=/; HttpOnly; SameSite=Strict{}",
+                    auth::COOKIE,
+                    if secure { "; Secure" } else { "" }
+                ),
             )],
             Redirect::to("/"),
         )
             .into_response(),
-        Some(_) => (StatusCode::UNAUTHORIZED, Html(view::login(true))).into_response(),
+        Some(_) => {
+            g.limiter.fail();
+            (StatusCode::UNAUTHORIZED, Html(view::login(true))).into_response()
+        }
         None => to("/"),
     }
 }
@@ -338,7 +240,7 @@ async fn library(State(s): State<Shared>) -> Response {
                 page(view::library(
                     &rows,
                     i.notice.take(),
-                    i.conn_status.as_deref().filter(|s| *s != "Connected ✓"),
+                    i.model_problem.as_deref(),
                 ))
             }
             Err(e) => fail(e),
@@ -506,27 +408,8 @@ async fn clash_resolve(State(s): State<Shared>, Form(f): Form<ClashForm>) -> Res
     .await
 }
 
-/// A report of what became of uploaded notes, as one notice.
-fn notes_notice(i: &mut crate::state::Inner, r: &crate::state::NotesReport) {
-    let mut parts = Vec::new();
-    if r.added > 0 {
-        parts.push(format!(
-            "Added {} note{}",
-            r.added,
-            if r.added == 1 { "" } else { "s" }
-        ));
-    }
-    parts.extend(r.failed.iter().cloned());
-    parts.extend(r.warnings.iter().cloned());
-    if !parts.is_empty() {
-        i.notify(
-            parts.join(". "),
-            !r.failed.is_empty() || !r.warnings.is_empty(),
-        );
-    }
-}
-
-/// Make a deck from uploaded notes; the model writes its first questions.
+/// Make a deck from uploaded notes. It exists at once; the notes are read in the
+/// background and the model writes its first questions when they are.
 async fn new_deck(State(s): State<Shared>, m: Multipart) -> Response {
     let up = match Upload::read(m).await {
         Ok(u) => u,
@@ -535,22 +418,11 @@ async fn new_deck(State(s): State<Shared>, m: Multipart) -> Response {
     s.with(move |i| {
         let name = up.field("name").to_string();
         match i.create_deck_from_notes(&name, up.notes()) {
-            Ok((id, report)) => {
-                notes_notice(i, &report);
-                if report.review {
-                    return to("/notes/review");
-                }
-                if report.added > 0 {
-                    let first = i.cfg.generation.first_batch;
-                    let was = i.notice.take();
-                    let text = was.map_or(String::new(), |n| format!("{}. ", n.text));
-                    i.notify(
-                        format!(
-                            "{text}Writing {first} questions from your notes in the background…"
-                        ),
-                        false,
-                    );
-                }
+            Ok(id) => {
+                i.notify(
+                    "Reading your notes in the background. This page updates when they are read; scans and photos can take a while.",
+                    false,
+                );
                 to(format!("/decks/{id}"))
             }
             Err(e) => {
@@ -573,30 +445,34 @@ async fn add_notes(State(s): State<Shared>, Path(id): Path<DeckId>, m: Multipart
             i.notify("Choose at least one notes file", true);
             return to(notes_url(Some(id)));
         }
-        let empty = i
-            .store
-            .deck(id)
-            .ok()
-            .flatten()
-            .is_some_and(|d| d.item_count == 0);
-        let n = if empty {
-            i.cfg.generation.first_batch
-        } else {
-            i.cfg.generation.count
-        };
-        let report = i.take_notes(id, files, (n > 0).then_some(n));
-        notes_notice(i, &report);
-        if report.review {
-            return to("/notes/review");
+        match i.take_notes(id, files) {
+            Ok(()) => i.notify(
+                "Reading your notes in the background. This page updates when they are read.",
+                false,
+            ),
+            Err(e) => i.notify(e, true),
         }
         to(notes_url(Some(id)))
     })
     .await
 }
 
+/// Is anything being worked on, and are image notes waiting to be checked? The
+/// page polls this while it is busy and reloads itself when the work is done.
+async fn status(State(s): State<Shared>) -> Response {
+    s.with(|i| {
+        (
+            [(header::CONTENT_TYPE, "application/json")],
+            format!(r#"{{"busy":{},"review":{}}}"#, i.busy(), i.review_waiting()),
+        )
+            .into_response()
+    })
+    .await
+}
+
 async fn review_page(State(s): State<Shared>) -> Response {
     s.with(|i| match &i.pending_notes {
-        Some(p) => page(view::note_review(&p.notes, i.notice.take())),
+        Some(p) => page(view::note_review(p.waiting(), i.notice.take())),
         None => to("/"),
     })
     .await
@@ -610,6 +486,8 @@ async fn review_resolve(State(s): State<Shared>, body: String) -> Response {
         .filter_map(|v| v.parse().ok())
         .collect();
     s.with(move |i| match i.finish_note_review(&keep) {
+        // More image notes may be waiting behind these.
+        Some(_) if i.review_waiting() => to("/notes/review"),
         Some(deck) => to(format!("/decks/{deck}")),
         None => to("/"),
     })
@@ -630,6 +508,40 @@ async fn delete_note(State(s): State<Shared>, Path(id): Path<i64>) -> Response {
 
 // --------------------------------------------------------------------- deck
 
+/// Save how the deck's new questions are written. Boxes that are not ticked
+/// are not sent, so what arrives is exactly what is wanted.
+async fn set_style(
+    State(s): State<Shared>,
+    Path(id): Path<DeckId>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Response {
+    use meno_core::config::{Difficulty, QuestionType, Style};
+    let style = Style {
+        difficulty: fields
+            .iter()
+            .filter(|(k, _)| k == "difficulty")
+            .filter_map(|(_, v)| Difficulty::parse(v))
+            .collect(),
+        types: fields
+            .iter()
+            .filter(|(k, _)| k == "types")
+            .filter_map(|(_, v)| QuestionType::parse(v))
+            .collect(),
+    };
+    s.with(move |i| {
+        match i.store.deck(id) {
+            Ok(Some(_)) => match i.store.set_deck_style(id, &style) {
+                Ok(()) => i.notify(format!("New questions: {}", style.summary()), false),
+                Err(e) => i.notify(e.to_string(), true),
+            },
+            Ok(None) => return to("/"),
+            Err(e) => return fail(e),
+        }
+        to(format!("/decks/{id}"))
+    })
+    .await
+}
+
 async fn deck(
     State(s): State<Shared>,
     Path(id): Path<DeckId>,
@@ -649,12 +561,15 @@ async fn deck(
         match found {
             Ok(Some((progress, items, notes, d))) => match i.regeneration_plan(id) {
                 Ok(plan) => page(view::deck(
-                    &d,
-                    progress,
-                    &items,
-                    &notes,
-                    &plan,
-                    notes_tab,
+                    view::DeckPage {
+                        deck: &d,
+                        progress,
+                        items: &items,
+                        notes: &notes,
+                        plan: &plan,
+                        style: &i.store.deck_style(id).unwrap_or_default(),
+                        notes_tab,
+                    },
                     i.notice.take(),
                 )),
                 Err(e) => fail(e),
@@ -671,8 +586,10 @@ async fn export(
     Path(id): Path<DeckId>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let anki = q.contains_key("anki");
-    let share = q.contains_key("share");
+    // `kind` is what the one export control sends; the older switches still work.
+    let kind = q.get("kind").map(String::as_str).unwrap_or("");
+    let anki = kind == "anki" || q.contains_key("anki");
+    let share = kind == "share" || q.contains_key("share");
     s.with(move |i| {
         let Ok(Some(deck)) = i.store.deck(id) else {
             return (StatusCode::NOT_FOUND, Html(view::not_found())).into_response();
@@ -735,6 +652,9 @@ async fn delete_deck(State(s): State<Shared>, Path(id): Path<DeckId>) -> Respons
 #[derive(serde::Deserialize)]
 struct TextForm {
     text: String,
+    /// The study session an edit was made from, to return to.
+    #[serde(default)]
+    run: Option<String>,
 }
 
 async fn add_items(
@@ -782,6 +702,26 @@ async fn generate(State(s): State<Shared>, Path(id): Path<DeckId>) -> Response {
     .await
 }
 
+/// The one "write questions" control: add more beside the ones the deck has, or
+/// replace them all from its notes.
+async fn write(
+    State(s): State<Shared>,
+    Path(id): Path<DeckId>,
+    Form(f): Form<WriteForm>,
+) -> Response {
+    if f.how == "replace" {
+        regenerate(State(s), Path(id)).await
+    } else {
+        generate(State(s), Path(id)).await
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct WriteForm {
+    #[serde(default)]
+    how: String,
+}
+
 /// Replace the deck's questions with a fresh set written from its notes. The
 /// page asked first; the old questions go only once the new ones arrive.
 async fn regenerate(State(s): State<Shared>, Path(id): Path<DeckId>) -> Response {
@@ -801,83 +741,11 @@ async fn regenerate(State(s): State<Shared>, Path(id): Path<DeckId>) -> Response
     .await
 }
 
-async fn flag_item(State(s): State<Shared>, Path(id): Path<i64>) -> Response {
-    s.with(move |i| match i.store.item(id) {
-        Ok(Some(item)) => {
-            if let Err(e) = i.store.set_flagged(id, !item.flagged) {
-                i.notify(e.to_string(), true);
-            }
-            to(format!("/decks/{}", item.deck_id))
-        }
-        Ok(None) => to("/"),
-        Err(e) => fail(e),
-    })
-    .await
-}
-
-async fn edit_form(State(s): State<Shared>, Path(id): Path<i64>) -> Response {
-    s.with(move |i| match i.store.item(id) {
-        Ok(Some(item)) => {
-            let text = meno_core::format::write_item(&item.draft);
-            page(view::edit_item(&item, &text, i.notice.take()))
-        }
-        Ok(None) => to("/"),
-        Err(e) => fail(e),
-    })
-    .await
-}
-
-async fn edit_save(
-    State(s): State<Shared>,
-    Path(id): Path<i64>,
-    Form(f): Form<TextForm>,
-) -> Response {
-    s.with(move |i| {
-        let Ok(Some(item)) = i.store.item(id) else {
-            return to("/");
-        };
-        let back = format!("/decks/{}", item.deck_id);
-        let draft = match parse_deck(&f.text) {
-            Ok(mut d) if d.items.len() == 1 => d.items.remove(0),
-            Ok(_) => {
-                i.notify("Edit one question at a time", true);
-                return to(format!("/items/{id}/edit"));
-            }
-            Err(e) => {
-                i.notify(format!("Could not read that: {e}"), true);
-                return to(format!("/items/{id}/edit"));
-            }
-        };
-        match i.store.update_item(id, &draft) {
-            Ok(()) => i.notify("Question saved", false),
-            Err(e) => i.notify(meno_core::friendly::user_message(&e), true),
-        }
-        to(back)
-    })
-    .await
-}
-
-async fn delete_item(State(s): State<Shared>, Path(id): Path<i64>) -> Response {
-    s.with(move |i| match i.store.item(id) {
-        Ok(Some(item)) => {
-            if let Err(e) = i.store.delete_item(id) {
-                i.notify(e.to_string(), true);
-            }
-            to(format!("/decks/{}", item.deck_id))
-        }
-        Ok(None) => to("/"),
-        Err(e) => fail(e),
-    })
-    .await
-}
-
 // -------------------------------------------------------------------- study
 
 #[derive(serde::Deserialize)]
 struct StudyForm {
     mode: String,
-    #[serde(default)]
-    tag: String,
 }
 
 async fn study(
@@ -887,7 +755,6 @@ async fn study(
 ) -> Response {
     s.with(move |i| {
         let started = match f.mode.as_str() {
-            "test" => i.start_test(id, Some(f.tag).filter(|t| !t.is_empty())),
             "cards" => i.start_cards(Some(vec![id])),
             "endless" => i.start_endless(id),
             other => Err(format!("Unknown study mode \"{other}\"")),
@@ -938,6 +805,7 @@ fn reply(
         None => go(h, "/".into()),
         Some(Outcome::Leave(deck)) => go(h, deck_url(deck)),
         Some(Outcome::Results) => go(h, format!("/run/{id}")),
+        Some(Outcome::Edit(item)) => go(h, format!("/items/{item}/edit?run={id}")),
         Some(Outcome::Stay) if !htmx(h) => to(format!("/run/{id}")),
         Some(Outcome::Stay) => {
             let poll = i.poll_ms(id);
@@ -982,100 +850,4 @@ async fn stats(State(s): State<Shared>) -> Response {
         }
     })
     .await
-}
-
-// ----------------------------------------------------------------- settings
-
-fn conn(i: &crate::state::Inner) -> String {
-    view::conn_fragment(i.conn_status.as_deref(), i.running_jobs() > 0)
-}
-
-async fn settings_page(State(s): State<Shared>) -> Response {
-    s.with(|i| {
-        let c = conn(i);
-        page(view::settings(&i.cfg, &c, i.notice.take()))
-    })
-    .await
-}
-
-async fn settings_save(State(s): State<Shared>, Form(f): Form<Vec<(String, String)>>) -> Response {
-    s.with(move |i| {
-        let mut draft = i.cfg.clone();
-        let mut errors = Vec::new();
-        for (n, setting) in settings::all().iter().enumerate() {
-            let key = format!("s{n}");
-            let result = if setting.picks.is_some() {
-                // Every box ticked is a value under the same name, and the
-                // hidden empty one says the field was on the form.
-                let sent: Vec<&str> = f
-                    .iter()
-                    .filter(|(k, _)| *k == key)
-                    .map(|(_, v)| v.as_str())
-                    .collect();
-                if sent.is_empty() {
-                    continue;
-                }
-                let ticked: Vec<String> = sent
-                    .into_iter()
-                    .filter(|v| !v.is_empty())
-                    .map(String::from)
-                    .collect();
-                setting.set_picked(&mut draft, &ticked)
-            } else if setting.toggle {
-                let want = f.iter().any(|(k, _)| *k == key);
-                if (setting.get(&draft) == "yes") == want {
-                    continue;
-                }
-                setting.set(&mut draft, "")
-            } else {
-                // A field the form did not send is left as it is.
-                let Some((_, given)) = f.iter().rev().find(|(k, _)| *k == key) else {
-                    continue;
-                };
-                if setting.secret && given.is_empty() {
-                    continue;
-                }
-                setting.set(&mut draft, given)
-            };
-            if let Err(e) = result {
-                errors.push(e);
-            }
-        }
-        if !errors.is_empty() {
-            let notice = crate::state::Notice {
-                text: errors.join(". "),
-                error: true,
-            };
-            let c = conn(i);
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                page(view::settings(&draft, &c, Some(notice))),
-            )
-                .into_response();
-        }
-        let saved = i.config_path.clone().map(|p| draft.save(&p));
-        i.set_config(draft);
-        match saved {
-            Some(Err(e)) => i.notify(format!("Applied for now, but not saved: {e}"), true),
-            _ => i.notify("Settings saved", false),
-        }
-        to("/settings")
-    })
-    .await
-}
-
-async fn settings_test(State(s): State<Shared>, h: HeaderMap) -> Response {
-    s.with(move |i| {
-        i.test_connection();
-        if htmx(&h) {
-            page(conn(i))
-        } else {
-            to("/settings")
-        }
-    })
-    .await
-}
-
-async fn settings_conn(State(s): State<Shared>) -> Response {
-    s.with(|i| page(conn(i))).await
 }

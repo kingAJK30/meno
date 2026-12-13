@@ -28,7 +28,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, st: &meno_core::stats::Stats) {
                 Span::raw(format!("   ·   {} reviewed today", st.reviewed_today)),
             ]),
             Line::from(Span::styled(
-                " Reviews per day count tests and flashcards.",
+                " Reviews per day count every answer: tests, flashcards and endless.",
                 dim(),
             )),
         ]),
@@ -108,17 +108,41 @@ pub(super) fn draw(f: &mut Frame, area: Rect, st: &meno_core::stats::Stats) {
         right,
     );
 
-    let mut tl = vec![Line::from(Span::styled(" Accuracy by tag", dim()))];
-    if st.by_tag.is_empty() {
+    let [tags_a, weak_a] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(tags_a);
+
+    let mut tl = Vec::new();
+    if !st.by_type.is_empty() {
+        tl.push(Line::from(Span::styled(
+            " Accuracy by question type",
+            dim(),
+        )));
+        for t in &st.by_type {
+            tl.push(Line::from(format!(
+                " {:<24}{:>4.0}%  ({} reviews)",
+                t.kind.label(),
+                t.accuracy() * 100.0,
+                t.reviews
+            )));
+        }
+        tl.push(Line::from(""));
+    }
+    if tl.is_empty() {
         tl.push(Line::from(" No reviews yet."));
     }
-    for (tag, n, c) in st.by_tag.iter().take(8) {
-        tl.push(Line::from(format!(
-            " {:<24}{:>4}%  ({} reviews)",
-            first_line(tag, 22),
-            c * 100 / n.max(&1),
-            n
+    f.render_widget(Paragraph::new(tl), tags_a);
+
+    let mut wl = vec![Line::from(Span::styled(" Questions to work on", dim()))];
+    if st.weak.is_empty() {
+        wl.push(Line::from(" Nothing missed yet."));
+    }
+    for w in &st.weak {
+        wl.push(Line::from(format!(
+            " {:>2}/{:<2} {}",
+            w.misses,
+            w.reviews,
+            first_line(&w.prompt, 40)
         )));
     }
-    f.render_widget(Paragraph::new(tl), tags_a);
+    f.render_widget(Paragraph::new(wl), weak_a);
 }

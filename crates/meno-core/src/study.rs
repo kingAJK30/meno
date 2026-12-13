@@ -4,14 +4,13 @@
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{params, OptionalExtension};
 
-use crate::schedule::{interleave, Confidence, MemoryState, Rating, Scheduler};
+use crate::schedule::{interleave, MemoryState, Rating, Scheduler};
 use crate::store::{DeckId, Item, ItemId, Result, Store};
 
 pub type SessionId = i64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    Test,
     Flashcard,
     /// An open-ended session: see `endless`.
     Endless,
@@ -20,7 +19,6 @@ pub enum Mode {
 impl Mode {
     fn as_str(self) -> &'static str {
         match self {
-            Mode::Test => "test",
             Mode::Flashcard => "flashcard",
             Mode::Endless => "endless",
         }
@@ -36,7 +34,6 @@ pub struct ReviewInput {
     pub rating: Rating,
     pub correct: bool,
     pub answer: Option<String>,
-    pub confidence: Option<Confidence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +129,8 @@ impl Store {
                 input.rating as i64,
                 input.correct,
                 input.answer,
-                input.confidence.map(|c| c as i64),
+                // The column is kept for history; nothing records it now.
+                Option::<i64>::None,
                 ts(now)
             ],
         )?;
@@ -152,11 +150,11 @@ impl Store {
         for &deck in decks {
             let mut items = self.query_items(
                 "JOIN memory_state m ON m.item_id = i.id
-                 WHERE i.deck_id = ?1 AND i.flagged = 0 AND m.due <= ?2 ORDER BY m.due, i.id",
+                 WHERE i.deck_id = ?1 AND m.due <= ?2 ORDER BY m.due, i.id",
                 params![deck, ts(now)],
             )?;
             items.extend(self.query_items(
-                "WHERE i.deck_id = ?1 AND i.flagged = 0
+                "WHERE i.deck_id = ?1
                  AND NOT EXISTS (SELECT 1 FROM memory_state m WHERE m.item_id = i.id)
                  ORDER BY i.position, i.id LIMIT ?2",
                 params![deck, opts.new_per_deck as i64],
@@ -190,7 +188,7 @@ impl Store {
                             .get(&d)
                             .is_some_and(|ts| ts.iter().any(|x| x.eq_ignore_ascii_case(t)))
                 });
-                if !it.flagged && matches {
+                if matches {
                     pool.push(it);
                 }
             }
@@ -278,7 +276,6 @@ mod tests {
             rating,
             correct,
             answer: Some("x".into()),
-            confidence: None,
         }
     }
 
@@ -309,7 +306,7 @@ mod tests {
         let sched = Scheduler::default();
         let now = Utc::now();
         s.record_review(
-            &input(items[0].id, None, Mode::Test, Rating::Good, true),
+            &input(items[0].id, None, Mode::Endless, Rating::Good, true),
             &sched,
             now,
         )
@@ -326,9 +323,9 @@ mod tests {
     }
 
     #[test]
-    fn new_per_deck_limit_and_flagged_items_are_respected() {
+    fn new_per_deck_limit_and_deleted_items_are_respected() {
         let (mut s, d, items) = setup();
-        s.set_flagged(items[1].id, true).unwrap();
+        s.delete_item(items[1].id).unwrap();
         let q = s
             .study_queue(
                 &[d],
@@ -367,15 +364,15 @@ mod tests {
         let (mut s, d, items) = setup();
         let sched = Scheduler::default();
         let now = Utc::now();
-        let sid = s.start_session(Mode::Test, &[d], now).unwrap();
+        let sid = s.start_session(Mode::Endless, &[d], now).unwrap();
         s.record_review(
-            &input(items[0].id, Some(sid), Mode::Test, Rating::Good, true),
+            &input(items[0].id, Some(sid), Mode::Endless, Rating::Good, true),
             &sched,
             now,
         )
         .unwrap();
         s.record_review(
-            &input(items[1].id, Some(sid), Mode::Test, Rating::Again, false),
+            &input(items[1].id, Some(sid), Mode::Endless, Rating::Again, false),
             &sched,
             now,
         )
@@ -418,7 +415,7 @@ mod tests {
     fn deleting_an_item_removes_its_history() {
         let (mut s, _, items) = setup();
         s.record_review(
-            &input(items[0].id, None, Mode::Test, Rating::Good, true),
+            &input(items[0].id, None, Mode::Endless, Rating::Good, true),
             &Scheduler::default(),
             Utc::now(),
         )
@@ -446,7 +443,7 @@ impl Store {
                     COALESCE(SUM(m.item_id IS NULL), 0),
                     COALESCE(SUM(m.item_id IS NOT NULL AND m.due <= ?2), 0)
              FROM items i LEFT JOIN memory_state m ON m.item_id = i.id
-             WHERE i.deck_id = ?1 AND i.flagged = 0",
+             WHERE i.deck_id = ?1",
             params![deck, ts(now)],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
@@ -464,7 +461,7 @@ mod progress_tests {
     use crate::format::parse_deck;
 
     #[test]
-    fn counts_new_due_and_ignores_flagged() {
+    fn counts_new_due_and_ignores_deleted() {
         let mut s = Store::open_in_memory().unwrap();
         let d = s
             .import_deck(
@@ -488,12 +485,11 @@ mod progress_tests {
             rating: Rating::Again,
             correct: false,
             answer: None,
-            confidence: None,
         };
         let st = s
             .record_review(&input(items[0].id), &Scheduler::default(), now)
             .unwrap();
-        s.set_flagged(items[2].id, true).unwrap();
+        s.delete_item(items[2].id).unwrap();
         assert_eq!(
             s.deck_progress(d, now).unwrap(),
             DeckProgress {
@@ -535,7 +531,7 @@ impl Store {
             rest.extend(
                 self.items(d)?
                     .into_iter()
-                    .filter(|i| !i.flagged && !taken.contains(&i.id)),
+                    .filter(|i| !taken.contains(&i.id)),
             );
         }
         rng.shuffle(&mut rest);
@@ -550,7 +546,7 @@ mod endless_pool_tests {
     use crate::format::parse_deck;
 
     #[test]
-    fn orders_due_then_new_then_the_rest_and_skips_flagged() {
+    fn orders_due_then_new_then_the_rest() {
         let mut s = Store::open_in_memory().unwrap();
         let d = s
             .import_deck(
@@ -571,14 +567,13 @@ mod endless_pool_tests {
                 rating: r,
                 correct: true,
                 answer: None,
-                confidence: None,
             };
             s.record_review(&i, &sched, now - chrono::Duration::days(30))
                 .unwrap()
         };
         rev(&mut s, items[0].id, Rating::Again); // reviewed long ago and due now
         rev(&mut s, items[1].id, Rating::Easy); // reviewed long ago, easy, so due later... may also be due
-        s.set_flagged(items[3].id, true).unwrap();
+        s.delete_item(items[3].id).unwrap();
         let pool = s
             .endless_pool(&[d], now, &mut fastrand::Rng::with_seed(1))
             .unwrap();
@@ -586,7 +581,7 @@ mod endless_pool_tests {
         assert_eq!(
             ids,
             vec![items[0].id, items[1].id, items[2].id],
-            "due first (oldest due first), then never-seen; flagged excluded"
+            "due first (oldest due first), then never-seen"
         );
     }
 }

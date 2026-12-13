@@ -12,9 +12,6 @@ pub(super) fn draw(f: &mut Frame, area: Rect, sv: &settings::SettingsView) {
     let mut selected_row = 0;
     let mut section = "";
     for (i, setting) in settings::all().iter().enumerate() {
-        if setting.advanced && !sv.show_advanced {
-            continue;
-        }
         if setting.section != section {
             section = setting.section;
             if !items.is_empty() {
@@ -37,18 +34,6 @@ pub(super) fn draw(f: &mut Frame, area: Rect, sv: &settings::SettingsView) {
             Span::raw(value),
         ])));
     }
-    items.push(ListItem::new(""));
-    if sv.sel == settings::all().len() {
-        selected_row = items.len();
-    }
-    items.push(ListItem::new(
-        Line::from(if sv.show_advanced {
-            "Advanced settings ▾"
-        } else {
-            "Advanced settings ▸"
-        })
-        .style(accent()),
-    ));
     let mut st = ListState::default().with_selected(Some(selected_row));
     let title = " Settings ";
     f.render_stateful_widget(
@@ -61,9 +46,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, sv: &settings::SettingsView) {
     if let Some(p) = &sv.picking {
         draw_picker(f, form, sv.selected().map_or("", |s| s.label), p);
     }
-    let help_text = sv
-        .selected()
-        .map_or("Enter shows or hides the advanced settings", |s| s.help);
+    let help_text = sv.selected().map_or("", |s| s.help);
     let mut lines = vec![Line::from(help_text).style(dim())];
     if let Some(c) = &sv.conn_status {
         lines.push(Line::from(c.clone()).style(accent()));

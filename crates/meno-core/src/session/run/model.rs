@@ -4,16 +4,13 @@
 use std::time::Instant;
 
 use crate::grade::Given;
-use crate::schedule::Confidence;
 use crate::store::Item;
 use crate::study::Mode;
 
-use super::answer::{AnswerState, Blank};
+use super::answer::AnswerState;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RunKind {
-    /// A scored test over a fixed set of questions.
-    Test,
     /// Flashcards: reveal, then rate your recall.
     Cards,
     /// An open-ended mix of the deck's questions and generated ones.
@@ -24,15 +21,9 @@ impl RunKind {
     /// How reviews from this kind of run are recorded.
     pub fn review_mode(self) -> Mode {
         match self {
-            RunKind::Test => Mode::Test,
             RunKind::Cards => Mode::Flashcard,
             RunKind::Endless => Mode::Endless,
         }
-    }
-
-    /// Tests ask "how sure are you?" before the result; the others stay out of the way.
-    pub(in crate::session) fn asks_confidence(self) -> bool {
-        self == RunKind::Test
     }
 
     /// A correct answer moves on by itself.
@@ -40,34 +31,15 @@ impl RunKind {
         self == RunKind::Endless
     }
 
-    /// What Enter does on an empty answer.
-    pub(in crate::session) fn blank_policy(self) -> Blank {
-        if self == RunKind::Endless {
-            Blank::Ignore
-        } else {
-            Blank::Submit
-        }
-    }
-
     /// Ending is the normal way out, so it needs no confirmation.
     pub(in crate::session) fn ends_without_confirm(self) -> bool {
         self == RunKind::Endless
     }
 
-    /// Flagging the question being answered also skips it.
-    pub(in crate::session) fn skips_flagged_question(self) -> bool {
-        self == RunKind::Endless
-    }
-
-    /// New questions are generated from the misses when the run ends.
-    pub fn generates_when_finished(self) -> bool {
-        self == RunKind::Test
-    }
-
     pub(in crate::session) fn first_step(self, item: &Item) -> Step {
         match self {
             RunKind::Cards => Step::Front,
-            RunKind::Test | RunKind::Endless => Step::Answer(AnswerState::new(&item.draft)),
+            RunKind::Endless => Step::Answer(AnswerState::new(&item.draft)),
         }
     }
 }
@@ -92,9 +64,10 @@ pub enum Explanation {
 
 pub struct Feedback {
     pub given: Given,
-    pub confidence: Option<Confidence>,
     pub mark: Mark,
     pub explanation: Explanation,
+    /// The note the question was written from, when it was written from one.
+    pub source: Option<crate::notes::Citation>,
     /// Auto-advancing runs: when this correct answer moves on by itself.
     pub auto_at: Option<Instant>,
 }
@@ -111,8 +84,6 @@ impl Feedback {
 /// Where the learner is with the current question.
 pub enum Step {
     Answer(AnswerState),
-    /// Tests: rating confidence in the answer just given.
-    Confidence(Given),
     Feedback(Feedback),
     /// Flashcards: question showing.
     Front,

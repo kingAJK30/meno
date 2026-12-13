@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use crate::endless::Improvement;
 use crate::grade::Verdict;
 use crate::input::{KeyCode, KeyEvent};
-use crate::schedule::{Confidence, Rating};
-use crate::store::{DeckId, Item};
+use crate::schedule::Rating;
+use crate::store::{DeckId, Item, ItemId};
 use crate::study::{ReviewInput, SessionId};
 
 pub use answer::AnswerState;
@@ -43,6 +43,9 @@ pub enum Signal {
     Leave,
     /// Some answers are recorded: check before ending.
     ConfirmEnd,
+    /// The learner wants to edit this question: show an editor, then call
+    /// `Run::item_edited` with what was saved.
+    Edit(ItemId),
 }
 
 pub struct Run {
@@ -53,6 +56,8 @@ pub struct Run {
     pub questions: Questions,
     pub phase: Phase,
     pub correct: usize,
+    /// `d` was pressed once on this question; a second press deletes it.
+    delete_armed: bool,
 }
 
 impl Run {
@@ -73,6 +78,7 @@ impl Run {
             questions,
             phase: Phase::Waiting,
             correct: 0,
+            delete_armed: false,
         };
         let signal = run.present_next(env);
         run.top_up(env);
@@ -131,20 +137,20 @@ impl Run {
         }
     }
 
+    /// The footer for the screen the learner is on: the few keys they need
+    /// now, and `?` for the rest where typing does not use the keys. Short on
+    /// purpose, so it stays on one line.
     pub fn hint(&self) -> String {
-        let endless = self.kind == RunKind::Endless;
         let step = match &self.phase {
-            Phase::Waiting => return "Esc end session".into(),
+            Phase::Waiting => return "Esc end".into(),
             Phase::Active(a) => &a.step,
         };
-        match (step, endless) {
-            (Step::Answer(_), true) => "Enter submit · Ctrl-G I don't know · Ctrl-F flag bad question · Esc end session",
-            (Step::Answer(_), false) => "Enter submit (next blank in a fill-in) · ↑↓ or 1-9 pick an option · Esc end test",
-            (Step::Confidence(_), _) => "1 guessing · 2 fairly sure · 3 certain · Enter skip · Esc end test",
-            (Step::Feedback(_), true) => "Enter next · y/n override your mark · x flag question · Esc end session",
-            (Step::Feedback(_), false) => "Enter next · y/n override your mark · x flag question · Esc end test",
-            (Step::Front, _) => "Space show answer · Esc end session",
-            (Step::Back, _) => "1 again · 2 hard · 3 good · 4 easy · x flag question · Esc end session",
+        match step {
+            Step::Answer(_) => "Enter submit · Ctrl-G don't know · Esc end",
+            Step::Feedback(fb) if fb.verdict().is_none() => "y I was right · n I was wrong",
+            Step::Feedback(_) => "Enter next · e edit · d delete · ? more · Esc end",
+            Step::Front => "Space show answer · ? more · Esc end",
+            Step::Back => "1 again · 2 hard · 3 good · 4 easy · ? more · Esc end",
         }
         .into()
     }
@@ -232,12 +238,14 @@ impl Run {
         if key.code == KeyCode::Esc {
             return self.escape();
         }
+        if key.code != KeyCode::Char('d') {
+            self.delete_armed = false;
+        }
         let Phase::Active(active) = &self.phase else {
             return Signal::Continue;
         };
         match active.step {
             Step::Answer(_) => self.answer_key(key, env),
-            Step::Confidence(_) => self.confidence_key(key, env),
             Step::Feedback(_) => self.feedback_key(key, env),
             Step::Front => self.front_key(key),
             Step::Back => self.card_back_key(key, env),
@@ -313,7 +321,6 @@ impl Run {
         rating: Rating,
         correct: bool,
         answer: Option<String>,
-        confidence: Option<Confidence>,
         env: &mut dyn RunEnv,
     ) -> Signal {
         let Phase::Active(active) = &self.phase else {
@@ -326,7 +333,6 @@ impl Run {
             rating,
             correct,
             answer,
-            confidence,
         };
         if let Err(e) = env.record_review(&input) {
             env.notify(e, true);

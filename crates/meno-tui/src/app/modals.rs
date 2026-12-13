@@ -6,11 +6,11 @@ use meno_core::store::{DeckId, ItemId};
 use meno_core::deckfile::Incoming;
 use meno_core::notes::NoteId;
 
-use super::notes::NoteReview;
-use super::App;
+use super::{App, Screen};
 use crate::files;
 use crate::picker::{FilePicker, Outcome as PickOutcome, PickMode};
 use meno_core::archive::OnClash;
+use meno_core::config::{Difficulty, QuestionType};
 use meno_core::input::{TextArea, TextInput};
 
 /// What a prompt or confirmation is for, so the answer knows what to do.
@@ -21,7 +21,6 @@ pub enum Purpose {
     /// Export without review history, for giving the deck to someone else.
     ExportShare(DeckId),
     ExportAnki(DeckId),
-    TestTag(DeckId),
     DeleteDeck(DeckId),
     DeleteItem(ItemId),
     DeleteNote(NoteId),
@@ -45,7 +44,7 @@ pub enum Modal {
     /// A deck of that name exists: replace it, or import beside it?
     Clash(Box<Incoming>),
     /// Text a model read from an image, to keep or drop.
-    Note(Box<NoteReview>),
+    Note(Box<meno_core::session::intake::Intake>),
     /// Writing or fixing one question in the deck-file format. `id` is None
     /// for a new question.
     EditItem {
@@ -53,15 +52,161 @@ pub enum Modal {
         id: Option<ItemId>,
         area: TextArea,
     },
+    /// Choosing how a deck's new questions are written.
+    Style(StyleForm),
+    /// A few lettered choices for one action, such as the kinds of export.
+    Menu(Menu),
+}
+
+/// What picking an entry of a [`Menu`] does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// Export the deck with your progress: a backup.
+    Backup(DeckId),
+    /// Export without progress, to give to someone.
+    Share(DeckId),
+    /// Export a tab-separated file for Anki.
+    Anki(DeckId),
+    /// Ask the model for more questions beside the ones the deck has.
+    WriteMore(DeckId),
+    /// Replace the deck's questions with a fresh set from its notes.
+    Rebuild(DeckId),
+    NewFromNotes,
+    ImportFile,
+}
+
+/// A short list of choices, each picked by one letter.
+pub struct Menu {
+    pub title: String,
+    pub items: Vec<(char, String, Then)>,
+}
+
+impl Menu {
+    fn new(title: &str, items: &[(char, &str, Then)]) -> Self {
+        Menu {
+            title: title.into(),
+            items: items
+                .iter()
+                .map(|(k, label, then)| (*k, label.to_string(), then.clone()))
+                .collect(),
+        }
+    }
+
+    pub fn export(deck: DeckId) -> Self {
+        Menu::new(
+            "Export this deck",
+            &[
+                (
+                    'b',
+                    "Backup, with your progress (.meno)",
+                    Then::Backup(deck),
+                ),
+                (
+                    's',
+                    "To share, without your progress (.meno)",
+                    Then::Share(deck),
+                ),
+                ('a', "For Anki (text file)", Then::Anki(deck)),
+            ],
+        )
+    }
+
+    pub fn write(deck: DeckId) -> Self {
+        Menu::new(
+            "Write questions",
+            &[
+                (
+                    'a',
+                    "Add more, beside the ones you have",
+                    Then::WriteMore(deck),
+                ),
+                (
+                    'r',
+                    "Replace them all, from your notes",
+                    Then::Rebuild(deck),
+                ),
+            ],
+        )
+    }
+
+    pub fn new_deck() -> Self {
+        Menu::new(
+            "New deck",
+            &[
+                ('n', "From your notes", Then::NewFromNotes),
+                ('f', "From a deck file", Then::ImportFile),
+            ],
+        )
+    }
+}
+
+/// The deck style being chosen: three difficulty levels, then three kinds of
+/// question, each ticked or not, with a cursor over the six rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyleForm {
+    pub deck: DeckId,
+    pub difficulty: [bool; 3],
+    pub types: [bool; 3],
+    pub cursor: usize,
+}
+
+impl StyleForm {
+    pub fn new(deck: DeckId, style: &meno_core::config::Style) -> Self {
+        let allowed = style.allowed_types();
+        StyleForm {
+            deck,
+            difficulty: Difficulty::ALL.map(|d| style.difficulty.contains(&d)),
+            types: QuestionType::ALL.map(|t| allowed.contains(&t)),
+            cursor: 0,
+        }
+    }
+
+    pub fn style(&self) -> meno_core::config::Style {
+        meno_core::config::Style {
+            difficulty: Difficulty::ALL
+                .into_iter()
+                .zip(self.difficulty)
+                .filter_map(|(d, on)| on.then_some(d))
+                .collect(),
+            types: QuestionType::ALL
+                .into_iter()
+                .zip(self.types)
+                .filter_map(|(t, on)| on.then_some(t))
+                .collect(),
+        }
+    }
+
+    fn toggle(&mut self) {
+        match self.cursor {
+            i @ 0..=2 => self.difficulty[i] = !self.difficulty[i],
+            i => self.types[i - 3] = !self.types[i - 3],
+        }
+    }
 }
 
 pub fn hint(m: &Modal) -> String {
     match m {
-        Modal::FilePicker(_) => "↑↓ move · Enter open or choose · ← parent · type to filter · Tab all files · Ctrl-H hidden · ~ home · Esc cancel".into(),
-        Modal::Clash(_) => "r replace the existing deck · n import as a new deck · Esc cancel".into(),
+        Modal::FilePicker(_) => {
+            "↑↓ move · Enter choose · ← up · type to filter · Esc cancel".into()
+        }
+        Modal::Clash(_) => {
+            "r replace the existing deck · n import as a new deck · Esc cancel".into()
+        }
         Modal::Note(_) => "y keep this note · n drop it · Esc drop the rest".into(),
         Modal::Confirm { .. } => "y yes · n or Esc no".into(),
         Modal::EditItem { .. } => "Ctrl-S save · Esc cancel · Enter new line".into(),
+        Modal::Style(_) => "↑↓ move · Space tick · Enter save · Esc cancel".into(),
+        Modal::Menu(m) => {
+            let keys: Vec<String> = m
+                .items
+                .iter()
+                .map(|(k, label, _)| {
+                    let first = label.split([',', '(']).next().unwrap_or(label).trim();
+                    format!("{k} {}", first.to_lowercase())
+                })
+                .collect();
+            format!("{} · Esc cancel", keys.join(" · "))
+        }
         _ => "Enter confirm · Esc cancel".into(),
     }
 }
@@ -111,12 +256,9 @@ impl App {
                 _ => self.modal = Some(Modal::Clash(incoming)),
             },
             Modal::Note(review) => match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.review_note(review, true),
-                KeyCode::Char('n' | 'N') => self.review_note(review, false),
-                KeyCode::Esc => {
-                    let (deck, first) = (review.deck, review.first_batch);
-                    self.finish_review(deck, first);
-                }
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.review_note(*review, true),
+                KeyCode::Char('n' | 'N') => self.review_note(*review, false),
+                KeyCode::Esc => self.finish_intake(*review),
                 _ => self.modal = Some(Modal::Note(review)),
             },
             Modal::EditItem { deck, id, mut area } => {
@@ -136,6 +278,37 @@ impl App {
                     }
                 }
             }
+            Modal::Menu(menu) => match key.code {
+                KeyCode::Esc => {}
+                KeyCode::Char(c) => {
+                    let c = c.to_ascii_lowercase();
+                    match menu.items.iter().find(|(k, _, _)| *k == c) {
+                        Some((_, _, then)) => {
+                            let then = then.clone();
+                            self.run_then(then);
+                        }
+                        None => self.modal = Some(Modal::Menu(menu)),
+                    }
+                }
+                _ => self.modal = Some(Modal::Menu(menu)),
+            },
+            Modal::Style(mut form) => match key.code {
+                KeyCode::Esc => {}
+                KeyCode::Up | KeyCode::Char('k') => {
+                    form.cursor = form.cursor.saturating_sub(1);
+                    self.modal = Some(Modal::Style(form));
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    form.cursor = (form.cursor + 1).min(5);
+                    self.modal = Some(Modal::Style(form));
+                }
+                KeyCode::Char(' ') => {
+                    form.toggle();
+                    self.modal = Some(Modal::Style(form));
+                }
+                KeyCode::Enter => self.save_style(&form),
+                _ => self.modal = Some(Modal::Style(form)),
+            },
             Modal::Confirm { text, purpose } => match key.code {
                 KeyCode::Char('y' | 'Y') => self.confirmed(purpose),
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => {}
@@ -166,18 +339,38 @@ impl App {
                 .map(|_| ()),
         };
         if let Err(e) = saved {
-            self.set_error(meno_core::friendly::user_message(&e));
+            self.set_error(meno_core::friendly::save_problem(&e));
             return false;
         }
         self.set_status("Question saved");
+        if let (Some(id), Screen::Run(run)) = (id, &mut self.screen) {
+            run.item_edited(id, draft);
+        }
         self.refresh_current();
         true
+    }
+
+    /// Open the picker for how this deck's new questions are written.
+    pub(super) fn open_style(&mut self, deck: DeckId) {
+        match self.store.deck_style(deck) {
+            Ok(style) => self.modal = Some(Modal::Style(StyleForm::new(deck, &style))),
+            Err(e) => self.set_error(e.to_string()),
+        }
+    }
+
+    fn save_style(&mut self, form: &StyleForm) {
+        let style = form.style();
+        if let Err(e) = self.store.set_deck_style(form.deck, &style) {
+            self.set_error(e.to_string());
+            return;
+        }
+        self.set_status(format!("New questions: {}", style.summary()));
+        self.refresh_current();
     }
 
     fn submit_prompt(&mut self, purpose: Purpose, value: String) {
         match purpose {
             Purpose::NewDeck => self.start_new_deck(value),
-            Purpose::TestTag(deck) => self.start_test(deck, (!value.is_empty()).then_some(value)),
             Purpose::Export(deck) | Purpose::ExportShare(deck) if !value.is_empty() => {
                 let progress = matches!(purpose, Purpose::Export(_));
                 match files::export_archive_file(
@@ -229,8 +422,7 @@ impl App {
             Purpose::NewDeck
             | Purpose::Export(_)
             | Purpose::ExportShare(_)
-            | Purpose::ExportAnki(_)
-            | Purpose::TestTag(_) => {}
+            | Purpose::ExportAnki(_) => {}
         }
     }
 }

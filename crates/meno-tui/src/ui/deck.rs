@@ -39,19 +39,19 @@ fn draw_questions(f: &mut Frame, area: Rect, dv: &DeckView) {
     let focused = dv.focus == Pane::Questions;
     let [list_area, detail_area] =
         Layout::vertical([Constraint::Min(5), Constraint::Length(9)]).areas(area);
-    let title = format!(" {} · {} questions ", dv.deck.name, dv.rows.len());
+    let style = if dv.style.is_default() {
+        String::new()
+    } else {
+        format!("· new: {} ", dv.style.summary())
+    };
+    let title = format!(" {} · {} questions {style}", dv.deck.name, dv.rows.len());
     // What is left of the row after the flag mark and the due label.
-    let width = (list_area.width as usize).saturating_sub(2 + 2 + 9).max(10);
+    let width = (list_area.width as usize).saturating_sub(2 + 9).max(10);
     let items: Vec<ListItem> = dv
         .rows
         .iter()
         .map(|r| {
             let mut spans = Vec::new();
-            spans.push(if r.item.flagged {
-                Span::styled("⚑ ", Style::new().fg(Color::Red))
-            } else {
-                Span::raw("  ")
-            });
             spans.push(Span::raw(format!(
                 "{:<width$}",
                 first_line(&prompt_text(&r.item.draft), width.saturating_sub(1))
@@ -100,12 +100,6 @@ fn draw_questions(f: &mut Frame, area: Rect, dv: &DeckView) {
                     Span::raw(tx(w)),
                 ]));
             }
-            if r.item.flagged {
-                lines.push(
-                    Line::from("Flagged: excluded from tests and study (x to unflag)")
-                        .style(Style::new().fg(Color::Red)),
-                );
-            }
             Text::from(lines)
         }
     };
@@ -152,7 +146,7 @@ fn draw_notes(f: &mut Frame, area: Rect, dv: &DeckView) {
         .map(|n| {
             ListItem::new(vec![
                 Line::from(first_line(&n.filename, width)).style(bold()),
-                Line::from(format!("  ~{} words", n.chars / 6)).style(dim()),
+                Line::from(format!("  {} words", n.words)).style(dim()),
             ])
         })
         .collect();

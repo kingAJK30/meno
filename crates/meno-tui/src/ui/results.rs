@@ -25,11 +25,6 @@ pub(super) fn draw(f: &mut Frame, area: Rect, r: &Results) {
     if let Some(imp) = &r.improvement {
         lines.extend(improvement_lines(imp, r.generated_kept));
     }
-    if r.kind == RunKind::Test && r.generating {
-        lines
-            .push(Line::from("  ⠿ Generating new questions from what you missed…").style(accent()));
-        lines.push(Line::from(""));
-    }
     if r.missed.is_empty() {
         lines.push(
             Line::from(if r.improvement.is_some() {
@@ -42,7 +37,6 @@ pub(super) fn draw(f: &mut Frame, area: Rect, r: &Results) {
     } else {
         lines.push(
             Line::from(match r.kind {
-                RunKind::Test => "  Missed:",
                 RunKind::Endless => "  Still to work on:",
                 RunKind::Cards => "  Marked 'Again':",
             })

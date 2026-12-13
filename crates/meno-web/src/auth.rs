@@ -2,6 +2,10 @@
 //! token, which is checked from a cookie (after the login form) or a bearer
 //! header. Every state-changing request must come from the page's own origin.
 
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
@@ -9,12 +13,46 @@ use axum::response::{IntoResponse, Redirect, Response};
 
 pub const COOKIE: &str = "meno_auth";
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Guard {
     pub token: Option<String>,
     /// Bound to loopback without a token: refuse requests whose Host is not a
     /// loopback name, so a hostile page cannot reach the server by DNS rebinding.
     pub check_host: bool,
+    /// Slows down anyone guessing the token.
+    pub limiter: Limiter,
+}
+
+/// Wrong tokens allowed in one window before everything is refused for a while.
+const MAX_FAILURES: usize = 10;
+const WINDOW: Duration = Duration::from_secs(60);
+
+/// Counts wrong tokens. After `MAX_FAILURES` within a minute every request is
+/// refused (429) until the oldest of them is a minute old, which makes guessing a
+/// token take far longer than the token is worth. Shared by every clone of the
+/// guard, so it covers the login form and the bearer header alike.
+#[derive(Clone, Default)]
+pub struct Limiter(Arc<Mutex<VecDeque<Instant>>>);
+
+impl Limiter {
+    fn recent(&self, now: Instant) -> std::sync::MutexGuard<'_, VecDeque<Instant>> {
+        let mut q = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        while q.front().is_some_and(|t| now.duration_since(*t) >= WINDOW) {
+            q.pop_front();
+        }
+        q
+    }
+
+    /// Whether too many wrong tokens have been tried lately.
+    pub fn locked(&self) -> bool {
+        self.recent(Instant::now()).len() >= MAX_FAILURES
+    }
+
+    /// Note one wrong token.
+    pub fn fail(&self) {
+        let now = Instant::now();
+        self.recent(now).push_back(now);
+    }
 }
 
 /// Compare without stopping at the first difference.
@@ -87,12 +125,30 @@ pub async fn guard(State(g): State<Guard>, req: Request, next: Next) -> Response
             if authority != host {
                 return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
             }
+        } else if let Some(site) = h.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+            // A browser that sends no Origin still says where the request came
+            // from; anything but this site (or the address bar) is refused.
+            if !matches!(site, "same-origin" | "none") {
+                return (StatusCode::FORBIDDEN, "cross-site request refused").into_response();
+            }
         }
     }
     let path = req.uri().path();
-    let open = path == "/login" || path.starts_with("/static/");
+    let is_static = path.starts_with("/static/");
+    if g.token.is_some() && !is_static && g.limiter.locked() {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            "too many wrong tokens; wait a minute",
+        )
+            .into_response();
+    }
+    let open = path == "/login" || is_static;
     if open || authed(&g, h) {
         return next.run(req).await;
+    }
+    if cookie(h, COOKIE).is_some() || bearer(h).is_some() {
+        g.limiter.fail();
     }
     if *req.method() == Method::GET && !h.contains_key("hx-request") {
         Redirect::to("/login").into_response()
@@ -111,6 +167,31 @@ mod tests {
         assert!(!same("abc", "abd"));
         assert!(!same("abc", "abcd"));
         assert!(!same("", "a"));
+    }
+
+    #[test]
+    fn ten_wrong_tokens_in_a_minute_lock_the_door() {
+        let l = Limiter::default();
+        for _ in 0..MAX_FAILURES - 1 {
+            l.fail();
+        }
+        assert!(!l.locked());
+        l.fail();
+        assert!(l.locked());
+        assert!(
+            !Limiter::default().locked(),
+            "each server has its own count"
+        );
+    }
+
+    #[test]
+    fn old_failures_are_forgotten() {
+        let l = Limiter::default();
+        let long_ago = Instant::now() - WINDOW - Duration::from_secs(1);
+        for _ in 0..MAX_FAILURES * 2 {
+            l.0.lock().unwrap().push_back(long_ago);
+        }
+        assert!(!l.locked(), "a minute later the count starts again");
     }
 
     #[test]

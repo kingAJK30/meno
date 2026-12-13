@@ -11,11 +11,11 @@ manifest.json     the deck, its questions, and (optionally) your progress
 notes/1.txt …     the extracted text of each note
 ```
 
-The manifest is JSON with a `format` and a `version`, so other tools can read it and Meno can refuse a file from a newer version with a clear message. It holds each question (its kind, answers, explanation, tags, whether you flagged it, whether it was generated, and which note it came from) and, unless you leave them out, each question's **progress**: its memory state and the full history of your answers. Unzip it and look.
+The manifest is JSON with a `format` and a `version`, so other tools can read it and Meno can refuse a file from a newer version with a clear message. It holds each question (its kind, answers, explanation, tags, whether it was generated, and which note it came from) and, unless you leave them out, each question's **progress**: its memory state and the full history of your answers. Unzip it and look.
 
-- **Export** (`e` on a deck, `meno export DECK`, or the *Export* button on the web page) writes a `.meno` file with your progress, which makes it a backup that restores everything.
-- **Export to share** (`X`, `meno export DECK --no-progress`, or *Export to share*) leaves out progress, and with it the answers you typed. Questions and notes are still included, so check you have the right to share the notes.
-- **Import** (`i`, `meno import FILE`, or the upload form) creates a new deck. If a deck of that name already exists you are asked whether to **replace** it (its history is lost) or import beside it as a new deck named `Name (2)`. Decks are never merged. Importing is all or nothing.
+- **Export** (`e` on a deck, then `b`; `meno export DECK`; or the *Export* control on the web page) writes a `.meno` file with your progress, which makes it a backup that restores everything. `e` asks what kind: a backup, a copy to share, or a file for Anki.
+- **Export to share** (`e` then `s`; `meno export DECK --no-progress`; or *to share* in the web export control) leaves out progress, and with it the answers you typed. Questions and notes are still included, so check you have the right to share the notes.
+- **Import** (`N` then `f`, `meno import FILE`, or the upload form) creates a new deck. If a deck of that name already exists you are asked whether to **replace** it (its history is lost) or import beside it as a new deck named `Name (2)`. Decks are never merged. Importing is all or nothing.
 - A newer Meno's file is refused; an older Meno's file is always read.
 
 Notes you add are stored as text only, not as the original files, so a deck file is also text only.
@@ -49,7 +49,7 @@ Q: Which of these is a prokaryote?
 | `C:` | A cloze: wrap each blank in `{{double braces}}` |
 | `A:` | The answer to a short-answer question |
 | `Alt:` | Another accepted answer (repeat for more) |
-| `Why:` | An explanation, shown after you answer |
+| `Why:` | An explanation, shown on a flashcard's back. Questions the model writes have none: when you get one wrong, the model explains your answer then |
 | `Tags:` | Comma-separated tags, on the deck or on a single question |
 | `- [x]` / `- [ ]` | The options of a multiple-choice question; exactly one is `[x]` |
 

@@ -4,7 +4,16 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-12
+
+The first public beta. Changes since the first commit:
+
 ### Added
+- **Why you were wrong, not a stored why.** A wrong answer is explained by the model from your own answer and, for a question written from your notes, the passage it came from. Generated questions no longer carry an explanation (the model is not asked for one), and a `Why:` stored with a question is not shown after an answer.
+- **Source citations.** Feedback names the note a question was written from and the sentence in it that matches best (terminal and `meno-web`).
+- **Edit and delete in the session.** `e` and `d` (twice) on the feedback screen and on a flashcard's back, and *Edit* and *Delete* buttons in `meno-web`. An edited question changes for the rest of the session; a deleted one leaves no review.
+- **Difficulty and question types, per deck.** On the deck screen, before studying (`m`, or the *New questions* box in `meno-web`), choose how hard a deck's new questions are (easy, medium, hard, or a mix; none matches the deck) and which kinds are written (short answer, fill in the blank, multiple choice). Each deck keeps its own choice, it is saved in `.meno` files, and it steers all generation for that deck, endless included. A type that was not asked for is discarded even if the model writes it. Not a global setting.
+- **Stats.** Accuracy by question type and the questions you miss most, in the terminal and in `meno-web`.
 - **Decks from notes.** Make a deck by giving Meno your notes (md, txt, PDF, docx, HTML, EPUB, or images) and the local model writes the questions. `N` in the terminal app, a form in `meno-web`, and `meno new`. Notes can be added to any deck, and all generation (first batch, on request, after a test, endless) writes from them.
 - Images are read by an optional vision model (`llm.vision_model`); you check the text before it is saved.
 - Scanned PDFs and image notes are read with Tesseract first (about 1 s for the 22-page scanned textbook in `examples/notes`, a page per core, with over 99% of words right). Ruled lines (blanks, table rules, underlines) are erased before OCR, which keeps the words beside them apart, and each page is read line by line across, keeping table rows together. `ocr.languages` is chosen by ticking languages by name in the settings (a list of the ones Tesseract has installed; a pop-up in the terminal app, check boxes in `meno-web`), saved with English last, which reads accents better; the config file also takes commas as well as `+` (`eng,spa` used to turn OCR off, sending every page to the vision model). The Nix packages use Tesseract's fast language data, which was faster and more accurate than the standard data on that book. Only pages OCR is unsure about go to the vision model (at most 4 per file by default). New settings `ocr.command`, `ocr.languages`, `ocr.min_confidence`, `ocr.vision_pages`, `ocr.workers` and `llm.vision_parallel`. The Nix packages and the Docker image include Tesseract with English, Spanish, French, German, Portuguese and Italian; `mkMenoWith` takes `ocrLanguages`. A language that is not installed is reported with the list of those that are. `MENO_TRACE_INGEST=1` prints stage timings.
@@ -18,7 +27,31 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - TeX math is typeset in the browser with a bundled KaTeX.
 - Docker image and NixOS module for `meno-web`.
 
+### Security and robustness
+- **`meno-web` reads notes in the background.** An upload used to run the whole extraction while holding the server's one lock, so a slow scan or image model froze every other page. It now returns at once, the page shows "Working in the background…" and refreshes itself when the work is done, and image notes waiting for a check get a link. At most two batches are read at a time.
+- **A job that panics no longer leaves a spinner running forever** (terminal and web). It is reported and dropped.
+- **A Content-Security-Policy** with no inline script (confirmations moved into the bundled script), plus `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy`.
+- **Token guessing is throttled**: ten wrong tokens in a minute lock the server for that minute. The cookie is `Secure` behind an HTTPS proxy. A request that says it came from another site (`Sec-Fetch-Site`) is refused even without an `Origin`.
+- **Session ids come from the operating system's randomness**, not the shuffling generator.
+- **Hostile files**: zip-based files (`.meno`, Word, EPUB) have a total unpack budget, pictures have a pixel limit, and a PDF picture that inflates far past its declared size is refused before it is unpacked.
+- **SQLite updated** (`rusqlite` 0.44, which bundles a SQLite that fixes RUSTSEC-2026-0459). Dependencies are now checked for vulnerabilities in CI.
+- **Failure cases are handled and tested** (a damaged library, a full disk, a crash mid-write, two programs writing at once, a broken settings file, no model). Each now ends in a sentence that says what is wrong and what to do, and a damaged library is refused without being changed. The tests found and fixed three real problems: rebuilding a deck's questions deleted the old ones even when the new ones failed to save; two programs sharing the library failed at once with "database is locked" (writes now take the lock up front and wait up to five seconds); and nothing checked the file at start.
+- **A daily backup copy** of the library (`meno.db.bak`), taken with SQLite's own consistent copy.
+- **The first-run screen is accurate** (it still named a key that no longer imports) and says what works without a model; `meno list` on an empty library says how to make a deck.
+- **The minimum Rust version is 1.89**, not 1.80 as stated before (dependencies already needed it).
+
+### Removed
+- **Test mode** and everything only it used: the confidence prompt ("how sure are you?"), `T` test by tag, the settings *Test length*, *Ask how sure you are* and *Questions per test*, and the questions written after a test. Studying is Endless or Flashcards. Old config files that still carry `study.test_length` or `study.ask_confidence` load fine; the keys are ignored.
+- **Flagging a question** (`x`, `Ctrl-F`, and the flag buttons). Edit it or delete it instead; deleting asks twice. Questions that were flagged are brought back into use when the database is upgraded (nothing is deleted), so look through a deck you had flagged questions in.
+- **Tags as a stat.** The model is no longer asked for tags, and the by-tag table is gone from stats. `Tags:` in hand-written decks is still read and kept.
+- **The advanced settings.** The settings screen shows seven things; the tuning knobs (temperature, token budget, timeout, reasoning effort, quality bar, duplicate threshold, retention, new cards, interleaving, OCR internals) are config-file only and documented in `docs/configuration.md`.
+
 ### Changed
+- **Fewer keys, same features.** `e` now asks what to export (a backup, a copy to share, or for Anki, replacing `X` and `E`); `g` asks whether to add more questions or replace them all (replacing `R`); `N` asks whether to start a deck from notes or from a deck file (replacing `i`); the library's own `f` is gone (open the deck, then `f`; `F` still reviews every deck). The web deck page has the same single *Write questions* and *Export* controls.
+- Deleting the question that just came up no longer risks hiding the next question the model writes: ids are reused by the database, and an endless session now forgets a deleted question's id when a new question arrives under it.
+- **A short footer.** Every screen's key line is now one line of the few keys you reach for first, ending in `? more` where there is more (for example `n study · m style · a add notes · Enter edit · ? more · Esc back`). Nothing was removed: the other keys still work and are listed in the help (`?`, which now also opens after you answer a question or on a flashcard). The file picker's extra keys (`Tab` all files, `Ctrl-H` hidden files, `~` home) are documented in the usage guide instead of the footer.
+- A reply from the model that is not valid JSON as a whole (a missing comma, a stray brace, a reply cut off by the token limit) no longer loses every question in it: the well-formed ones are kept. With `qwen3:8b` this lost the whole batch in about 1 request in 8 at the default prompt and 1 in 2 when asking for hard questions.
+- A cloze is asked to be one or two sentences, not a pasted paragraph.
 - `meno export` and the export keys write `.meno` files. The text deck format and CSV/TSV are now import-only, and importing a name that already exists asks instead of failing.
 - Generation requests share one implementation in `meno-core` (the two front-ends each had a copy).
 - Uploads to `meno-web` for notes and deck files may be up to 64 MB.

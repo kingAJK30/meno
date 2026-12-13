@@ -2,21 +2,23 @@
 
 - **Deck**: a named collection of items on one subject, usually made from the learner's notes. The canonical copy lives in the database; it moves in and out as a deck archive.
 - **Item**: one question with its answer(s). Kinds: short-answer, cloze, multiple-choice. The unit that has a memory state.
-- **Memory state**: the FSRS state (stability, difficulty, due date) for one item. Shared by tests and flashcards.
-- **Review**: one recorded recall attempt on an item, from either a test or a flashcard session. Updates the memory state.
-- **Test**: a scored session over a filtered set of items, with immediate feedback. Its attempts are reviews.
+- **Memory state**: the FSRS state (stability, difficulty, due date) for one item. Shared by endless sessions and flashcards.
+- **Review**: one recorded recall attempt on an item, from either an endless session or a flashcard session. Updates the memory state.
 - **Flashcard session**: a session over due items; reveal the answer, then rate Again/Hard/Good/Easy.
 - **Grade**: the correctness verdict for a typed answer. Produced by fuzzy match, then the LLM judge, and always overridable by the user.
-- **Generated item**: an item written by the LLM. Stored with `source = ai` but not visibly marked in the UI; can be flagged or deleted in one keypress.
-- **Generation**: background job producing new AI items: generate, verify, dedupe, insert. It runs after a test, in an endless session, on request, and when a deck is first made from notes. For a deck with notes it writes from them.
+- **Generated item**: an item written by the LLM. Stored with `source = ai` but not visibly marked in the UI; can be edited or deleted in one keypress, including during a session. It carries no stored explanation: see **Why wrong**.
+- **Generation**: background job producing new AI items: generate, verify, dedupe, insert. It runs in an endless session, on request, and when a deck is first made from notes. For a deck with notes it writes from them.
+- **Why wrong**: the model's explanation of the learner's own wrong answer, written when they get it wrong (from the answer and the **Source**), never stored with the question. A `Why:` in a hand-written deck is a different thing, shown only on a flashcard's back.
+- **Source**: the note a generated item was written from and the sentence in it that best matches the question, shown on the feedback screen. Found by matching when shown, not stored.
+- **Question style**: a deck's choice of how hard its new questions are (easy recalls a fact, medium asks why, hard applies and compares; none ticked matches the deck) and which kinds the model may write. Set on the deck screen before studying, kept with the deck and in its archive, and applied to every generation request for that deck. See ADR 0012.
 - **Verifier**: the second LLM pass that scores a generated item's correctness, clarity and answerability, and flags it if it repeats one of the closest existing items.
 - **Deck file**: the older Markdown-like text format (and CSV/TSV) for a deck. Still imported; never written. Questions only. See **Deck archive**.
-- **Study**: what the Enter key and the Study button start: an Endless session on a deck. Flashcards and Test are the other two modes, kept under the deck screen.
-- **Rebuild questions**: the user-facing name for regenerating a deck's questions from its notes.
+- **Study**: what the Enter key and the Study button start: an Endless session on a deck. Flashcards are the other mode, kept under the deck screen.
+- **Write questions**: the one deck action for asking the model for questions: add more beside the ones the deck has, or replace them all from its notes (what used to be "rebuild").
 - **Endless session**: an open-ended study mode that mixes the deck with generated questions, returns missed ones, and ends when the learner chooses. See ADR 0006.
 - **Improvement**: an endless session's score: the percentage of questions answered wrongly at some point that were later answered correctly.
 - **File picker**: the in-app browser for choosing a deck file to import, or notes to add to a deck.
-- **Run**: the code's name for one study session of any kind (test, flashcards or endless). It owns everything that happens during the session and reaches the outside world only through `RunEnv`.
+- **Run**: the code's name for one study session of either kind (flashcards or endless). It owns everything that happens during the session and reaches the outside world only through `RunEnv`.
 - **Feed**: an endless run's stream of questions plus the policy for keeping it supplied with generated ones (buffer, back-off, retry while waiting).
 - **Ask**: who a background reply is for: a whole session, or one question of a session. A reply is delivered only if its asker is still on screen.
 - **Note**: the learner's own source material for a deck, kept as extracted text only (plus filename and date added), never as the original file. Notes are what generation writes from. A generated item remembers the note it came from; deleting the note keeps the item. See ADR 0010.

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::Modal;
+use meno_core::config::QuestionType;
 use ratatui::widgets::Clear;
 
 const HELP: &str = "How Meno works
@@ -11,21 +12,27 @@ const HELP: &str = "How Meno works
   Flashcards and Tests are there too, under the deck's keys below.
 
 Library
-  Enter study      o open deck      N new deck from notes
-  i import a deck  s settings       S stats        q quit
+  Enter study       o open the deck       N new deck (from notes, or a file)
+  F flashcards for every deck             S stats      s settings
+  D delete deck     q quit
 
 Deck
-  Enter edit question   + add a question   x flag   d delete
-  n study   f flashcards   t test   T test one tag
-  a add notes   g write more questions   R rebuild from notes
-  e export   X export to share   E export for Anki   D delete deck
-  Tab switches between questions and notes
+  n study           m question style (how hard, which kinds)
+  a add notes       Enter edit a question      + add a question
+  d delete a question                          Tab questions / notes
+  g write questions (add more, or replace them all from the notes)
+  e export (a backup, a copy to share, or for Anki)
+  f flashcards      D delete deck              Esc back
+
+Studying
+  Enter checks your answer      Ctrl-G I don't know
+  After an answer:  Enter next   e edit   d delete (press twice)
+                    y / n overrule the mark
+  Flashcards:  Space shows the answer, then 1 Again  2 Hard  3 Good  4 Easy
+  Esc ends the session; what you answered is kept.
 
 Settings
   Enter changes a setting and saves it at once. t tests the connection.
-
-Studying
-  Enter checks your answer   Ctrl-G I don't know   Esc stop
 
 The deck file format is described in docs/decks.md.
 
@@ -60,10 +67,11 @@ pub(super) fn draw(f: &mut Frame, m: &Modal) {
                 area.height.saturating_sub(6).min(24),
             );
             f.render_widget(Clear, r);
-            let more = review.rest.len();
+            let more = review.waiting().len().saturating_sub(1);
+            let current = review.waiting().first();
             let title = format!(
                 " Read from {}{} ",
-                review.current.filename,
+                current.map_or("", |n| n.filename.as_str()),
                 if more > 0 {
                     format!(" ({more} more after this)")
                 } else {
@@ -71,13 +79,9 @@ pub(super) fn draw(f: &mut Frame, m: &Modal) {
                 }
             );
             let room = r.height.saturating_sub(5) as usize;
-            let mut shown: Vec<&str> = review.current.text.lines().take(room).collect();
-            let hidden = review
-                .current
-                .text
-                .lines()
-                .count()
-                .saturating_sub(shown.len());
+            let text = current.map_or("", |n| n.text.as_str());
+            let mut shown: Vec<&str> = text.lines().take(room).collect();
+            let hidden = text.lines().count().saturating_sub(shown.len());
             let more = format!("… {hidden} more lines are kept when you keep the note");
             if hidden > 0 {
                 shown.push(&more);
@@ -97,12 +101,82 @@ pub(super) fn draw(f: &mut Frame, m: &Modal) {
             );
         }
         Modal::Help => {
-            let r = centered(area, 72, 30);
+            let r = centered(area, 78, 34);
             f.render_widget(Clear, r);
             f.render_widget(
                 Paragraph::new(HELP)
                     .block(Block::new().borders(Borders::ALL).title(" Help "))
                     .wrap(Wrap { trim: false }),
+                r,
+            );
+        }
+        Modal::Menu(menu) => {
+            let r = centered(area, 58, menu.items.len() as u16 + 4);
+            f.render_widget(Clear, r);
+            let mut lines = vec![Line::from("")];
+            for (key, label, _) in &menu.items {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("  {key}  "), accent().add_modifier(Modifier::BOLD)),
+                    Span::raw(label.clone()),
+                ]));
+            }
+            f.render_widget(
+                Paragraph::new(lines).block(
+                    Block::new()
+                        .borders(Borders::ALL)
+                        .border_style(accent())
+                        .title(format!(" {} ", menu.title)),
+                ),
+                r,
+            );
+        }
+        Modal::Style(form) => {
+            let r = centered(area, 56, 14);
+            f.render_widget(Clear, r);
+            let row = |i: usize, on: bool, label: &str| -> Line<'static> {
+                let mark = if on { "[x]" } else { "[ ]" };
+                let text = format!(" {mark} {label}");
+                if i == form.cursor {
+                    Line::from(Span::styled(
+                        text,
+                        accent().add_modifier(Modifier::REVERSED),
+                    ))
+                } else {
+                    Line::from(text)
+                }
+            };
+            let mut lines = vec![Line::from(Span::styled(
+                " How hard (none ticked: match the deck)",
+                dim(),
+            ))];
+            let levels = [
+                "Easy: recall a fact",
+                "Medium: explain why",
+                "Hard: apply and compare",
+            ];
+            for (i, label) in levels.iter().enumerate() {
+                lines.push(row(i, form.difficulty[i], label));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                " What kinds (none ticked: all)",
+                dim(),
+            )));
+            for (i, t) in QuestionType::ALL.iter().enumerate() {
+                lines.push(row(i + 3, form.types[i], t.label()));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                " Applies to questions written from now on.",
+                dim(),
+            )));
+            f.render_widget(
+                Paragraph::new(lines).block(
+                    Block::new()
+                        .borders(Borders::ALL)
+                        .border_style(accent())
+                        .title(" Question style for this deck "),
+                ),
                 r,
             );
         }

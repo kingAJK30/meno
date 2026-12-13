@@ -4,12 +4,12 @@
 
 [![CI](https://github.com/kingAJK30/meno/actions/workflows/ci.yml/badge.svg)](https://github.com/kingAJK30/meno/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](#install)
+[![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](#install)
 [![Nix flake](https://img.shields.io/badge/nix-flake-5277C3.svg)](#install)
 
-You upload your notes (Markdown, text, PDF, Word, HTML, EPUB, or images of a page) and a local language model writes the questions from them. Meno turns those into tests, spaced-repetition flashcards, or an **endless session** that mixes your questions with new ones, aimed at what you keep getting wrong. When you stop, you are scored on how much you *improved*.
+You upload your notes (Markdown, text, PDF, Word, HTML, EPUB, or images of a page) and a local language model writes the questions from them. Meno turns those into spaced-repetition flashcards, or an **endless session** that mixes your questions with new ones, aimed at what you keep getting wrong. When you stop, you are scored on how much you *improved*.
 
-It runs in your terminal (or in a browser with `meno-web`) and on your machine. Decks and history live in a local SQLite file, and the only network traffic is to the model server you choose. With no model at all, tests and flashcards still work.
+It runs in your terminal (or in a browser with `meno-web`) and on your machine. Decks and history live in a local SQLite file, and the only network traffic is to the model server you choose. With no model at all, flashcards still work.
 
 ```text
 ┌ Endless: Cell biology · 0 answered  0 correct  · best streak 0 ──────────────────────────────────┐
@@ -17,15 +17,16 @@ It runs in your terminal (or in a browser with `meno-web`) and on your machine. 
 │✗ Incorrect                                                                                       │
 │You answered: ribosome                                                                            │
 │Expected:     Mitochondria  /  mitochondrion                                                      │
-│Why: Oxidative phosphorylation happens on the inner membrane.                                     │
+│Why wrong: Ribosomes build proteins; ATP is made in the mitochondrion.                            │
+│Source: cells.md                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
-Enter next · y/n override · x flag · Esc end session (a correct answer moves on by itself)
+Enter next · e edit · d delete · ? more · Esc end   (a correct answer moves on by itself)
 ```
 
 ## Features
 
 - **Decks from your notes.** Add notes to a new deck and the model writes the first questions from them. Notes stay on your machine and keep feeding later generation, so new questions keep coming from your material, not from the model's memory.
-- **Three ways to study, one memory.** Tests, flashcards and endless sessions share one [FSRS](https://github.com/open-spaced-repetition/rs-fsrs) schedule.
+- **Two ways to study, one memory.** Endless sessions and flashcards share one [FSRS](https://github.com/open-spaced-repetition/rs-fsrs) schedule.
 - **Endless mode.** Missed questions keep returning until you get them right, and new ones are generated in the background.
 - **Quality-checked generation.** Every generated question is verified by a second model pass and checked against duplicates before it joins your deck.
 - **Forgiving grading.** Typos are tolerated, close answers get a model verdict, and you can always overrule the mark.
@@ -43,7 +44,7 @@ nix profile install github:kingAJK30/meno  # install it
 nix run github:kingAJK30/meno#web          # the browser version
 ```
 
-**With Cargo** (Rust 1.80+; SQLite is bundled):
+**With Cargo** (Rust 1.89+; SQLite is bundled):
 
 ```sh
 git clone https://github.com/kingAJK30/meno.git
@@ -61,15 +62,16 @@ meno new "Cell biology" examples/notes/cells.md   # the model writes questions f
 meno                                                  # open the app
 ```
 
-In the library, press `Enter` to open the deck, then:
+In the library, `Enter` starts studying a deck. `o` opens it instead, and from there:
 
-| Key | Mode | What it does |
-|---|---|---|
-| `t` | **Test** | A scored, shuffled run (20 questions by default). Rate how sure you are; lucky guesses are scheduled sooner. |
-| `f` | **Flashcards** | Due cards first, then new ones. Reveal with `Space`, rate recall `1`–`4`. |
-| `n` | **Endless** | No length, no stops. Your questions mixed with generated ones; `Esc` ends it and shows your improvement score. |
+| Key | What it does |
+|---|---|
+| `n` | **Study** (endless). No length, no stops: your questions mixed with generated ones. `Esc` ends it and shows your improvement score. |
+| `f` | **Flashcards.** Due cards first, then new ones. Reveal with `Space`, rate recall `1`–`4`. |
+| `m` | **Question style.** How hard new questions are, and which kinds, for this deck. |
+| `a` | **Add notes.** |
 
-Press `N` to make another deck from notes, `a` on a deck to add more notes, `?` for in-app help, `i` to import a deck file, and `s` to connect a model. `meno new` needs a model; without one, import a ready-made deck instead (`meno import examples/biology.txt`).
+`?` lists every key, `N` makes another deck (from notes, or from a deck file), and `s` connects a model. `meno new` needs a model; without one, import a ready-made deck instead (`meno import examples/biology.txt`).
 
 ## Making a deck
 

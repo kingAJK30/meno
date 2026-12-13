@@ -7,14 +7,7 @@ impl App {
     pub(super) fn on_job(&mut self, job: JobResult) {
         self.jobs.handled();
         match job {
-            JobResult::Generated {
-                deck,
-                deck_name,
-                report,
-                notes,
-                ask,
-                replacing,
-            } => self.on_generated(deck, deck_name, report, notes, ask, replacing),
+            JobResult::Generated { done, ask } => self.on_generated(done, ask),
             JobResult::Extracted {
                 deck,
                 batch,
@@ -36,6 +29,9 @@ impl App {
                 });
             }
             JobResult::Connection(result) => self.on_connection(result),
+            JobResult::Crashed(_) => self.set_error(
+                "Something went wrong in the background, so that work was dropped. What you had is unchanged; try again.",
+            ),
         }
     }
 
@@ -44,10 +40,15 @@ impl App {
             Screen::Settings(sv) => sv.draft.llm.model.clone(),
             _ => self.cfg.llm.model.clone(),
         };
-        let message = meno_core::friendly::connection_result(&result, &tested);
-        self.model_problem = (message != "Connected ✓").then(|| message.clone());
+        let outcome = meno_core::friendly::connection_result(&result, &tested);
         if let Screen::Settings(sv) = &mut self.screen {
-            sv.conn_status = Some(message);
+            sv.conn_status = Some(
+                outcome
+                    .clone()
+                    .err()
+                    .unwrap_or_else(|| "Connected ✓".into()),
+            );
         }
+        self.model_problem = outcome.err();
     }
 }

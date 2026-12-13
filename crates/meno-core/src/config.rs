@@ -120,9 +120,6 @@ pub struct StudyConfig {
     pub retention: f64,
     pub new_per_deck: usize,
     pub interleave: bool,
-    pub test_length: usize,
-    /// Ask "how sure are you?" after each test answer, before showing the result.
-    pub ask_confidence: bool,
     /// Endless sessions: milliseconds before a correct answer moves on by
     /// itself. 0 waits for Enter.
     pub endless_auto_advance_ms: u64,
@@ -134,9 +131,88 @@ impl Default for StudyConfig {
             retention: 0.9,
             new_per_deck: 10,
             interleave: true,
-            test_length: 20,
-            ask_confidence: false,
             endless_auto_advance_ms: 700,
+        }
+    }
+}
+
+/// How hard the questions the model writes should be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Difficulty {
+    /// Recall of one stated fact.
+    Easy,
+    /// Understanding: reasons, causes, how things relate.
+    Medium,
+    /// Applying, comparing and combining facts.
+    Hard,
+}
+
+impl Difficulty {
+    pub const ALL: [Difficulty; 3] = [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Difficulty::Easy => "easy",
+            Difficulty::Medium => "medium",
+            Difficulty::Hard => "hard",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim().to_lowercase();
+        Self::ALL.into_iter().find(|d| d.word() == s)
+    }
+}
+
+/// The kinds of question the model may write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuestionType {
+    /// A typed answer.
+    Short,
+    /// Fill in the blank.
+    Cloze,
+    /// Pick one option.
+    Choice,
+}
+
+impl QuestionType {
+    pub const ALL: [QuestionType; 3] = [
+        QuestionType::Short,
+        QuestionType::Cloze,
+        QuestionType::Choice,
+    ];
+
+    /// The name stored in the config file and used in the model's schema.
+    pub fn word(self) -> &'static str {
+        match self {
+            QuestionType::Short => "short",
+            QuestionType::Cloze => "cloze",
+            QuestionType::Choice => "choice",
+        }
+    }
+
+    /// What the learner reads.
+    pub fn label(self) -> &'static str {
+        match self {
+            QuestionType::Short => "Short answer",
+            QuestionType::Cloze => "Fill in the blank",
+            QuestionType::Choice => "Multiple choice",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim().to_lowercase();
+        Self::ALL.into_iter().find(|t| t.word() == s)
+    }
+
+    /// The type of an item's kind.
+    pub fn of(kind: &crate::model::Kind) -> Self {
+        match kind {
+            crate::model::Kind::Short { .. } => QuestionType::Short,
+            crate::model::Kind::Cloze => QuestionType::Cloze,
+            crate::model::Kind::Choice { .. } => QuestionType::Choice,
         }
     }
 }
@@ -144,7 +220,8 @@ impl Default for StudyConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GenerationConfig {
-    /// New questions generated after each test. 0 disables auto-generation.
+    /// Questions asked for per request while studying and on "write more". 0
+    /// turns generation off.
     pub count: usize,
     /// Questions written when a deck is first made from notes.
     pub first_batch: usize,
@@ -152,6 +229,86 @@ pub struct GenerationConfig {
     pub min_score: u8,
     /// Text similarity (0 to 1) at or above which a candidate is a duplicate.
     pub duplicate_threshold: f64,
+    /// Difficulty levels for the request being made. Not a setting: it comes
+    /// from the deck (see [`Style`]) and is filled in per request, which is why
+    /// it is neither read from nor written to the config file.
+    #[serde(skip)]
+    pub difficulty: Vec<Difficulty>,
+    /// Kinds of question for the request being made; empty reads as all. Also
+    /// per deck, not a setting.
+    #[serde(skip)]
+    pub types: Vec<QuestionType>,
+}
+
+/// How a deck's new questions are written: how hard, and of what kinds. Kept
+/// with the deck and chosen on the deck screen before studying, so each subject
+/// can ask for what suits it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Style {
+    /// Empty means "match the questions already in the deck".
+    pub difficulty: Vec<Difficulty>,
+    /// Empty means every kind.
+    pub types: Vec<QuestionType>,
+}
+
+impl Style {
+    /// The kinds that are allowed, with an empty list read as all of them.
+    pub fn allowed_types(&self) -> Vec<QuestionType> {
+        if self.types.is_empty() {
+            QuestionType::ALL.to_vec()
+        } else {
+            self.types.clone()
+        }
+    }
+
+    /// Whether this is the default: any difficulty, every kind.
+    pub fn is_default(&self) -> bool {
+        self.difficulty.is_empty() && self.allowed_types().len() == QuestionType::ALL.len()
+    }
+
+    /// A short description for a deck screen: "hard · short answer, cloze".
+    pub fn summary(&self) -> String {
+        let level = if self.difficulty.is_empty() {
+            "any difficulty".to_string()
+        } else {
+            let mut d = self.difficulty.clone();
+            d.sort();
+            d.iter().map(|d| d.word()).collect::<Vec<_>>().join(" + ")
+        };
+        let kinds = self.allowed_types();
+        let kinds = if kinds.len() == QuestionType::ALL.len() {
+            "every type".to_string()
+        } else {
+            kinds
+                .iter()
+                .map(|t| t.label())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!("{level} · {kinds}")
+    }
+}
+
+impl GenerationConfig {
+    /// The kinds of question to write, with an empty list read as all of them.
+    pub fn allowed_types(&self) -> Vec<QuestionType> {
+        if self.types.is_empty() {
+            QuestionType::ALL.to_vec()
+        } else {
+            self.types.clone()
+        }
+    }
+}
+
+impl GenerationConfig {
+    /// These settings with a deck's style for one request.
+    pub fn with_style(&self, style: &Style) -> Self {
+        Self {
+            difficulty: style.difficulty.clone(),
+            types: style.types.clone(),
+            ..self.clone()
+        }
+    }
 }
 
 impl Default for GenerationConfig {
@@ -161,6 +318,8 @@ impl Default for GenerationConfig {
             first_batch: 20,
             min_score: 4,
             duplicate_threshold: 0.8,
+            difficulty: Vec::new(),
+            types: QuestionType::ALL.to_vec(),
         }
     }
 }
