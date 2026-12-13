@@ -1,0 +1,17 @@
+# 0009: A web front-end beside the terminal app
+
+Status: accepted. Amends [0001](0001-rust-ratatui-tui.md) and [0008](0008-one-run-model.md).
+
+ADR 0001 kept `meno-core` UI-free so another front-end could be added. The web front-end is that front-end, and it forced three decisions.
+
+- **The run model moved into core.** The shared session logic (`Run`, `RunEnv`, `Feed`, `Questions`, and `Jobs` with `Ask`) lived in the terminal crate and took crossterm key events. It now lives in `meno-core::session` and takes a front-end-neutral `KeyEvent` (`meno-core::input`), which the terminal converts to once at its edge. `Jobs` reports to a sink it is given instead of the terminal's event type. The recording fake and the run tests moved with it, so they need no terminal. There is one implementation of "answer, mark, record, advance", not one per front-end. The settings table moved too, so both front-ends build their forms from the same entries.
+- **The web front-end drives the run with the same keys.** A form post becomes the key presses a person would type (an answer is its characters then Enter, a button is the key it stands for). The alternative, a second set of high-level actions on `Run`, would have meant two ways to do everything. Each form carries a stamp naming the question and step it was drawn for; a stale one (a double click, an old tab) is ignored, so it cannot answer the next question.
+- **Server-rendered HTML with htmx, on axum.** No Node toolchain, one binary, pages that work as plain forms. htmx is vendored into the binary, so it works offline. Core stays synchronous: handlers take the one lock around the store on a blocking thread, and finished background jobs are queued by the `Jobs` sink and delivered to the session that asked at the start of the next request. The only polling is while something is pending (a model verdict, auto-advance, generation). A page is built as a string with one escaping function for everything from decks, the model or the user; a test pins it.
+
+Crate layout: `meno-core`, `meno-tui` (the binary is still `meno`), `meno-web` (`meno-web`). Both front-ends open the same database and config by default, so they share one library and one review history (ADR 0004).
+
+**One user, one token.** The server is single-user. It listens on loopback by default and refuses a `Host` that is not a loopback name (against DNS rebinding). Listening elsewhere requires an access token, checked from a `HttpOnly`, `SameSite=Strict` cookie set by the login form, or an `Authorization: Bearer` header, compared in constant time. State-changing requests must carry a same-origin `Origin`. There is no rate limiting on the login form and no TLS: the token is long and the deployment note is to put a TLS proxy in front. Multi-user accounts are out of scope; they would mean a user on every table.
+
+## Look and math
+
+The pages follow the terminal app's look (monospace, boxed panels with titles set into the border, bracketed buttons, a key-hint bar) rather than a generic web style. Math is not converted to Unicode in the browser: `view.rs` finds it with `meno_core::tex::spans`, so prose such as "$5 and $10" is treated exactly as in the terminal, and wraps it in a `.tex` span holding the TeX source. `static/meno.js` typesets those spans with KaTeX, including after htmx swaps. KaTeX (woff2 fonts only) is vendored under `crates/meno-web/static/katex/` and served by the binary, so no request leaves the machine.

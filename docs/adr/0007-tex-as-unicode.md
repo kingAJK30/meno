@@ -10,4 +10,4 @@ A terminal cannot typeset, so `$…$`, `$$…$$`, `\(…\)` and `\[…\]` are co
 - **Generation** is told to write mathematics as TeX in dollar signs.
 - **Ambiguity rule** for a lone `$` (as in "$5 and $10"): an opener must be followed by a non-space, a closer must follow a non-space and not precede a digit, and `\$` is a literal dollar.
 
-Limits, accepted: no two-dimensional layout (fractions and matrices are inline: `(a+b)/c`, `(a b; c d)`), and no real glyph shaping. Images via a terminal graphics protocol would give true typesetting but are not portable, so they are left to a future front-end. A cloze blank that itself contains `{{` inside TeX is not supported.
+Limits, accepted: no two-dimensional layout (fractions and matrices are inline: `(a+b)/c`, `(a b; c d)`), and no real glyph shaping. Images via a terminal graphics protocol would give true typesetting but are not portable, so they are left to a future front-end. The web front-end is that front-end: it leaves the TeX in place and typesets it with a vendored KaTeX (see [0009](0009-web-mode.md)). A cloze blank that itself contains `{{` inside TeX is not supported.

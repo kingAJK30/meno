@@ -1,0 +1,636 @@
+//! Background work. Anything that talks to the model runs on its own thread
+//! and reports back through the event channel, so the UI never blocks.
+//!
+//! This module owns the bookkeeping that goes with that: how many jobs are
+//! outstanding (so the spinner is right), and who each reply is for (so a reply
+//! the asker has moved on from is dropped).
+
+use std::sync::Arc;
+
+use crate::config::{Config, LlmConfig};
+use crate::generate::{self, NoteGroup, Report};
+use crate::grade::Verdict;
+use crate::llm::{Llm, LlmError, OpenAiClient};
+use crate::model::ItemDraft;
+use crate::notes::NoteId;
+use crate::store::{DeckId, ItemId, Store};
+use crate::study::SessionId;
+
+/// Who a background reply is for. Every reply carries the `Ask` it was
+/// requested with, and is delivered only if its asker is still on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// Anything in this study session, such as newly generated questions.
+    Session(SessionId),
+    /// One question of a session: a judge's verdict or an explanation. It
+    /// stops being wanted as soon as the learner answers the next question.
+    Question { session: SessionId, answered: usize },
+}
+
+#[derive(Debug)]
+pub enum JobResult {
+    Generated {
+        deck: DeckId,
+        deck_name: String,
+        report: Result<Report, String>,
+        /// The note each accepted question was written from, in the same order.
+        notes: Vec<Option<NoteId>>,
+        /// The study session that asked, if one did; it is handed the new questions.
+        ask: Option<Ask>,
+        /// The questions these replace (a regeneration), to be removed once
+        /// the new ones are stored; empty for plain generation.
+        replacing: Vec<ItemId>,
+    },
+    Judged {
+        ask: Ask,
+        verdict: Result<Verdict, String>,
+    },
+    Explained {
+        ask: Ask,
+        text: Result<String, String>,
+    },
+    /// Note files read in the background, ready to be stored in `deck`.
+    Extracted {
+        deck: DeckId,
+        batch: Vec<Result<crate::ingest::Extracted, String>>,
+        /// Questions to write from the notes once they are stored (a new deck).
+        first_batch: Option<usize>,
+    },
+    Connection(Result<Vec<String>, String>),
+}
+
+/// Where finished jobs report to. The terminal front-end wraps a result in
+/// its event type and queues it; the web front-end routes it to a session.
+pub type Sink = Arc<dyn Fn(JobResult) + Send + Sync>;
+
+/// Builds the model client from config. Replaceable in tests.
+pub type LlmFactory = Box<dyn Fn(&LlmConfig) -> Arc<dyn Llm>>;
+
+pub fn default_factory() -> LlmFactory {
+    Box::new(|cfg| Arc::new(OpenAiClient::new(cfg.clone())))
+}
+
+/// What to generate, and from what.
+pub struct GenerateJob {
+    pub deck: DeckId,
+    pub deck_name: String,
+    pub existing: Vec<ItemDraft>,
+    pub misses: Vec<ItemDraft>,
+    pub count: usize,
+    pub ask: Option<Ask>,
+    /// Excerpts of the deck's notes to write from; empty for a deck without notes.
+    pub groups: Vec<NoteGroup>,
+    /// Questions this regeneration replaces; empty for plain generation.
+    pub replacing: Vec<ItemId>,
+}
+
+/// A request for new questions for a deck.
+pub struct Request {
+    pub deck: DeckId,
+    pub misses: Vec<ItemDraft>,
+    pub count: usize,
+    /// The study session that wants them delivered, if any.
+    pub ask: Option<Ask>,
+}
+
+/// How many chunks of notes one model call is written from.
+const CHUNKS_PER_GROUP: usize = 3;
+/// How many questions one group of notes is asked for, at most, so a long
+/// run is spread over several calls rather than packed into one.
+const QUESTIONS_PER_GROUP: usize = 6;
+
+/// Ask the model, in the background, for new questions for a deck. A deck
+/// with notes has them written from the least-used parts of those notes.
+pub fn request_generation(
+    store: &Store,
+    jobs: &mut Jobs,
+    llm: &Arc<dyn Llm>,
+    cfg: &Config,
+    req: Request,
+) -> Result<(), String> {
+    let Request {
+        deck,
+        misses,
+        count,
+        ask,
+    } = req;
+    let deck_name = store
+        .deck(deck)
+        .ok()
+        .flatten()
+        .map(|d| d.name)
+        .unwrap_or_default();
+    let existing = store
+        .items(deck)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|i| i.draft)
+        .collect();
+    let groups = note_groups(store, deck, count).map_err(|e| e.to_string())?;
+    jobs.generate(
+        llm.clone(),
+        cfg,
+        GenerateJob {
+            deck,
+            deck_name,
+            existing,
+            misses,
+            count,
+            ask,
+            groups,
+            replacing: Vec::new(),
+        },
+    );
+    Ok(())
+}
+
+/// Why a deck cannot be regenerated, or what a regeneration will do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Regeneration {
+    /// Questions that will be removed once the new ones have arrived.
+    pub replacing: usize,
+    /// Flagged questions, which are kept.
+    pub kept: usize,
+    /// Questions being asked for.
+    pub count: usize,
+    /// Notes the new questions are written from.
+    pub notes: usize,
+}
+
+/// What regenerating a deck would replace, for asking the user first.
+pub fn plan_regeneration(
+    store: &Store,
+    deck: DeckId,
+    cfg: &Config,
+) -> Result<Regeneration, String> {
+    let items = store.items(deck).map_err(|e| e.to_string())?;
+    let kept = items.iter().filter(|i| i.flagged).count();
+    Ok(Regeneration {
+        replacing: items.len() - kept,
+        kept,
+        count: cfg.generation.first_batch,
+        notes: store.notes(deck).map_err(|e| e.to_string())?.len(),
+    })
+}
+
+/// Rewrite a deck's questions from its notes: ask for a fresh set (the "first
+/// batch" size) in the background, and have the questions that are there now
+/// removed when, and only if, the new ones arrive. Flagged questions stay.
+/// Nothing is deleted here, so a model that is down or a batch the quality gate
+/// rejects costs nothing.
+///
+/// The deck needs notes: without them there is nothing to rewrite from.
+pub fn request_regeneration(
+    store: &Store,
+    jobs: &mut Jobs,
+    llm: &Arc<dyn Llm>,
+    cfg: &Config,
+    deck: DeckId,
+) -> Result<Regeneration, String> {
+    let plan = plan_regeneration(store, deck, cfg)?;
+    if plan.notes == 0 {
+        return Err(
+            "This deck has no notes. Add some first: new questions are written from them".into(),
+        );
+    }
+    if plan.count == 0 {
+        return Err("Question generation is off (set \"First batch\" above 0)".into());
+    }
+    let deck_name = store
+        .deck(deck)
+        .ok()
+        .flatten()
+        .map(|d| d.name)
+        .unwrap_or_default();
+    let items = store.items(deck).map_err(|e| e.to_string())?;
+    // New questions are checked for duplicates against the ones that stay, not
+    // against the ones about to go.
+    let existing = items
+        .iter()
+        .filter(|i| i.flagged)
+        .map(|i| i.draft.clone())
+        .collect();
+    let replacing = items.iter().filter(|i| !i.flagged).map(|i| i.id).collect();
+    let groups = note_groups(store, deck, plan.count).map_err(|e| e.to_string())?;
+    jobs.generate(
+        llm.clone(),
+        cfg,
+        GenerateJob {
+            deck,
+            deck_name,
+            existing,
+            misses: Vec::new(),
+            count: plan.count,
+            ask: None,
+            groups,
+            replacing,
+        },
+    );
+    Ok(plan)
+}
+
+/// The groups of note chunks to write `count` questions from; none when the
+/// deck has no notes.
+fn note_groups(store: &Store, deck: DeckId, count: usize) -> crate::store::Result<Vec<NoteGroup>> {
+    let groups = count.div_ceil(QUESTIONS_PER_GROUP).max(1);
+    let chunks = store.sample_chunks(deck, groups * CHUNKS_PER_GROUP)?;
+    Ok(chunks
+        .chunks(CHUNKS_PER_GROUP)
+        .map(|c| {
+            let first = c[0].note_id;
+            NoteGroup {
+                chunks: c.iter().map(|c| c.text.clone()).collect(),
+                note: c.iter().all(|c| c.note_id == first).then_some(first),
+            }
+        })
+        .collect())
+}
+
+fn flat<T>(r: Result<T, LlmError>) -> Result<T, String> {
+    r.map_err(|e| e.to_string())
+}
+
+pub struct Jobs {
+    sink: Sink,
+    pending: usize,
+}
+
+impl Jobs {
+    pub fn new(sink: impl Fn(JobResult) + Send + Sync + 'static) -> Self {
+        Self {
+            sink: Arc::new(sink),
+            pending: 0,
+        }
+    }
+
+    /// Jobs started whose reply has not been handled yet.
+    pub fn pending(&self) -> usize {
+        self.pending
+    }
+
+    /// Call once for every reply handled.
+    pub fn handled(&mut self) {
+        self.pending = self.pending.saturating_sub(1);
+    }
+
+    fn spawn(&mut self, f: impl FnOnce() -> JobResult + Send + 'static) {
+        self.pending += 1;
+        let sink = self.sink.clone();
+        std::thread::spawn(move || {
+            sink(f());
+        });
+    }
+
+    pub fn generate(&mut self, llm: Arc<dyn Llm>, cfg: &Config, job: GenerateJob) {
+        let GenerateJob {
+            deck,
+            deck_name,
+            existing,
+            misses,
+            count,
+            ask,
+            groups,
+            replacing,
+        } = job;
+        let gen_cfg = cfg.generation.clone();
+        self.spawn(move || {
+            let made = flat(generate::generate_from_notes(
+                llm.as_ref(),
+                &deck_name,
+                &existing,
+                &misses,
+                count,
+                &groups,
+                &gen_cfg,
+            ));
+            let (report, notes) = match made {
+                Ok(g) => (Ok(g.report), g.notes),
+                Err(e) => (Err(e), Vec::new()),
+            };
+            JobResult::Generated {
+                deck,
+                deck_name,
+                report,
+                notes,
+                ask,
+                replacing,
+            }
+        });
+    }
+
+    /// Read note files on a background thread: PDFs take a while and images go
+    /// to the vision model. `vision` is `None` when no vision model is set.
+    pub fn extract_notes(
+        &mut self,
+        kit: crate::ingest::ReaderKit,
+        deck: DeckId,
+        sources: Vec<crate::ingest::NoteSource>,
+        first_batch: Option<usize>,
+    ) {
+        self.spawn(move || JobResult::Extracted {
+            deck,
+            batch: crate::ingest::extract_all(&sources, &kit.readers()),
+            first_batch,
+        });
+    }
+
+    pub fn judge(&mut self, llm: Arc<dyn Llm>, ask: Ask, item: ItemDraft, given: String) {
+        self.spawn(move || JobResult::Judged {
+            ask,
+            verdict: flat(generate::judge_answer(llm.as_ref(), &item, &given)),
+        });
+    }
+
+    pub fn explain(&mut self, llm: Arc<dyn Llm>, ask: Ask, item: ItemDraft, given: String) {
+        self.spawn(move || JobResult::Explained {
+            ask,
+            text: flat(generate::explain_wrong(llm.as_ref(), &item, &given)),
+        });
+    }
+
+    pub fn test_connection(&mut self, cfg: LlmConfig) {
+        self.spawn(move || JobResult::Connection(flat(OpenAiClient::new(cfg).list_models())));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::FakeLlm;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    fn draft() -> ItemDraft {
+        crate::format::parse_deck("Q: q?\nA: a\n")
+            .unwrap()
+            .items
+            .remove(0)
+    }
+
+    #[test]
+    fn every_spawn_counts_until_its_reply_is_handled() {
+        let (tx, rx) = channel();
+        let mut jobs = Jobs::new(move |r| {
+            let _ = tx.send(r);
+        });
+        let llm: Arc<dyn Llm> = Arc::new(FakeLlm::ok(["CORRECT", "because"]));
+        assert_eq!(jobs.pending(), 0);
+        jobs.judge(llm.clone(), Ask::Session(1), draft(), "a".into());
+        jobs.explain(llm, Ask::Session(1), draft(), "a".into());
+        jobs.test_connection(LlmConfig {
+            base_url: "http://127.0.0.1:1/v1".into(),
+            timeout_secs: 1,
+            ..Default::default()
+        });
+        assert_eq!(jobs.pending(), 3);
+        for _ in 0..3 {
+            rx.recv_timeout(Duration::from_secs(5)).expect("a reply");
+            jobs.handled();
+        }
+        assert_eq!(jobs.pending(), 0);
+        jobs.handled();
+        assert_eq!(jobs.pending(), 0, "never goes below zero");
+    }
+
+    #[test]
+    fn a_reply_carries_the_ask_it_was_requested_with() {
+        let (tx, rx) = channel();
+        let mut jobs = Jobs::new(move |r| {
+            let _ = tx.send(r);
+        });
+        let llm: Arc<dyn Llm> = Arc::new(FakeLlm::ok(["CORRECT"]));
+        let ask = Ask::Question {
+            session: 7,
+            answered: 3,
+        };
+        jobs.judge(llm, ask, draft(), "a".into());
+        let JobResult::Judged { ask: got, verdict } =
+            rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("expected a verdict")
+        };
+        assert_eq!(got, ask);
+        assert_eq!(verdict, Ok(Verdict::Correct));
+    }
+
+    #[test]
+    fn a_deck_with_notes_is_written_from_them_and_reports_their_source() {
+        let mut store = Store::open_in_memory().unwrap();
+        let deck = store.import_deck(&Default::default()).unwrap();
+        let note = store
+            .add_note(
+                deck,
+                "n.md",
+                "Mitochondria make ATP.",
+                &["Mitochondria make ATP.".to_string()],
+            )
+            .unwrap();
+        let (tx, rx) = channel();
+        let mut jobs = Jobs::new(move |r| {
+            let _ = tx.send(r);
+        });
+        let llm = Arc::new(FakeLlm::ok([
+            r#"[{"type":"short","question":"What makes ATP?","answers":["Mitochondria"]}]"#,
+            r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#,
+        ]));
+        let dynllm: Arc<dyn Llm> = llm.clone();
+        let req = Request {
+            deck,
+            misses: vec![],
+            count: 1,
+            ask: None,
+        };
+        request_generation(&store, &mut jobs, &dynllm, &Config::default(), req).unwrap();
+        let JobResult::Generated { report, notes, .. } =
+            rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("expected generated questions")
+        };
+        assert_eq!(report.unwrap().accepted.len(), 1);
+        assert_eq!(notes, vec![Some(note)]);
+        assert!(llm.seen.lock().unwrap()[0][1]
+            .content
+            .contains("Mitochondria make ATP."));
+    }
+
+    fn deck_with_questions(notes: bool) -> (Store, DeckId, Vec<crate::store::ItemId>) {
+        use crate::store::Source;
+        let mut store = Store::open_in_memory().unwrap();
+        let deck = store.import_deck(&Default::default()).unwrap();
+        if notes {
+            store
+                .add_note(
+                    deck,
+                    "n.md",
+                    "Mitochondria make ATP.",
+                    &["Mitochondria make ATP.".to_string()],
+                )
+                .unwrap();
+        }
+        let mut ids = Vec::new();
+        for q in ["old one", "old two", "kept one"] {
+            let draft = crate::format::parse_deck(&format!("Q: {q}?\nA: a\n"))
+                .unwrap()
+                .items
+                .remove(0);
+            ids.push(store.add_item(deck, &draft, Source::Ai).unwrap());
+        }
+        store.set_flagged(ids[2], true).unwrap();
+        (store, deck, ids)
+    }
+
+    #[test]
+    fn regenerating_plans_to_replace_the_unflagged_and_keep_the_flagged() {
+        let (store, deck, _) = deck_with_questions(true);
+        let plan = plan_regeneration(&store, deck, &Config::default()).unwrap();
+        assert_eq!(plan.replacing, 2);
+        assert_eq!(plan.kept, 1);
+        assert_eq!(plan.count, Config::default().generation.first_batch);
+    }
+
+    #[test]
+    fn regenerating_needs_notes_and_deletes_nothing_by_itself() {
+        let (store, deck, _) = deck_with_questions(false);
+        let (tx, _rx) = channel();
+        let mut jobs = Jobs::new(move |r| {
+            let _ = tx.send(r);
+        });
+        let llm: Arc<dyn Llm> = Arc::new(FakeLlm::ok([]));
+        let err =
+            request_regeneration(&store, &mut jobs, &llm, &Config::default(), deck).unwrap_err();
+        assert!(err.contains("no notes"), "{err}");
+        assert_eq!(jobs.pending(), 0, "nothing was started");
+        assert_eq!(store.items(deck).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_regeneration_reports_which_questions_it_replaces_and_writes_from_all_notes() {
+        let (store, deck, ids) = deck_with_questions(true);
+        let (tx, rx) = channel();
+        let mut jobs = Jobs::new(move |r| {
+            let _ = tx.send(r);
+        });
+        let llm = Arc::new(FakeLlm::ok([
+            r#"[{"type":"short","question":"What makes ATP?","answers":["Mitochondria"]}]"#,
+            r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#,
+        ]));
+        let dynllm: Arc<dyn Llm> = llm.clone();
+        let mut cfg = Config::default();
+        cfg.generation.first_batch = 1;
+        let plan = request_regeneration(&store, &mut jobs, &dynllm, &cfg, deck).unwrap();
+        assert_eq!((plan.replacing, plan.kept, plan.count), (2, 1, 1));
+        let JobResult::Generated {
+            report,
+            replacing,
+            ask,
+            ..
+        } = rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("expected generated questions")
+        };
+        assert_eq!(report.unwrap().accepted.len(), 1);
+        assert_eq!(
+            replacing,
+            vec![ids[0], ids[1]],
+            "the flagged one is not replaced"
+        );
+        assert!(ask.is_none());
+        assert_eq!(store.items(deck).unwrap().len(), 3, "nothing deleted yet");
+        // The model was told about the questions that stay, not the ones that go.
+        let prompt = llm.seen.lock().unwrap()[0][1].content.clone();
+        assert!(prompt.contains("kept one"), "{prompt}");
+        assert!(!prompt.contains("old one"), "{prompt}");
+    }
+
+    #[test]
+    fn replaced_questions_are_deleted_unless_flagged_meanwhile() {
+        let (mut store, deck, ids) = deck_with_questions(true);
+        store.set_flagged(ids[1], true).unwrap(); // flagged while the model worked
+        let gone = store.delete_unflagged_items(&[ids[0], ids[1]]).unwrap();
+        assert_eq!(gone, 1);
+        let left: Vec<_> = store
+            .items(deck)
+            .unwrap()
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(left, vec![ids[1], ids[2]]);
+    }
+}
+
+/// What `generate_now` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Generated {
+    pub added: usize,
+    /// Candidates the quality gate turned away.
+    pub rejected: usize,
+}
+
+/// Write questions for a deck and add them, waiting for the model. For
+/// front-ends with nothing else to do meanwhile, such as the command line.
+pub fn generate_now(
+    store: &mut Store,
+    llm: &dyn Llm,
+    cfg: &Config,
+    deck: DeckId,
+    count: usize,
+) -> Result<Generated, String> {
+    let name = store
+        .deck(deck)
+        .map_err(|e| e.to_string())?
+        .map(|d| d.name)
+        .unwrap_or_default();
+    let existing: Vec<ItemDraft> = store
+        .items(deck)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|i| i.draft)
+        .collect();
+    let groups = note_groups(store, deck, count).map_err(|e| e.to_string())?;
+    let made =
+        generate::generate_from_notes(llm, &name, &existing, &[], count, &groups, &cfg.generation)
+            .map_err(|e| e.to_string())?;
+    for (draft, note) in made.report.accepted.iter().zip(&made.notes) {
+        let id = store
+            .add_item(deck, draft, crate::store::Source::Ai)
+            .map_err(|e| e.to_string())?;
+        store
+            .link_item_to_note(id, *note)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(Generated {
+        added: made.report.accepted.len(),
+        rejected: made.report.rejected.len() + made.report.malformed,
+    })
+}
+
+#[cfg(test)]
+mod generate_now_tests {
+    use super::*;
+    use crate::llm::FakeLlm;
+
+    #[test]
+    fn writes_from_notes_adds_the_questions_and_links_them() {
+        let mut store = Store::open_in_memory().unwrap();
+        let deck = store.import_deck(&Default::default()).unwrap();
+        let note = store
+            .add_note(deck, "n.md", "Cells.", &["Cells.".into()])
+            .unwrap();
+        let llm = FakeLlm::ok([
+            r#"[{"type":"short","question":"What is the unit of life?","answers":["Cell"]}]"#,
+            r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#,
+        ]);
+        let got = generate_now(&mut store, &llm, &Config::default(), deck, 1).unwrap();
+        assert_eq!(
+            got,
+            Generated {
+                added: 1,
+                rejected: 0
+            }
+        );
+        let item = store.items(deck).unwrap().remove(0);
+        assert_eq!(store.item_note(item.id).unwrap(), Some(note));
+        let down = FakeLlm::new([Err(LlmError::Unreachable("x".into()))]);
+        assert!(generate_now(&mut store, &down, &Config::default(), deck, 1).is_err());
+    }
+}

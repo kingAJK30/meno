@@ -219,6 +219,20 @@ fn parse_option(t: &str) -> Option<(bool, String)> {
 }
 
 /// Serialise a deck back to the deck file format. `parse_deck(&write_deck(d)) == d`.
+/// One item in the deck-file format, without a deck header, as it is edited.
+pub fn write_item(item: &crate::model::ItemDraft) -> String {
+    let deck = DeckDraft {
+        name: "x".into(),
+        tags: vec![],
+        items: vec![item.clone()],
+    };
+    let text = write_deck(&deck);
+    match text.split_once("\n\n") {
+        Some((_, body)) => body.trim_end().to_string(),
+        None => text,
+    }
+}
+
 pub fn write_deck(deck: &DeckDraft) -> String {
     let mut out = String::new();
     out.push_str(&format!("# Deck: {}\n", deck.name));

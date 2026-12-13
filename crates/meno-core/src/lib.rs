@@ -1,14 +1,24 @@
 //! UI-free core of Meno: deck format, storage, scheduling, grading, LLM.
 
 pub mod anki;
+pub mod archive;
 pub mod config;
+pub mod deckfile;
 pub mod endless;
 pub mod format;
+pub mod friendly;
 pub mod generate;
 pub mod grade;
+pub mod ingest;
+pub mod input;
 pub mod llm;
 pub mod model;
+pub mod notes;
+pub mod ocr;
+pub mod pdf;
 pub mod schedule;
+pub mod session;
+pub mod settings;
 pub mod stats;
 pub mod store;
 pub mod study;

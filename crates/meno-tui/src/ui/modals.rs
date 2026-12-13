@@ -1,0 +1,303 @@
+//! Modal dialogs: help, confirmations, prompts and the file picker.
+
+use super::*;
+use crate::app::Modal;
+use ratatui::widgets::Clear;
+
+const HELP: &str = "How Meno works
+
+  Add your notes to a deck and your AI model writes questions from
+  them. Study asks them endlessly, choosing what you need most.
+  Flashcards and Tests are there too, under the deck's keys below.
+
+Library
+  Enter study      o open deck      N new deck from notes
+  i import a deck  s settings       S stats        q quit
+
+Deck
+  Enter edit question   + add a question   x flag   d delete
+  n study   f flashcards   t test   T test one tag
+  a add notes   g write more questions   R rebuild from notes
+  e export   X export to share   E export for Anki   D delete deck
+  Tab switches between questions and notes
+
+Settings
+  Enter changes a setting and saves it at once. t tests the connection.
+
+Studying
+  Enter checks your answer   Ctrl-G I don't know   Esc stop
+
+The deck file format is described in docs/decks.md.
+
+Press any key to close.";
+
+pub(super) fn draw(f: &mut Frame, m: &Modal) {
+    let area = f.area();
+    match m {
+        Modal::FilePicker(p) => draw_picker(f, p),
+        Modal::Clash(incoming) => {
+            let s = incoming.summary();
+            let text = format!(
+                "A deck named \"{}\" already exists ({} questions in the file).\n\nr  replace it (its history is lost)\nn  import it beside the old one under a new name\nEsc  cancel",
+                s.name, s.questions
+            );
+            let r = centered(area, 64, 7);
+            f.render_widget(Clear, r);
+            f.render_widget(
+                Paragraph::new(text).wrap(Wrap { trim: false }).block(
+                    Block::new()
+                        .borders(Borders::ALL)
+                        .border_style(Style::new().fg(Color::Yellow))
+                        .title(" Deck already exists "),
+                ),
+                r,
+            );
+        }
+        Modal::Note(review) => {
+            let r = centered(
+                area,
+                area.width.saturating_sub(8).min(90),
+                area.height.saturating_sub(6).min(24),
+            );
+            f.render_widget(Clear, r);
+            let more = review.rest.len();
+            let title = format!(
+                " Read from {}{} ",
+                review.current.filename,
+                if more > 0 {
+                    format!(" ({more} more after this)")
+                } else {
+                    String::new()
+                }
+            );
+            let room = r.height.saturating_sub(5) as usize;
+            let mut shown: Vec<&str> = review.current.text.lines().take(room).collect();
+            let hidden = review
+                .current
+                .text
+                .lines()
+                .count()
+                .saturating_sub(shown.len());
+            let more = format!("… {hidden} more lines are kept when you keep the note");
+            if hidden > 0 {
+                shown.push(&more);
+            }
+            let text = format!(
+                "{}\n\ny keep as a note   n drop it   Esc drop the rest",
+                shown.join("\n")
+            );
+            f.render_widget(
+                Paragraph::new(text).wrap(Wrap { trim: false }).block(
+                    Block::new()
+                        .borders(Borders::ALL)
+                        .border_style(accent())
+                        .title(title),
+                ),
+                r,
+            );
+        }
+        Modal::Help => {
+            let r = centered(area, 72, 30);
+            f.render_widget(Clear, r);
+            f.render_widget(
+                Paragraph::new(HELP)
+                    .block(Block::new().borders(Borders::ALL).title(" Help "))
+                    .wrap(Wrap { trim: false }),
+                r,
+            );
+        }
+        Modal::Confirm { text, .. } => {
+            // As wide as the text wants, up to the screen, and as tall as it
+            // then wraps to: a long warning must be read whole.
+            let width = (text.chars().count() as u16 + 6)
+                .max(30)
+                .min(area.width.saturating_sub(4).max(30));
+            let inner = (width as usize).saturating_sub(2).max(1);
+            let lines = text.chars().count().div_ceil(inner).max(1) as u16;
+            let r = centered(area, width, lines + 2);
+            f.render_widget(Clear, r);
+            f.render_widget(
+                Paragraph::new(text.as_str())
+                    .wrap(Wrap { trim: false })
+                    .block(
+                        Block::new()
+                            .borders(Borders::ALL)
+                            .border_style(Style::new().fg(Color::Yellow)),
+                    ),
+                r,
+            );
+        }
+        Modal::EditItem {
+            id, area: editor, ..
+        } => {
+            let r = centered(
+                area,
+                f.area().width.saturating_sub(8).min(90),
+                f.area().height.saturating_sub(6).min(18),
+            );
+            f.render_widget(Clear, r);
+            let (line, col) = editor.position();
+            let mut lines: Vec<String> = editor.value().split('\n').map(String::from).collect();
+            if let Some(l) = lines.get_mut(line) {
+                let at = l.char_indices().nth(col).map_or(l.len(), |(i, _)| i);
+                l.insert(at, '▏');
+            }
+            f.render_widget(
+                Paragraph::new(lines.join("\n")).block(
+                    Block::new()
+                        .borders(Borders::ALL)
+                        .border_style(accent())
+                        .title(if id.is_some() {
+                            " Edit question "
+                        } else {
+                            " New question "
+                        })
+                        .title_bottom(" Ctrl-S save · Esc cancel "),
+                ),
+                r,
+            );
+        }
+        Modal::Prompt { title, input, .. } => {
+            let r = centered(area, area.width.saturating_sub(10).clamp(30, 80), 3);
+            f.render_widget(Clear, r);
+            input_line(f, r, title, input, true);
+        }
+    }
+}
+
+fn draw_picker(f: &mut Frame, p: &crate::picker::FilePicker) {
+    let area = f.area();
+    let r = centered(
+        area,
+        area.width.saturating_sub(6).min(100),
+        area.height.saturating_sub(4).min(30),
+    );
+    f.render_widget(Clear, r);
+    let mut dir = p.dir.display().to_string();
+    let max = r.width.saturating_sub(24) as usize;
+    if dir.chars().count() > max {
+        let tail: String = dir
+            .chars()
+            .rev()
+            .take(max.saturating_sub(1))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        dir = format!("…{tail}");
+    }
+    let notes_mode = matches!(p.mode, crate::picker::PickMode::Notes(_));
+    let kinds = if p.show_all {
+        "all files"
+    } else if notes_mode {
+        "md txt pdf docx html epub png jpg"
+    } else {
+        ".meno .txt .csv .tsv"
+    };
+    let heading = match &p.mode {
+        crate::picker::PickMode::Decks => "Import deck".to_string(),
+        crate::picker::PickMode::Notes(crate::picker::NotesTarget::New(name)) => {
+            format!("Notes for new deck \"{name}\"")
+        }
+        crate::picker::PickMode::Notes(crate::picker::NotesTarget::Deck(_)) => {
+            "Add notes".to_string()
+        }
+    };
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_style(accent())
+        .title(format!(" {heading} · {dir} "))
+        .title_bottom(format!(" showing {kinds} "));
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let [filter_a, list_a, preview_a] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(2),
+    ])
+    .areas(inner);
+
+    let filter = p.filter.value();
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" filter: ", dim()),
+            Span::raw(filter.to_string()),
+            Span::styled(
+                if filter.is_empty() {
+                    "type to narrow the list"
+                } else {
+                    "▏"
+                },
+                dim(),
+            ),
+        ])),
+        filter_a,
+    );
+
+    let visible = p.visible();
+    let items: Vec<ListItem> = visible
+        .iter()
+        .map(|e| {
+            if e.is_dir {
+                ListItem::new(Line::from(Span::styled(
+                    format!("{}/", e.name),
+                    accent().add_modifier(Modifier::BOLD),
+                )))
+            } else {
+                ListItem::new(Line::from(e.name.clone()))
+            }
+        })
+        .collect();
+    let mut state = ListState::default().with_selected((!visible.is_empty()).then_some(p.sel));
+    if let Some(err) = &p.error {
+        f.render_widget(
+            Paragraph::new(err.as_str())
+                .style(Style::new().fg(Color::Red))
+                .wrap(Wrap { trim: false }),
+            list_a,
+        );
+    } else if visible.len() <= 1 && visible.iter().all(|e| e.name == "..") {
+        let msg = if filter.is_empty() {
+            if notes_mode {
+                "No note files here. Tab shows all files; ← goes up."
+            } else {
+                "No deck files here. Tab shows all files; ← goes up."
+            }
+        } else {
+            "Nothing matches the filter."
+        };
+        f.render_widget(Paragraph::new(msg).style(dim()), list_a);
+    } else {
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+                .highlight_symbol("▶ "),
+            list_a,
+            &mut state,
+        );
+    }
+
+    let preview = match &p.preview {
+        Some((_, Ok((name, n)))) => Line::from(vec![
+            Span::styled(" Will import ", dim()),
+            Span::styled(format!("\"{name}\""), bold()),
+            Span::raw(format!(" · {n} question{}", if *n == 1 { "" } else { "s" })),
+        ]),
+        Some((_, Err(e))) => Line::from(Span::styled(
+            format!(" Can't import this: {e}"),
+            Style::new().fg(Color::Red),
+        )),
+        None if notes_mode => Line::from(Span::styled(
+            " Enter on a file adds it; Ctrl-D adds the whole folder (this one, or the highlighted one).",
+            dim(),
+        )),
+        None => Line::from(Span::styled(
+            " Enter on a folder opens it; Enter on a file imports it.",
+            dim(),
+        )),
+    };
+    f.render_widget(
+        Paragraph::new(preview).wrap(Wrap { trim: false }),
+        preview_a,
+    );
+}
