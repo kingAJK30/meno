@@ -266,7 +266,7 @@ pub fn deck(page: DeckPage, notice: Option<Notice>) -> String {
 {style_form}
 <details><summary class="dim">More options</summary><form method="post" action="/decks/{id}/study" class="row"><button name="mode" value="cards">Flashcards</button></form>
 <div class="row">{write}{export}
-<form class="inline" method="post" action="/decks/{id}/delete" onsubmit="return confirm('Delete this deck and its history?')"><button class="danger">Delete deck</button></form></div></details>"#,
+<form class="inline" method="post" action="/decks/{id}/delete" data-confirm="Delete this deck and its history?"><button class="danger">Delete deck</button></form></div></details>"#,
         esc(&deck.name),
         progress.total,
         progress.new,
@@ -314,7 +314,7 @@ fn write_form(id: i64, plan: &Regeneration) -> String {
         );
         let _ = write!(
             s,
-            r#" onsubmit="return this.how.value !== 'replace' || confirm('{}')""#,
+            r#" data-confirm="{}" data-confirm-if="how=replace""#,
             esc(&text)
         );
     }
@@ -343,7 +343,7 @@ fn questions_tab_body(id: i64, items: &[Item]) -> String {
             let first = tx(i.draft.display_prompt().lines().next().unwrap_or(""));
             let _ = write!(
                 b,
-                r#"<tr><td>{}<div class="dim">{} → {}</div></td><td style="white-space:nowrap;text-align:right"><a href="/items/{}/edit">edit</a> · <form class="inline" method="post" action="/items/{}/delete" onsubmit="return confirm('Delete this question?')"><button class="link bad">delete</button></form></td></tr>"#,
+                r#"<tr><td>{}<div class="dim">{} → {}</div></td><td style="white-space:nowrap;text-align:right"><a href="/items/{}/edit">edit</a> · <form class="inline" method="post" action="/items/{}/delete" data-confirm="Delete this question?"><button class="link bad">delete</button></form></td></tr>"#,
                 first,
                 kind_label(&i.draft),
                 expected_html(&i.draft),
@@ -552,7 +552,7 @@ fn notes_tab_body(deck: i64, notes: &[NoteInfo], plan: &Regeneration) -> String 
         for n in notes {
             let _ = write!(
                 b,
-                r#"<tr><td>{}<div class="dim">{} words</div></td><td style="text-align:right"><form class="inline" method="post" action="/notes/{}/delete" onsubmit="return confirm('Delete this note? Its questions are kept.')"><button class="link bad">delete</button></form></td></tr>"#,
+                r#"<tr><td>{}<div class="dim">{} words</div></td><td style="text-align:right"><form class="inline" method="post" action="/notes/{}/delete" data-confirm="Delete this note? Its questions are kept."><button class="link bad">delete</button></form></td></tr>"#,
                 esc(&n.filename),
                 n.words,
                 n.id

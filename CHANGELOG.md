@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-12
+
+The first public beta. Changes since the first commit:
+
 ### Added
 - **Why you were wrong, not a stored why.** A wrong answer is explained by the model from your own answer and, for a question written from your notes, the passage it came from. Generated questions no longer carry an explanation (the model is not asked for one), and a `Why:` stored with a question is not shown after an answer.
 - **Source citations.** Feedback names the note a question was written from and the sentence in it that matches best (terminal and `meno-web`).
@@ -22,6 +26,16 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - `meno-web`: the study modes in a browser, with a terminal-style look and keyboard shortcuts.
 - TeX math is typeset in the browser with a bundled KaTeX.
 - Docker image and NixOS module for `meno-web`.
+
+### Security and robustness
+- **`meno-web` reads notes in the background.** An upload used to run the whole extraction while holding the server's one lock, so a slow scan or image model froze every other page. It now returns at once, the page shows "Working in the background…" and refreshes itself when the work is done, and image notes waiting for a check get a link. At most two batches are read at a time.
+- **A job that panics no longer leaves a spinner running forever** (terminal and web). It is reported and dropped.
+- **A Content-Security-Policy** with no inline script (confirmations moved into the bundled script), plus `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy`.
+- **Token guessing is throttled**: ten wrong tokens in a minute lock the server for that minute. The cookie is `Secure` behind an HTTPS proxy. A request that says it came from another site (`Sec-Fetch-Site`) is refused even without an `Origin`.
+- **Session ids come from the operating system's randomness**, not the shuffling generator.
+- **Hostile files**: zip-based files (`.meno`, Word, EPUB) have a total unpack budget, pictures have a pixel limit, and a PDF picture that inflates far past its declared size is refused before it is unpacked.
+- **SQLite updated** (`rusqlite` 0.44, which bundles a SQLite that fixes RUSTSEC-2026-0459). Dependencies are now checked for vulnerabilities in CI.
+- **The minimum Rust version is 1.89**, not 1.80 as stated before (dependencies already needed it).
 
 ### Removed
 - **Test mode** and everything only it used: the confidence prompt ("how sure are you?"), `T` test by tag, the settings *Test length*, *Ask how sure you are* and *Questions per test*, and the questions written after a test. Studying is Endless or Flashcards. Old config files that still carry `study.test_length` or `study.ask_confidence` load fine; the keys are ignored.

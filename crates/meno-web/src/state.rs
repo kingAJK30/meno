@@ -15,7 +15,7 @@ use meno_core::llm::Llm;
 use meno_core::model::{ItemDraft, Kind};
 use meno_core::schedule::Scheduler;
 use meno_core::session::desk::{self, Desk, Plan};
-use meno_core::session::intake::{Intake, Next, Report};
+use meno_core::session::intake::{Intake, Next};
 use meno_core::session::jobs::{
     plan_regeneration, request_generation, request_regeneration, Ask, JobResult, Jobs,
     Regeneration, Request,
@@ -73,6 +73,13 @@ pub struct Inner {
     inbox: Arc<Mutex<VecDeque<JobResult>>>,
     /// Image notes a model has read, waiting for the user to keep or drop them.
     pub pending_notes: Option<Intake>,
+    /// Further batches of image notes, waiting behind `pending_notes`.
+    review_queue: VecDeque<Intake>,
+    /// Batches of notes being read in the background right now.
+    reading: usize,
+    /// Decks made for notes that are still being read; one whose notes turn out
+    /// to be unreadable is removed again.
+    new_decks: std::collections::HashSet<DeckId>,
     /// A deck file whose name is taken, waiting for replace-or-new.
     pub pending_import: Option<Incoming>,
     sessions: HashMap<String, Entry>,
@@ -81,6 +88,25 @@ pub struct Inner {
     /// Why the AI model cannot be used, from the last connection test.
     pub model_problem: Option<String>,
     rng: fastrand::Rng,
+}
+
+/// 64 bits that nobody can predict: the standard library keys its hash maps
+/// with randomness from the operating system, and hashing a changing value
+/// with such a key gives output that cannot be worked out from earlier ones.
+/// (The session id is what addresses a study page, so it must not come from
+/// the simple generator the rest of the app shuffles questions with.)
+pub(crate) fn unguessable() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    h.finish()
 }
 
 /// Which step of a question a run is on, for the forms that act on it.
@@ -193,6 +219,9 @@ impl Inner {
             jobs,
             inbox,
             pending_notes: None,
+            review_queue: VecDeque::new(),
+            reading: 0,
+            new_decks: Default::default(),
             pending_import: None,
             sessions: HashMap::new(),
             notice: None,
@@ -270,7 +299,7 @@ impl Inner {
         let now = Instant::now();
         self.sessions
             .retain(|_, e| now.duration_since(e.touched) < IDLE_LIMIT);
-        let id = format!("{:016x}{:016x}", self.rng.u64(..), self.rng.u64(..));
+        let id = format!("{:016x}{:016x}", unguessable(), unguessable());
         self.sessions.insert(
             id.clone(),
             Entry {
@@ -451,8 +480,20 @@ impl Inner {
             self.jobs.handled();
             match job {
                 JobResult::Generated { done, ask } => self.on_generated(done, ask),
-                // Notes are read while the request waits, so this is never queued.
-                JobResult::Extracted { .. } => {}
+                JobResult::Extracted {
+                    deck,
+                    batch,
+                    first_batch,
+                } => self.on_extracted(deck, batch, first_batch),
+                JobResult::Crashed(what) => {
+                    eprintln!("meno-web: a background job failed: {what}");
+                    self.reading = 0;
+                    self.new_decks.clear();
+                    self.notify(
+                        "Something went wrong in the background, so that work was dropped. What you had is unchanged; try again.",
+                        true,
+                    );
+                }
                 JobResult::Judged { ask, verdict } => {
                     if let Some(id) = self.asker(&ask) {
                         self.with_run(&id, |run, env| run.on_judged(verdict, env));
@@ -567,25 +608,44 @@ impl Shared {
 
 // ------------------------------------------------------------------- notes
 
-/// What happened to a batch of uploaded notes.
-pub struct NotesReport {
-    pub notes: Report,
-    /// Image notes are waiting for the user to check them.
-    pub review: bool,
-}
+/// How many batches of notes may be read at once. Reading is the heaviest thing
+/// the server does (OCR on every core, or a slow image model), so a pile of
+/// uploads is refused instead of piled up.
+const MAX_READING: usize = 2;
 
 impl Inner {
     fn vision(&self) -> Option<Arc<dyn Llm>> {
         self.cfg.llm.vision().map(|c| (self.factory)(&c))
     }
 
-    /// Make a deck from uploaded notes. The deck is only kept if at least one
-    /// note could be read (or an image note is waiting for review).
+    /// Whether anything is being worked on in the background (reading notes,
+    /// writing questions): the page asks, and refreshes itself when it stops.
+    pub fn busy(&self) -> bool {
+        self.jobs.pending() > 0
+    }
+
+    /// Whether image notes are waiting for the user to check them.
+    pub fn review_waiting(&self) -> bool {
+        self.pending_notes.is_some()
+    }
+
+    fn can_read_more(&self) -> Result<(), String> {
+        if self.reading >= MAX_READING {
+            return Err(
+                "Still reading the notes you added. Wait for that to finish, then add more.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Make a deck from uploaded notes. The deck exists at once and the notes
+    /// are read in the background, so nothing waits on a slow file; if none of
+    /// them can be read the deck is removed again (see `on_extracted`).
     pub fn create_deck_from_notes(
         &mut self,
         name: &str,
         files: Vec<NoteSource>,
-    ) -> Result<(DeckId, NotesReport), String> {
+    ) -> Result<DeckId, String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("Give the deck a name".into());
@@ -593,6 +653,7 @@ impl Inner {
         if files.is_empty() {
             return Err("Choose at least one notes file".into());
         }
+        self.can_read_more()?;
         let deck = self
             .store
             .import_deck(&meno_core::model::DeckDraft {
@@ -600,35 +661,63 @@ impl Inner {
                 ..Default::default()
             })
             .map_err(|e| e.to_string())?;
+        self.new_decks.insert(deck);
         let first = Some(self.cfg.generation.first_batch);
-        let report = self.take_notes(deck, files, first);
-        if report.notes.added == 0 && !report.review {
-            let _ = self.store.delete_deck(deck);
-            return Err(report.notes.failed.join("; "));
-        }
-        Ok((deck, report))
+        self.read_notes(deck, files, first);
+        Ok(deck)
     }
 
-    /// Read uploaded notes into a deck. Text notes are saved; image notes wait
-    /// for review. `first_batch` writes questions once nothing is waiting.
-    pub fn take_notes(
+    /// Start reading uploaded notes into a deck, in the background. Text notes
+    /// are saved when they are read; image notes then wait for review.
+    pub fn take_notes(&mut self, deck: DeckId, files: Vec<NoteSource>) -> Result<(), String> {
+        self.can_read_more()?;
+        let first = meno_core::session::jobs::batch_for_added_notes(&self.store, &self.cfg, deck);
+        self.read_notes(deck, files, first);
+        Ok(())
+    }
+
+    fn read_notes(&mut self, deck: DeckId, files: Vec<NoteSource>, first_batch: Option<usize>) {
+        let kit = ingest::ReaderKit::new(&self.cfg, self.vision());
+        self.jobs.extract_notes(kit, deck, files, first_batch);
+        self.reading += 1;
+    }
+
+    /// The background read finished: save the text notes, hold the image notes
+    /// for review, and write the first questions once nothing is waiting.
+    fn on_extracted(
         &mut self,
         deck: DeckId,
-        files: Vec<NoteSource>,
+        batch: Vec<Result<ingest::Extracted, String>>,
         first_batch: Option<usize>,
-    ) -> NotesReport {
-        let kit = ingest::ReaderKit::new(&self.cfg, self.vision());
-        let batch = ingest::extract_all(&files, &kit.readers());
+    ) {
+        self.reading = self.reading.saturating_sub(1);
+        let fresh = self.new_decks.remove(&deck);
         let (intake, report) = Intake::add(&mut self.store, deck, batch, first_batch);
-        let review = intake.current().is_some();
-        if review {
-            self.pending_notes = Some(intake);
+        if fresh && report.added == 0 && intake.current().is_none() {
+            // Nothing could be read for a deck made just for these notes.
+            let _ = self.store.delete_deck(deck);
+            let why = report.failed.join("; ");
+            self.notify(
+                if why.is_empty() {
+                    "None of those files could be read, so the deck was not kept".to_string()
+                } else {
+                    why
+                },
+                true,
+            );
+            return;
+        }
+        if let Some((text, problem)) = report.say() {
+            self.notify(text, problem);
+        }
+        if intake.current().is_some() {
+            if self.pending_notes.is_none() {
+                self.pending_notes = Some(intake);
+            } else {
+                self.review_queue.push_back(intake);
+            }
         } else {
             self.write_first_batch(intake);
-        }
-        NotesReport {
-            notes: report,
-            review,
         }
     }
 
@@ -646,6 +735,8 @@ impl Inner {
         if !self.write_first_batch(intake) {
             self.notify("No notes were kept, so no questions were written", true);
         }
+        // Another batch of image notes may have been waiting behind this one.
+        self.pending_notes = self.review_queue.pop_front();
         Some(deck)
     }
 

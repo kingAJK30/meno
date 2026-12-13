@@ -122,9 +122,9 @@ export MENO_WEB_TOKEN=a-long-random-string   # 8+ characters of letters, digits 
 meno-web --bind 0.0.0.0:7878
 ```
 
-Visitors sign in once with the token (a `HttpOnly`, `SameSite=Strict` cookie); scripts can send `Authorization: Bearer <token>`. Prefer the environment variable to `--token`, since command lines are visible to other users. Every state-changing request must come from the page's own origin, pasted text is capped at 4 MB and uploads (notes, deck files) at 64 MB, and the settings page never shows your API key.
+Visitors sign in once with the token (a `HttpOnly`, `SameSite=Strict` cookie); scripts can send `Authorization: Bearer <token>`. Prefer the environment variable to `--token`, since command lines are visible to other users. Every state-changing request must come from the page's own origin, pasted text is capped at 4 MB and uploads (notes, deck files) at 64 MB, ten wrong tokens in a minute lock the server for the rest of that minute, and the settings page never shows your API key. Pages are sent with a strict Content-Security-Policy (no inline scripts). See [SECURITY.md](../SECURITY.md) for what is and is not defended against.
 
-The token travels in a cookie and the server speaks plain HTTP, so put a TLS-terminating reverse proxy in front of it before exposing it beyond a trusted network. With Caddy:
+The token travels in a cookie and the server speaks plain HTTP, so put a TLS-terminating reverse proxy in front of it before exposing it beyond a trusted network, and have the proxy send `X-Forwarded-Proto: https` so the cookie is marked `Secure` (Caddy and most nginx setups do this when asked). With Caddy:
 
 ```text
 meno.example.com {

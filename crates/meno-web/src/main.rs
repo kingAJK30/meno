@@ -67,6 +67,7 @@ async fn main() -> Result<()> {
     let guard = Guard {
         check_host: token.is_none(),
         token: token.clone(),
+        ..Default::default()
     };
     let shared = Shared::new(Inner::new(store, cfg, Some(config_path), default_factory()));
     shared.with(|i| i.test_connection()).await;

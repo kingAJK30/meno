@@ -8,7 +8,7 @@ Say what you did, what you expected and what happened. A deck file that reproduc
 
 ## Setting up
 
-With Nix, `nix develop` gives you the toolchain. Without it you need Rust 1.80+.
+With Nix, `nix develop` gives you the toolchain. Without it you need Rust 1.89+.
 
 ```sh
 cargo test --workspace                                  # unit and scenario tests; no model needed

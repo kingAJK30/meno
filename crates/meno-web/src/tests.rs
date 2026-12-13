@@ -16,13 +16,20 @@ use crate::{router, Guard, Inner, Shared};
 
 const DECK: &str = "Q: What is 2 + 2?\nA: 4\n\nQ: Capital of France?\nA: Paris\n";
 
-fn app_with(guard: Guard, mut cfg: Config, replies: &'static [&'static str]) -> (Router, Shared) {
+fn app_with(guard: Guard, cfg: Config, replies: &'static [&'static str]) -> (Router, Shared) {
+    app_with_llm(guard, cfg, Arc::new(FakeLlm::ok(replies.iter().copied())))
+}
+
+fn app_with_llm(
+    guard: Guard,
+    mut cfg: Config,
+    llm: Arc<dyn meno_core::llm::Llm>,
+) -> (Router, Shared) {
     // No real Tesseract in these tests; one a test names itself is kept.
     if cfg.ocr.command == Config::default().ocr.command {
         cfg.ocr.command = String::new();
     }
     cfg.generation.count = 0;
-    let llm = Arc::new(FakeLlm::ok(replies.iter().copied()));
     let inner = Inner::new(
         Store::open_in_memory().unwrap(),
         cfg,
@@ -38,6 +45,7 @@ fn app() -> Router {
         Guard {
             token: None,
             check_host: false,
+            ..Default::default()
         },
         Config::default(),
         &[],
@@ -51,6 +59,7 @@ struct Reply {
     hx_redirect: Option<String>,
     body: String,
     cookie: Option<String>,
+    csp: Option<String>,
 }
 
 async fn send(app: &Router, req: Request<Body>) -> Reply {
@@ -65,6 +74,7 @@ async fn send(app: &Router, req: Request<Body>) -> Reply {
         location: get("location"),
         hx_redirect: get("hx-redirect"),
         cookie: get("set-cookie"),
+        csp: get("content-security-policy"),
         body,
     }
 }
@@ -358,6 +368,7 @@ async fn settings_save_validates_and_never_shows_the_key() {
         Guard {
             token: None,
             check_host: false,
+            ..Default::default()
         },
         Config::default(),
         &[],
@@ -404,6 +415,7 @@ fn guarded() -> Router {
         Guard {
             token: Some("correct-horse".into()),
             check_host: false,
+            ..Default::default()
         },
         Config::default(),
         &[],
@@ -488,6 +500,7 @@ async fn loopback_without_a_token_refuses_foreign_host_names() {
         Guard {
             token: None,
             check_host: true,
+            ..Default::default()
         },
         Config::default(),
         &[],
@@ -597,6 +610,7 @@ async fn a_deck_is_made_from_uploaded_notes_and_questions_are_written() {
         Guard {
             token: None,
             check_host: false,
+            ..Default::default()
         },
         Config::default(),
         &[GEN, PASS],
@@ -634,9 +648,22 @@ async fn a_deck_is_made_from_uploaded_notes_and_questions_are_written() {
     assert!(!notes.contains("x.exe") && !page.contains("x.exe"));
 }
 
+/// Wait until nothing is being read or written in the background, applying what
+/// finished, the way a page load does.
+async fn settle_jobs(shared: &Shared) {
+    for _ in 0..400 {
+        let idle = shared.with(|i| !i.busy()).await;
+        if idle {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the background work never finished");
+}
+
 #[tokio::test]
 async fn a_new_deck_with_unreadable_notes_is_not_kept() {
-    let app = app();
+    let (app, shared) = app_with(open_guard(), Config::default(), &[]);
     let r = send(
         &app,
         multipart(
@@ -646,10 +673,17 @@ async fn a_new_deck_with_unreadable_notes_is_not_kept() {
         ),
     )
     .await;
-    assert_eq!(r.location.as_deref(), Some("/"));
+    assert!(
+        r.location
+            .as_deref()
+            .is_some_and(|l| l.starts_with("/decks/")),
+        "the deck exists while its notes are read: {:?}",
+        r.location
+    );
+    settle_jobs(&shared).await;
     let page = get(&app, "/").await.body;
     assert!(page.contains("no text found"), "{page}");
-    assert!(!page.contains(">Empty<"), "no deck was made");
+    assert!(!page.contains(">Empty<"), "no deck was kept");
     let none = send(&app, multipart("/decks/new", &[("name", "X")], &[])).await;
     assert_eq!(none.location.as_deref(), Some("/"));
 }
@@ -660,6 +694,7 @@ async fn notes_are_added_to_an_existing_deck_and_deleted_keeping_questions() {
         Guard {
             token: None,
             check_host: false,
+            ..Default::default()
         },
         Config::default(),
         &[],
@@ -704,6 +739,7 @@ async fn an_image_is_shown_for_checking_before_it_is_kept() {
         Guard {
             token: None,
             check_host: false,
+            ..Default::default()
         },
         cfg,
         &["The nucleus holds DNA.", GEN, PASS],
@@ -717,10 +753,17 @@ async fn an_image_is_shown_for_checking_before_it_is_kept() {
         ),
     )
     .await;
-    assert_eq!(r.location.as_deref(), Some("/notes/review"));
+    let deck = shared.with(|i| i.store.decks().unwrap()[0].id).await;
+    assert_eq!(
+        r.location.as_deref(),
+        Some(format!("/decks/{deck}").as_str()),
+        "the upload returns at once, to the deck"
+    );
+    settle_jobs(&shared).await;
+    let status = get(&app, "/status").await.body;
+    assert!(status.contains(r#""review":true"#), "{status}");
     let page = get(&app, "/notes/review").await.body;
     assert!(page.contains("The nucleus holds DNA."), "{page}");
-    let deck = shared.with(|i| i.store.decks().unwrap()[0].id).await;
     assert!(
         shared
             .with(move |i| i.store.notes(deck).unwrap().is_empty())
@@ -834,6 +877,7 @@ fn open_guard() -> Guard {
     Guard {
         token: None,
         check_host: false,
+        ..Default::default()
     }
 }
 
@@ -1023,6 +1067,7 @@ async fn several_notes_files_are_uploaded_at_once_and_you_land_on_the_notes_tab(
         r.location.as_deref(),
         Some(format!("/decks/{id}?tab=notes").as_str())
     );
+    settle_jobs(&shared).await;
     let names: Vec<String> = shared
         .with(move |i| {
             i.store
@@ -1418,4 +1463,328 @@ async fn a_decks_style_is_saved_shown_and_reset_for_that_deck_alone() {
         .contains("any difficulty · every type"));
     let missing = post(&app, "/decks/999/style", "types=cloze").await;
     assert_eq!(missing.location.as_deref(), Some("/"));
+}
+
+// ------------------------------------------------------------ security
+
+#[tokio::test]
+async fn pages_forbid_inline_script_and_say_so_in_a_content_security_policy() {
+    let (app, _) = app_with(open_guard(), Config::default(), &[]);
+    let deck = import(&app).await;
+    let csp = get(&app, "/").await.csp.expect("a Content-Security-Policy");
+    let script_src = csp
+        .split(';')
+        .find(|d| d.trim_start().starts_with("script-src"))
+        .expect("a script-src");
+    assert!(
+        !script_src.contains("unsafe-inline") && !script_src.contains("unsafe-eval"),
+        "{csp}"
+    );
+    for want in [
+        "default-src 'none'",
+        "frame-ancestors 'none'",
+        "object-src 'none'",
+        "form-action 'self'",
+        "base-uri 'none'",
+    ] {
+        assert!(csp.contains(want), "{want} in {csp}");
+    }
+    // So the pages must not rely on inline handlers or inline scripts.
+    let run = start(&app, &deck, "endless").await;
+    for path in [
+        "/".to_string(),
+        deck.clone(),
+        format!("{deck}?tab=notes"),
+        "/settings".to_string(),
+        "/stats".to_string(),
+        format!("/run/{run}"),
+    ] {
+        let body = get(&app, &path).await.body;
+        for banned in [
+            " onsubmit=",
+            " onclick=",
+            " onchange=",
+            " onload=",
+            "javascript:",
+        ] {
+            assert!(!body.contains(banned), "{banned} on {path}");
+        }
+        let mut rest = body.as_str();
+        while let Some(at) = rest.find("<script") {
+            let tag = &rest[at..rest[at..].find('>').map_or(rest.len(), |e| at + e)];
+            assert!(tag.contains("src="), "an inline script on {path}: {tag}");
+            rest = &rest[at + 7..];
+        }
+    }
+}
+
+#[tokio::test]
+async fn confirmations_are_data_attributes_the_script_handles() {
+    let (app, _) = app_with(open_guard(), Config::default(), &[]);
+    let deck = import(&app).await;
+    let page = get(&app, &deck).await.body;
+    assert!(
+        page.contains(r#"data-confirm="Delete this deck and its history?""#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"data-confirm="Delete this question?""#),
+        "{page}"
+    );
+    let script = get(&app, "/static/meno.js").await.body;
+    assert!(script.contains("dataset.confirm"), "the script asks");
+}
+
+#[tokio::test]
+async fn a_post_that_says_it_came_from_another_site_is_refused_even_without_an_origin() {
+    let (app, _) = app_with(open_guard(), Config::default(), &[]);
+    let post_from = |site: Option<&str>| {
+        let mut b = Request::post("/decks/import")
+            .header(header::HOST, "localhost:7878")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(s) = site {
+            b = b.header("sec-fetch-site", s);
+        }
+        b.body(Body::from("text=x")).unwrap()
+    };
+    for hostile in ["cross-site", "same-site"] {
+        assert_eq!(
+            send(&app, post_from(Some(hostile))).await.status,
+            StatusCode::FORBIDDEN,
+            "{hostile}"
+        );
+    }
+    for fine in [Some("same-origin"), Some("none"), None] {
+        assert_ne!(
+            send(&app, post_from(fine)).await.status,
+            StatusCode::FORBIDDEN,
+            "{fine:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn guessing_the_token_is_stopped_after_ten_tries() {
+    let app = guarded();
+    for _ in 0..10 {
+        assert_eq!(
+            post(&app, "/login", "token=not-the-token").await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    // Locked: even the right token is refused for a while, and says how long.
+    let locked = post(&app, "/login", "token=correct-horse").await;
+    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(locked.cookie.is_none());
+    let bearer = |t: &str| {
+        Request::get("/")
+            .header(header::AUTHORIZATION, format!("Bearer {t}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        send(&app, bearer("correct-horse")).await.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a bearer header is no way round it"
+    );
+    assert_eq!(
+        get(&app, "/static/style.css").await.status,
+        StatusCode::OK,
+        "the stylesheet is not behind the lock"
+    );
+}
+
+#[tokio::test]
+async fn wrong_bearer_tokens_count_toward_the_lock_and_right_logins_do_not() {
+    // A wrong token on a page is sent back to the login form (303), and counted.
+    let app = guarded();
+    let bearer = |t: &str| {
+        Request::get("/")
+            .header(header::AUTHORIZATION, format!("Bearer {t}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    for _ in 0..9 {
+        assert_eq!(
+            send(&app, bearer("wrong-token")).await.status,
+            StatusCode::SEE_OTHER
+        );
+    }
+    // Signing in correctly many times never adds to the count.
+    for _ in 0..30 {
+        assert_eq!(
+            post(&app, "/login", "token=correct-horse").await.status,
+            StatusCode::SEE_OTHER
+        );
+    }
+    assert_eq!(
+        send(&app, bearer("wrong-token")).await.status,
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        send(&app, bearer("wrong-token")).await.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "the tenth wrong one closes it"
+    );
+}
+
+#[tokio::test]
+async fn the_cookie_is_secure_only_when_a_proxy_says_the_page_is_https() {
+    let app = guarded();
+    let login = |proto: Option<&str>| {
+        let mut b = Request::post("/login")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(p) = proto {
+            b = b.header("x-forwarded-proto", p);
+        }
+        b.body(Body::from("token=correct-horse")).unwrap()
+    };
+    let plain = send(&app, login(None)).await.cookie.unwrap();
+    assert!(!plain.contains("Secure"), "{plain}");
+    let behind_tls = send(&app, login(Some("https"))).await.cookie.unwrap();
+    assert!(
+        behind_tls.contains("; Secure")
+            && behind_tls.contains("HttpOnly")
+            && behind_tls.contains("SameSite=Strict"),
+        "{behind_tls}"
+    );
+}
+
+#[test]
+fn session_ids_are_long_and_do_not_repeat() {
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..2000 {
+        let id = format!(
+            "{:016x}{:016x}",
+            crate::state::unguessable(),
+            crate::state::unguessable()
+        );
+        assert_eq!(id.len(), 32);
+        assert!(seen.insert(id));
+    }
+}
+
+// ---------------------------------------------------- background reading
+
+/// A vision model that waits until the test lets it answer, or panics.
+struct Gate {
+    open: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    panic: bool,
+}
+
+impl meno_core::llm::Llm for Gate {
+    fn complete(&self, _m: &[meno_core::llm::Message]) -> Result<String, meno_core::llm::LlmError> {
+        let _ = self
+            .open
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10));
+        if self.panic {
+            panic!("the reader met a file it did not expect");
+        }
+        Ok("The nucleus holds DNA.".into())
+    }
+}
+
+fn gated(panic: bool) -> (Router, Shared, std::sync::mpsc::Sender<()>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut cfg = Config::default();
+    cfg.llm.vision_model = "llava".into();
+    let (app, shared) = app_with_llm(
+        open_guard(),
+        cfg,
+        Arc::new(Gate {
+            open: std::sync::Mutex::new(rx),
+            panic,
+        }),
+    );
+    (app, shared, tx)
+}
+
+fn upload_image(name: &str) -> Request<Body> {
+    multipart(
+        "/decks/new",
+        &[("name", name)],
+        &[("notes", "s.png", &png(1, 1))],
+    )
+}
+
+#[tokio::test]
+async fn a_slow_upload_does_not_freeze_the_rest_of_the_server() {
+    let (app, shared, open) = gated(false);
+    let r = send(&app, upload_image("Slow")).await;
+    assert_eq!(
+        r.status,
+        StatusCode::SEE_OTHER,
+        "the upload returned at once"
+    );
+    // The reader is stuck waiting; everything else still answers.
+    let library = tokio::time::timeout(std::time::Duration::from_secs(3), get(&app, "/"))
+        .await
+        .expect("the library answers while a note is being read");
+    assert_eq!(library.status, StatusCode::OK);
+    let status = get(&app, "/status").await.body;
+    assert!(status.contains(r#""busy":true"#), "{status}");
+    open.send(()).unwrap();
+    settle_jobs(&shared).await;
+    let status = get(&app, "/status").await.body;
+    assert!(
+        status.contains(r#""busy":false"#) && status.contains(r#""review":true"#),
+        "{status}"
+    );
+}
+
+#[tokio::test]
+async fn too_many_uploads_at_once_are_refused_not_piled_up() {
+    let (app, shared, open) = gated(false);
+    for name in ["One", "Two"] {
+        send(&app, upload_image(name)).await;
+    }
+    let third = send(&app, upload_image("Three")).await;
+    assert_eq!(third.location.as_deref(), Some("/"));
+    assert!(
+        get(&app, "/")
+            .await
+            .body
+            .contains("Still reading the notes you added"),
+        "the reason is given"
+    );
+    assert_eq!(
+        shared.with(|i| i.store.decks().unwrap().len()).await,
+        2,
+        "no third deck"
+    );
+    for _ in 0..2 {
+        open.send(()).unwrap();
+    }
+    settle_jobs(&shared).await;
+    // Once they are done there is room again.
+    let again = send(&app, upload_image("Four")).await;
+    assert!(again
+        .location
+        .as_deref()
+        .is_some_and(|l| l.starts_with("/decks/")));
+    open.send(()).unwrap();
+    settle_jobs(&shared).await;
+}
+
+#[tokio::test]
+async fn a_reader_that_panics_is_reported_and_the_spinner_stops() {
+    let (app, shared, open) = gated(true);
+    let r = send(&app, upload_image("Crash")).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    open.send(()).unwrap();
+    settle_jobs(&shared).await;
+    let status = get(&app, "/status").await.body;
+    assert!(
+        status.contains(r#""busy":false"#),
+        "nothing is left spinning: {status}"
+    );
+    let page = get(&app, "/").await.body;
+    assert!(
+        page.contains("Something went wrong in the background"),
+        "{page}"
+    );
+    // And the server still works afterwards.
+    assert_eq!(get(&app, "/stats").await.status, StatusCode::OK);
 }

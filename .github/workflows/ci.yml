@@ -25,6 +25,17 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # Known vulnerabilities in the dependencies (Cargo.lock), which includes the
+  # SQLite that is bundled into the binary. Warnings about unmaintained crates
+  # are shown but do not fail the build; a vulnerability does.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout
+      - uses: rustsec/audit-check
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
   nix:
     runs-on: ubuntu-latest
     steps:

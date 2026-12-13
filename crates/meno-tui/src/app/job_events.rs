@@ -29,6 +29,9 @@ impl App {
                 });
             }
             JobResult::Connection(result) => self.on_connection(result),
+            JobResult::Crashed(_) => self.set_error(
+                "Something went wrong in the background, so that work was dropped. What you had is unchanged; try again.",
+            ),
         }
     }
 

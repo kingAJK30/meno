@@ -32,9 +32,11 @@ The reasoning behind the larger decisions is in [`docs/adr/`](adr), and the proj
 - Notes are text only: figures inside a text PDF are ignored, a scanned PDF is read by OCR, which is fast but makes mistakes on poor scans, and is limited to JPEG, Flate and uncompressed page pictures (a page OCR cannot read goes to the vision model, which is slow), and an image is only as good as the vision model that reads it.
 - Questions written from notes are only as faithful as the model. The verifier checks each answer against the excerpt it came from, but it is the same model, so read what it writes.
 - A `.meno` file carries your typed answers (as review history) unless you export it to share. Notes in it may be copyrighted; sharing them is your call.
-- In `meno-web`, notes are read while the request waits, so a big PDF or a slow vision model holds the page.
+- In `meno-web`, notes are read in the background: the upload returns at once and the page updates when they are read. At most two uploads are read at a time; a third is refused until one finishes.
+- A PDF or picture that is a decompression bomb is refused by size checks (pixels, and what a compressed picture inflates to), and a file that panics a reader is reported and dropped, but there is no memory limit on the process itself: a hostile file can still make a big request. Run `meno-web` for people you trust, behind its token.
 - Linux is the primary platform and macOS is expected to work. Windows is not supported.
-- This is version 0.1. It is usable, but young: expect rough edges.
+- Meno is a single-user tool. `meno-web` shares one library between everyone who has its token.
+- A public beta (0.9): the data formats (database, `.meno` archives, config) are meant to stay compatible from here, and a newer file is refused by an older Meno with a clear message rather than misread.
 
 ## About the name
 

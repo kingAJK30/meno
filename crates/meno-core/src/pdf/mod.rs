@@ -22,6 +22,20 @@ const MIN_PAGE_CHARS: usize = 20;
 /// At most this many scanned pages are read from one PDF; the rest are
 /// reported, not silently dropped.
 pub const MAX_SCANNED_PAGES: usize = 500;
+/// The largest page picture read, in pixels. A 600 dpi A4 scan is about 35
+/// million; this leaves room, and stops a PDF that claims a picture a few
+/// gigabytes in size from being unpacked.
+const MAX_PICTURE_PIXELS: u64 = 80_000_000;
+
+/// Whether a Flate stream inflates to more than `limit` bytes. It counts as it
+/// goes and keeps nothing, so a stream built to explode (a few kilobytes that
+/// unpack to gigabytes) costs a little time and no memory. A stream that fails
+/// to inflate is not "too big": the real decoder reports that.
+fn inflates_beyond(data: &[u8], limit: u64) -> bool {
+    use std::io::Read;
+    let mut inflated = flate2::read::ZlibDecoder::new(data).take(limit + 1);
+    std::io::copy(&mut inflated, &mut std::io::sink()).is_ok_and(|n| n > limit)
+}
 
 /// What reading a PDF produced.
 #[derive(Debug)]
@@ -343,6 +357,11 @@ fn page_image(doc: &Document, page: ObjectId) -> Result<DynamicImage, String> {
         .map_err(|e| e.to_string())?;
     let rotation = page_rotation(doc, page);
     let (w, h) = (img.width.max(0) as usize, img.height.max(0) as usize);
+    if (w as u64).saturating_mul(h as u64) > MAX_PICTURE_PIXELS {
+        return Err(format!(
+            "the picture is {w} x {h} pixels, larger than Meno will read"
+        ));
+    }
     if indexed(img.origin_dict) {
         return Err("the picture uses a colour palette, which Meno cannot read yet".into());
     }
@@ -358,6 +377,12 @@ fn page_image(doc: &Document, page: ObjectId) -> Result<DynamicImage, String> {
             let raw = if filters.is_empty() {
                 img.content.to_vec()
             } else {
+                // At most 4 colour channels of the declared depth, plus a little.
+                let bpc = u64::from(img.bits_per_component.unwrap_or(8).max(1) as u32);
+                let limit = (w as u64) * (h as u64) * 4 * bpc / 8 + 65_536;
+                if inflates_beyond(img.content, limit) {
+                    return Err("the picture holds far more data than its size says".into());
+                }
                 stream.decompressed_content().map_err(|e| e.to_string())?
             };
             rotate(

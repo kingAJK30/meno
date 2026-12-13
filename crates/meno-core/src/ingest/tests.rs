@@ -177,3 +177,61 @@ fn adding_a_note_stores_text_and_chunks() {
     let notes = s.notes(d).unwrap();
     assert_eq!((notes[0].filename.as_str(), notes[0].chunks), ("n.txt", 1));
 }
+
+// ------------------------------------------------------- files that lie about their size
+
+fn zip_with(name: &str, body: &[u8]) -> Vec<u8> {
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    z.start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    z.write_all(body).unwrap();
+    z.finish().unwrap().into_inner()
+}
+
+#[test]
+fn an_entry_that_unpacks_past_the_budget_is_refused_not_unpacked() {
+    // 1 MB of zeros squeezes to a kilobyte or so.
+    let bytes = zip_with("a.txt", &vec![b'x'; 1 << 20]);
+    assert!(bytes.len() < 10_000, "a small file: {}", bytes.len());
+    let mut zip = zip_archive(&bytes).unwrap();
+    let mut budget = 4096;
+    let err = zip_entry_text(&mut zip, "a.txt", &mut budget).unwrap_err();
+    assert!(err.contains("far more text"), "{err}");
+    let mut roomy = 2 << 20;
+    let text = zip_entry_text(&mut zip, "a.txt", &mut roomy).unwrap();
+    assert_eq!(text.len(), 1 << 20);
+    assert_eq!(roomy, (2 << 20) - (1 << 20), "what was read is spent");
+}
+
+#[test]
+fn the_budget_is_shared_by_every_entry_of_a_file() {
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for name in ["1.xhtml", "2.xhtml", "3.xhtml"] {
+        z.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(&[b'a'; 400]).unwrap();
+    }
+    let bytes = z.finish().unwrap().into_inner();
+    let mut zip = zip_archive(&bytes).unwrap();
+    let mut budget = 1000;
+    assert!(zip_entry_text(&mut zip, "1.xhtml", &mut budget).is_ok());
+    assert!(zip_entry_text(&mut zip, "2.xhtml", &mut budget).is_ok());
+    assert!(
+        zip_entry_text(&mut zip, "3.xhtml", &mut budget).is_err(),
+        "three chapters of 400 do not fit in 1000 together"
+    );
+}
+
+#[test]
+fn a_picture_claiming_a_huge_canvas_is_refused_by_its_size() {
+    assert!(too_many_pixels(20_000, 20_000, MAX_IMAGE_PIXELS));
+    assert!(
+        !too_many_pixels(6_000, 8_000, MAX_IMAGE_PIXELS),
+        "a big scan is fine"
+    );
+    assert!(!too_many_pixels(u32::MAX, 0, MAX_IMAGE_PIXELS));
+    assert!(
+        too_many_pixels(u32::MAX, u32::MAX, MAX_IMAGE_PIXELS),
+        "the product cannot overflow"
+    );
+}

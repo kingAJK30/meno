@@ -515,3 +515,34 @@ fn a_garbled_pdf_is_an_error_not_a_crash() {
     .is_err());
     let _ = (Message::user("x"), std::io::sink().write(b""));
 }
+
+// ------------------------------------------------ pictures that lie about their size
+
+#[test]
+fn a_stream_built_to_explode_is_stopped_without_unpacking_it() {
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    // 64 MB of zeros squeeze to about 64 KB.
+    let zeros = vec![0u8; 1 << 20];
+    for _ in 0..64 {
+        z.write_all(&zeros).unwrap();
+    }
+    let bomb = z.finish().unwrap();
+    assert!(bomb.len() < 200_000, "it really is small: {}", bomb.len());
+    assert!(
+        inflates_beyond(&bomb, 1 << 20),
+        "1 MB is far less than it unpacks to"
+    );
+    assert!(!inflates_beyond(&bomb, 70 << 20), "but it fits in 70 MB");
+}
+
+#[test]
+fn an_ordinary_picture_stream_and_a_broken_one_are_not_too_big() {
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(&[7u8; 300]).unwrap();
+    let small = z.finish().unwrap();
+    assert!(!inflates_beyond(&small, 1000));
+    assert!(
+        !inflates_beyond(b"not a zlib stream at all", 10),
+        "a broken stream is for the real decoder to report"
+    );
+}

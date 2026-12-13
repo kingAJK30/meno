@@ -201,7 +201,7 @@ pub fn run_fragment(
     let confirm = if run.kind == RunKind::Endless || run.answered() == 0 {
         ""
     } else {
-        r#" onsubmit="return confirm('End this session now? Answers so far are kept.')""#
+        r#" data-confirm="End this session now? Answers so far are kept.""#
     };
     let _ = write!(
         b,

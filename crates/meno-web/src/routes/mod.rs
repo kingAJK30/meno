@@ -102,6 +102,7 @@ pub fn router(shared: Shared, guard: Guard) -> Router {
         .route("/settings", get(settings_page).post(settings_save))
         .route("/settings/test", post(settings_test))
         .route("/settings/conn", get(settings_conn))
+        .route("/status", get(status))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(guard, auth::guard))
@@ -117,6 +118,17 @@ async fn security_headers(mut res: Response) -> Response {
         // Not "no-referrer": browsers then send `Origin: null` on form posts, which the
         // origin check rightly refuses.
         ("referrer-policy", "same-origin"),
+        // Nothing but our own files, no inline script (confirmations are
+        // `data-confirm`, handled in meno.js), no framing, no <base>, forms only to us.
+        // Inline styles stay allowed: KaTeX and the page set them.
+        (
+            "content-security-policy",
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+             img-src 'self' data:; font-src 'self'; connect-src 'self'; \
+             form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
+        ),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-resource-policy", "same-origin"),
     ] {
         h.insert(HeaderName::from_static(k), HeaderValue::from_static(v));
     }
@@ -184,17 +196,29 @@ struct LoginForm {
     token: String,
 }
 
-async fn login(State(g): State<Guard>, Form(f): Form<LoginForm>) -> Response {
+async fn login(State(g): State<Guard>, h: HeaderMap, Form(f): Form<LoginForm>) -> Response {
+    // Behind a TLS proxy the cookie must never travel over plain HTTP.
+    let secure = h
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|p| p.eq_ignore_ascii_case("https"));
     match &g.token {
         Some(t) if auth::same(f.token.trim(), t) => (
             [(
                 header::SET_COOKIE,
-                format!("{}={t}; Path=/; HttpOnly; SameSite=Strict", auth::COOKIE),
+                format!(
+                    "{}={t}; Path=/; HttpOnly; SameSite=Strict{}",
+                    auth::COOKIE,
+                    if secure { "; Secure" } else { "" }
+                ),
             )],
             Redirect::to("/"),
         )
             .into_response(),
-        Some(_) => (StatusCode::UNAUTHORIZED, Html(view::login(true))).into_response(),
+        Some(_) => {
+            g.limiter.fail();
+            (StatusCode::UNAUTHORIZED, Html(view::login(true))).into_response()
+        }
         None => to("/"),
     }
 }
@@ -384,14 +408,8 @@ async fn clash_resolve(State(s): State<Shared>, Form(f): Form<ClashForm>) -> Res
     .await
 }
 
-/// A report of what became of uploaded notes, as one notice.
-fn notes_notice(i: &mut crate::state::Inner, r: &crate::state::NotesReport) {
-    if let Some((text, problem)) = r.notes.say() {
-        i.notify(text, problem);
-    }
-}
-
-/// Make a deck from uploaded notes; the model writes its first questions.
+/// Make a deck from uploaded notes. It exists at once; the notes are read in the
+/// background and the model writes its first questions when they are.
 async fn new_deck(State(s): State<Shared>, m: Multipart) -> Response {
     let up = match Upload::read(m).await {
         Ok(u) => u,
@@ -400,22 +418,11 @@ async fn new_deck(State(s): State<Shared>, m: Multipart) -> Response {
     s.with(move |i| {
         let name = up.field("name").to_string();
         match i.create_deck_from_notes(&name, up.notes()) {
-            Ok((id, report)) => {
-                notes_notice(i, &report);
-                if report.review {
-                    return to("/notes/review");
-                }
-                if report.notes.added > 0 {
-                    let first = i.cfg.generation.first_batch;
-                    let was = i.notice.take();
-                    let text = was.map_or(String::new(), |n| format!("{}. ", n.text));
-                    i.notify(
-                        format!(
-                            "{text}Writing {first} questions from your notes in the background…"
-                        ),
-                        false,
-                    );
-                }
+            Ok(id) => {
+                i.notify(
+                    "Reading your notes in the background. This page updates when they are read; scans and photos can take a while.",
+                    false,
+                );
                 to(format!("/decks/{id}"))
             }
             Err(e) => {
@@ -438,23 +445,27 @@ async fn add_notes(State(s): State<Shared>, Path(id): Path<DeckId>, m: Multipart
             i.notify("Choose at least one notes file", true);
             return to(notes_url(Some(id)));
         }
-        let empty = i
-            .store
-            .deck(id)
-            .ok()
-            .flatten()
-            .is_some_and(|d| d.item_count == 0);
-        let n = if empty {
-            i.cfg.generation.first_batch
-        } else {
-            i.cfg.generation.count
-        };
-        let report = i.take_notes(id, files, (n > 0).then_some(n));
-        notes_notice(i, &report);
-        if report.review {
-            return to("/notes/review");
+        match i.take_notes(id, files) {
+            Ok(()) => i.notify(
+                "Reading your notes in the background. This page updates when they are read.",
+                false,
+            ),
+            Err(e) => i.notify(e, true),
         }
         to(notes_url(Some(id)))
+    })
+    .await
+}
+
+/// Is anything being worked on, and are image notes waiting to be checked? The
+/// page polls this while it is busy and reloads itself when the work is done.
+async fn status(State(s): State<Shared>) -> Response {
+    s.with(|i| {
+        (
+            [(header::CONTENT_TYPE, "application/json")],
+            format!(r#"{{"busy":{},"review":{}}}"#, i.busy(), i.review_waiting()),
+        )
+            .into_response()
     })
     .await
 }
@@ -475,6 +486,8 @@ async fn review_resolve(State(s): State<Shared>, body: String) -> Response {
         .filter_map(|v| v.parse().ok())
         .collect();
     s.with(move |i| match i.finish_note_review(&keep) {
+        // More image notes may be waiting behind these.
+        Some(_) if i.review_waiting() => to("/notes/review"),
         Some(deck) => to(format!("/decks/{deck}")),
         None => to("/"),
     })

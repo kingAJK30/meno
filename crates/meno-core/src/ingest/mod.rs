@@ -217,22 +217,34 @@ fn zip_archive(
     zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not a valid file: {e}"))
 }
 
+/// How much text may be unpacked from one zip-based file (a Word file, an
+/// EPUB) in all. Each entry is also held to this, so a small file that unpacks
+/// to gigabytes is refused instead of filling memory.
+const MAX_UNPACKED_BYTES: u64 = 200 * 1024 * 1024;
+
 fn zip_entry_text(
     zip: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
     name: &str,
+    budget: &mut u64,
 ) -> std::result::Result<String, String> {
     let mut file = zip.by_name(name).map_err(|e| format!("{name}: {e}"))?;
     let mut buf = Vec::new();
+    let allowed = (*budget).min(MAX_FILE_BYTES);
     file.by_ref()
-        .take(MAX_FILE_BYTES)
+        .take(allowed + 1)
         .read_to_end(&mut buf)
         .map_err(|e| format!("{name}: {e}"))?;
+    if buf.len() as u64 > allowed {
+        return Err("the file unpacks to far more text than Meno will read".into());
+    }
+    *budget -= buf.len() as u64;
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn docx_text(bytes: &[u8]) -> std::result::Result<String, String> {
     let mut zip = zip_archive(bytes)?;
-    let xml = zip_entry_text(&mut zip, "word/document.xml")?;
+    let mut budget = MAX_UNPACKED_BYTES;
+    let xml = zip_entry_text(&mut zip, "word/document.xml", &mut budget)?;
     Ok(docx_xml_to_text(&xml))
 }
 
@@ -276,8 +288,9 @@ fn epub_text(bytes: &[u8]) -> std::result::Result<String, String> {
     // Reading order is in the package file, but file names are numbered in practice.
     pages.sort();
     let mut out = String::new();
+    let mut budget = MAX_UNPACKED_BYTES;
     for name in pages {
-        let html = zip_entry_text(&mut zip, &name)?;
+        let html = zip_entry_text(&mut zip, &name, &mut budget)?;
         out.push_str(&html_to_text(&html));
         out.push_str("\n\n");
     }
@@ -402,6 +415,14 @@ fn decode_entities(s: &str) -> String {
 /// Vision models shrink anything larger themselves, so the extra pixels only
 /// cost upload time and memory; this is still enough to read small print.
 pub const MAX_IMAGE_SIDE: u32 = 1800;
+fn too_many_pixels(w: u32, h: u32, max: u64) -> bool {
+    u64::from(w) * u64::from(h) > max
+}
+
+/// The most pixels of a picture that will be decoded. A file under the size
+/// limit can still claim a canvas of tens of thousands of pixels each way, which
+/// would take gigabytes to unpack.
+const MAX_IMAGE_PIXELS: u64 = 120_000_000;
 
 /// Make an image cheap to send: apply its EXIF rotation (phone photos are
 /// often stored sideways, which a model reads badly) and shrink it to
@@ -423,6 +444,11 @@ fn prepare_image(
     });
     let mut decoder = reader.into_decoder().map_err(bad)?;
     let (w, h) = decoder.dimensions();
+    if too_many_pixels(w, h, MAX_IMAGE_PIXELS) {
+        return Err(format!(
+            "the image is {w} x {h} pixels, larger than Meno will read"
+        ));
+    }
     let orientation = decoder.orientation().map_err(bad)?;
     let upright = orientation == image::metadata::Orientation::NoTransforms;
     if upright && w.max(h) <= MAX_IMAGE_SIDE {

@@ -50,6 +50,10 @@ pub enum JobResult {
         first_batch: Option<usize>,
     },
     Connection(Result<Vec<String>, String>),
+    /// A background job panicked (a malformed file a reader did not expect, say).
+    /// Reported so the work counts as finished and the person is told, instead of
+    /// a spinner that never stops. The text is for a log, not for the screen.
+    Crashed(String),
 }
 
 /// Where finished jobs report to. The terminal front-end wraps a result in
@@ -283,7 +287,16 @@ impl Jobs {
         self.pending += 1;
         let sink = self.sink.clone();
         std::thread::spawn(move || {
-            sink(f());
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+                    let what = p
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| p.downcast_ref::<String>().cloned())
+                        .unwrap_or_default();
+                    JobResult::Crashed(what)
+                });
+            sink(result);
         });
     }
 
@@ -411,6 +424,22 @@ mod tests {
         assert_eq!(jobs.pending(), 0);
         jobs.handled();
         assert_eq!(jobs.pending(), 0, "never goes below zero");
+    }
+
+    #[test]
+    fn a_job_that_panics_is_reported_not_lost() {
+        let (tx, rx) = channel();
+        let mut jobs = Jobs::new(move |r| {
+            let _ = tx.send(r);
+        });
+        jobs.spawn(|| panic!("the reader did not expect this"));
+        assert_eq!(jobs.pending(), 1);
+        match rx.recv_timeout(Duration::from_secs(5)).expect("a reply") {
+            JobResult::Crashed(what) => assert!(what.contains("did not expect"), "{what}"),
+            other => panic!("expected a crash report, got {other:?}"),
+        }
+        jobs.handled();
+        assert_eq!(jobs.pending(), 0, "the spinner can stop");
     }
 
     #[test]

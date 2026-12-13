@@ -22,8 +22,9 @@ use crate::store::{insert_item, DeckId, Source, Store, StoreError};
 /// The manifest version this build writes and reads.
 pub const VERSION: u32 = 1;
 const FORMAT: &str = "meno-deck";
-/// No single entry in an archive may unpack to more than this.
-const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+/// Everything in an archive together may not unpack to more than this: a deck
+/// is text, and a small file that expands to gigabytes is not a deck.
+const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
@@ -330,8 +331,9 @@ pub fn read(bytes: &[u8]) -> Result<Archive> {
     let invalid = |why: &str| ArchiveError::Invalid(why.to_string());
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| ArchiveError::Invalid(e.to_string()))?;
+    let mut budget = MAX_UNPACKED_BYTES;
     let manifest: Manifest = {
-        let text = entry_bytes(&mut zip, "manifest.json")?;
+        let text = entry_bytes(&mut zip, "manifest.json", &mut budget)?;
         // Read the version first so a newer format gets a useful message even
         // if its other fields no longer parse.
         let raw: serde_json::Value =
@@ -350,7 +352,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive> {
     }
     let mut notes = Vec::new();
     for n in &manifest.notes {
-        let text = entry_bytes(&mut zip, &n.file)?;
+        let text = entry_bytes(&mut zip, &n.file, &mut budget)?;
         notes.push((n.id, String::from_utf8_lossy(&text).into_owned()));
     }
     for item in &manifest.items {
@@ -365,14 +367,24 @@ pub fn read(bytes: &[u8]) -> Result<Archive> {
     Ok(Archive { manifest, notes })
 }
 
-fn entry_bytes(zip: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>> {
+fn entry_bytes(
+    zip: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
+    name: &str,
+    budget: &mut u64,
+) -> Result<Vec<u8>> {
     let file = zip
         .by_name(name)
         .map_err(|_| ArchiveError::Invalid(format!("{name} is missing")))?;
     let mut buf = Vec::new();
-    file.take(MAX_ENTRY_BYTES)
+    file.take(*budget + 1)
         .read_to_end(&mut buf)
         .map_err(|e| ArchiveError::Invalid(format!("{name}: {e}")))?;
+    if buf.len() as u64 > *budget {
+        return Err(ArchiveError::Invalid(
+            "the file unpacks to far more than a deck can hold".into(),
+        ));
+    }
+    *budget -= buf.len() as u64;
     Ok(buf)
 }
 
@@ -718,5 +730,26 @@ mod tests {
     fn file_names_are_safe() {
         assert_eq!(file_name("Cell biology"), "Cell_biology.meno");
         assert_eq!(file_name("a/b: c?"), "a_b__c.meno");
+    }
+
+    #[test]
+    fn a_deck_file_that_unpacks_to_far_more_than_a_deck_is_refused() {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file("big.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(&vec![b'x'; 1 << 20]).unwrap();
+        let bytes = z.finish().unwrap().into_inner();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+        let mut small = 1000;
+        assert!(matches!(
+            entry_bytes(&mut zip, "big.txt", &mut small),
+            Err(ArchiveError::Invalid(why)) if why.contains("far more")
+        ));
+        let mut roomy = 2 << 20;
+        assert_eq!(
+            entry_bytes(&mut zip, "big.txt", &mut roomy).unwrap().len(),
+            1 << 20
+        );
     }
 }

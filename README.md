@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/kingAJK30/meno/actions/workflows/ci.yml/badge.svg)](https://github.com/kingAJK30/meno/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](#install)
+[![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](#install)
 [![Nix flake](https://img.shields.io/badge/nix-flake-5277C3.svg)](#install)
 
 You upload your notes (Markdown, text, PDF, Word, HTML, EPUB, or images of a page) and a local language model writes the questions from them. Meno turns those into spaced-repetition flashcards, or an **endless session** that mixes your questions with new ones, aimed at what you keep getting wrong. When you stop, you are scored on how much you *improved*.
@@ -44,7 +44,7 @@ nix profile install github:kingAJK30/meno  # install it
 nix run github:kingAJK30/meno#web          # the browser version
 ```
 
-**With Cargo** (Rust 1.80+; SQLite is bundled):
+**With Cargo** (Rust 1.89+; SQLite is bundled):
 
 ```sh
 git clone https://github.com/kingAJK30/meno.git
