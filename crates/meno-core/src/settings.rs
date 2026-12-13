@@ -63,7 +63,7 @@ impl Setting {
         (self.get)(c)
     }
 
-    /// Set from typed text. For a toggle the text is ignored and the value flips.
+    /// Set from typed text.
     pub fn set(&self, c: &mut Config, text: &str) -> Result<(), String> {
         (self.set)(c, text.trim())
     }

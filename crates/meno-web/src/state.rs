@@ -151,7 +151,7 @@ pub fn field<'a>(f: &'a Fields, name: &str) -> &'a str {
 
 /// The keys a posted action stands for, or none if it does not fit where the
 /// run is. The web front-end drives the same run model as the terminal.
-fn keys_for(run: &Run, act: &str, f: &Fields) -> Vec<KeyEvent> {
+pub(crate) fn keys_for(run: &Run, act: &str, f: &Fields) -> Vec<KeyEvent> {
     let step = step_code(run);
     let key = |c: char| vec![KeyEvent::from(KeyCode::Char(c))];
     let enter = KeyEvent::from(KeyCode::Enter);

@@ -3,14 +3,14 @@
 
 use meno_core::input::KeyCode;
 
-use super::support::{quick, TestApp};
+use super::support::{quiet, TestApp};
 use crate::app::Modal;
 
 const DECK: &str = "# Deck: Bio\n\nQ: What organelle produces ATP?\nA: Mitochondria\nWhy: Stored words.\n\nQ: What builds proteins?\nA: Ribosome\n";
 
 /// A test of the deck, with its first question answered wrongly.
 fn after_a_wrong_answer(replies: Vec<&'static str>) -> TestApp {
-    let mut t = TestApp::new(DECK, quick(), replies);
+    let mut t = TestApp::new(DECK, quiet(), replies);
     t.open_deck();
     t.key('n');
     t.type_str("nope");
@@ -89,7 +89,7 @@ fn the_why_stored_with_a_question_is_never_shown_the_model_explains_instead() {
 
 #[test]
 fn the_note_a_question_came_from_is_cited_with_its_passage() {
-    let mut t = TestApp::new(DECK, quick(), vec!["Not that."]);
+    let mut t = TestApp::new(DECK, quiet(), vec!["Not that."]);
     let deck = t.app.store.decks().unwrap()[0].id;
     let text = "Cells burn fuel. The mitochondrion produces most of the cell's ATP. Ribosomes build proteins.";
     let note = t
@@ -137,7 +137,7 @@ use meno_core::config::{Difficulty, QuestionType};
 
 #[test]
 fn m_on_the_deck_screen_chooses_how_new_questions_are_written() {
-    let mut t = TestApp::new(DECK, quick(), vec![]);
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.open_deck();
     assert!(
         !t.text().contains("new:"),
@@ -173,7 +173,7 @@ fn m_on_the_deck_screen_chooses_how_new_questions_are_written() {
 
 #[test]
 fn escape_leaves_the_style_alone_and_the_picker_reopens_as_it_was_saved() {
-    let mut t = TestApp::new(DECK, quick(), vec![]);
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.open_deck();
     t.key('m');
     t.key(' '); // Easy, not saved
@@ -201,7 +201,7 @@ fn escape_leaves_the_style_alone_and_the_picker_reopens_as_it_was_saved() {
 
 #[test]
 fn the_decks_style_steers_the_questions_an_endless_session_asks_for() {
-    let mut cfg = quick();
+    let mut cfg = quiet();
     cfg.generation.count = 3;
     let mut t = TestApp::new(DECK, cfg, vec!["[]"]);
     t.open_deck();

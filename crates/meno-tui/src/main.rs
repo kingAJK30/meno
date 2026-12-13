@@ -24,7 +24,7 @@ use meno_core::session::jobs::{default_factory, Jobs};
 #[command(
     name = "meno",
     version,
-    about = "Study tool: tests, flashcards and local-LLM question generation"
+    about = "Study tool: endless sessions, flashcards and local-LLM question generation"
 )]
 struct Cli {
     /// Use this config file instead of the default location.

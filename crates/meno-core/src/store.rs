@@ -764,7 +764,6 @@ mod failure_tests {
 
     use super::*;
     use crate::format::parse_deck;
-    use std::io::Write;
 
     fn temp(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("meno-fail-{tag}-{}", std::process::id()));
@@ -1090,6 +1089,5 @@ mod failure_tests {
         assert!(after.len() >= before, "the deck did not shrink");
         assert!(r.save_failed.is_some(), "and the person is told why");
         assert!(matches!(r.outcome, Delivery::Told { error: true, .. }));
-        let _ = Write::flush(&mut std::io::sink());
     }
 }

@@ -9,7 +9,7 @@ use meno_core::session::jobs::Ask;
 
 impl App {
     /// Ask for new questions for a deck with no study session waiting for them
-    /// (from the deck screen, or when a test ends). Returns whether a request was made.
+    /// (from the deck screen). Returns whether a request was made.
     pub(super) fn spawn_generation(
         &mut self,
         deck: DeckId,

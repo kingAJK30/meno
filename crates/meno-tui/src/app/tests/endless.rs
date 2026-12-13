@@ -363,7 +363,7 @@ fn keys_do_nothing_while_a_correct_answer_is_about_to_move_on() {
     t.type_str("a1");
     t.enter();
     assert!(t.in_feedback());
-    // The habitual second Enter, plus keys that would otherwise override or flag.
+    // The habitual second Enter, plus keys that would otherwise override or delete.
     for c in [
         KeyCode::Enter,
         KeyCode::Char(' '),

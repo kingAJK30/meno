@@ -2,7 +2,7 @@
 
 use meno_core::input::KeyCode;
 
-use super::support::{quick, quiet, TestApp};
+use super::support::{quiet, TestApp};
 use crate::app::{Modal, Screen};
 
 const DECK: &str = "# Deck: Bio\nTags: cells\n\nQ: What organelle produces ATP?\nA: Mitochondria\nWhy: Oxidative phosphorylation.\n";
@@ -113,7 +113,7 @@ fn a_deck_is_exported_for_anki_from_the_deck_screen() {
 
 #[test]
 fn every_screen_renders_at_awkward_sizes_without_panicking() {
-    let mut t = TestApp::new(DECK, quick(), vec![]);
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
     for (w, h) in [(20u16, 6u16), (60, 15), (140, 50)] {
         t.text_at(w, h);
     }
@@ -144,7 +144,7 @@ const FOOTER_MAX: usize = 66;
 
 #[test]
 fn every_screen_has_a_short_key_hint_next_to_its_handlers() {
-    let mut t = TestApp::new(DECK, quick(), vec![]);
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
     let mut seen = Vec::new();
     let mut check = |t: &TestApp, must: &[&str]| {
         let h = t.app.hint();
@@ -185,7 +185,7 @@ fn every_screen_has_a_short_key_hint_next_to_its_handlers() {
 
 #[test]
 fn the_keys_left_off_the_footer_still_work_and_are_in_the_help() {
-    let mut t = TestApp::new(DECK, quick(), vec![]);
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
     // Library: stats and settings are not in the footer but are bound.
     assert!(!t.app.hint().contains("stats") && !t.app.hint().contains("settings"));
     t.key('S');
@@ -208,7 +208,7 @@ fn the_keys_left_off_the_footer_still_work_and_are_in_the_help() {
         assert!(help.contains(word), "help should mention {word:?}:\n{help}");
     }
     t.key('x');
-    // Deck: a hidden key (flag) works, and `?` is there while reading feedback too.
+    // A key left off the footer still works, and `?` is there while reading feedback too.
     t.open_deck();
     t.key('n');
     t.type_str("zzz");
@@ -222,7 +222,7 @@ fn the_keys_left_off_the_footer_still_work_and_are_in_the_help() {
 
 #[test]
 fn enter_on_a_deck_starts_studying_it_endlessly() {
-    let mut t = TestApp::new(DECK, quick(), vec![]);
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
     assert!(t.text().contains("Ready to study"), "{}", t.text());
     t.enter();
     assert_eq!(t.screen_name(), "run");
@@ -234,7 +234,7 @@ fn enter_on_a_deck_starts_studying_it_endlessly() {
 
 #[test]
 fn a_question_is_edited_and_another_added_from_the_deck_screen() {
-    let mut t = TestApp::new(DECK, quick(), vec![]);
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.key('o');
     t.enter(); // edit the selected question
     assert!(t.text().contains("Edit question"), "{}", t.text());
@@ -272,7 +272,7 @@ fn a_question_is_edited_and_another_added_from_the_deck_screen() {
 
 #[test]
 fn an_unreachable_model_shows_a_one_line_banner_on_the_library() {
-    let mut cfg = quick();
+    let mut cfg = quiet();
     cfg.llm.base_url = "http://127.0.0.1:1/v1".into();
     cfg.llm.timeout_secs = 2;
     let mut t = TestApp::new(DECK, cfg, vec![]);
@@ -291,7 +291,7 @@ fn an_unreachable_model_shows_a_one_line_banner_on_the_library() {
 /// the key is in the screen's table (or is a known repeat of one that is).
 fn assert_no_unbound_keys(screen: &str, bound: fn(char) -> bool, open_deck: bool) {
     for c in (' '..='~').filter(|c| !bound(*c)) {
-        let mut t = TestApp::new(DECK, quick(), vec![]);
+        let mut t = TestApp::new(DECK, quiet(), vec![]);
         if open_deck {
             t.open_deck();
         }

@@ -1,10 +1,10 @@
-//! Study sessions: tests, flashcards and endless runs.
+//! Study sessions: flashcards and endless runs.
 //!
 //! A [`Run`] owns everything that happens during a session: which question is
 //! showing, what a key or a tick or a model reply does to it, what gets
 //! recorded and what comes next. It touches the outside world only through
 //! [`RunEnv`], so it can be driven with plain values, without a terminal, a
-//! database or a model. All three kinds share one loop; they differ in where
+//! database or a model. Both kinds share one loop; they differ in where
 //! questions come from ([`Questions`]) and a few policies ([`RunKind`]).
 
 mod answer;
@@ -365,7 +365,7 @@ impl Run {
 
     /// A correct answer that is about to move on by itself. Keys do nothing
     /// then: people keep typing or pressing Enter through this moment, and an
-    /// `n` or `x` meant for the next answer must not mark or flag this one.
+    /// `n` or `d` meant for the next answer must not mark or delete this one.
     fn auto_advancing(&self, auto_advance_ms: u64) -> bool {
         self.kind.auto_advances()
             && auto_advance_ms > 0

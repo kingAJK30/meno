@@ -4,7 +4,7 @@
 use meno_core::input::KeyCode;
 use meno_core::model::Kind;
 
-use super::support::{quick, quiet, TestApp};
+use super::support::{quiet, TestApp};
 use crate::app::{Explanation, Mark, Modal, Screen};
 
 const DECK: &str = "# Deck: Bio\nTags: cells\n\nQ: What organelle produces ATP?\nA: Mitochondria\nWhy: Oxidative phosphorylation.\n";
@@ -21,7 +21,7 @@ fn start(t: &mut TestApp) {
 fn a_wrong_mark_can_be_overridden_and_the_model_explains_the_mistake() {
     let mut t = TestApp::new(
         DECK,
-        quick(),
+        quiet(),
         vec!["Ribosomes build proteins; the mitochondrion makes ATP."],
     );
     start(&mut t);
@@ -47,7 +47,7 @@ fn a_wrong_mark_can_be_overridden_and_the_model_explains_the_mistake() {
 
 #[test]
 fn a_close_call_is_judged_by_the_model() {
-    let mut t = TestApp::new(DECK, quick(), vec!["CORRECT"]);
+    let mut t = TestApp::new(DECK, quiet(), vec!["CORRECT"]);
     start(&mut t);
     t.type_str("the mitochondria of the cell");
     t.enter();
@@ -61,7 +61,7 @@ fn a_close_call_is_judged_by_the_model() {
 
 #[test]
 fn an_unreachable_judge_falls_back_to_marking_it_yourself() {
-    let mut t = TestApp::new(DECK, quick(), vec![]); // no replies = unreachable
+    let mut t = TestApp::new(DECK, quiet(), vec![]); // no replies = unreachable
     start(&mut t);
     t.type_str("the mitochondria of the cell");
     t.enter();
@@ -78,7 +78,7 @@ fn an_unreachable_judge_falls_back_to_marking_it_yourself() {
 #[test]
 fn a_late_judge_reply_for_an_earlier_question_is_ignored() {
     let deck = "# Deck: D\n\nQ: first?\nA: alpha\nWhy: first\n\nQ: second?\nA: beta\nWhy: second\n";
-    let mut t = TestApp::new(deck, quick(), vec!["CORRECT"]);
+    let mut t = TestApp::new(deck, quiet(), vec!["CORRECT"]);
     start(&mut t);
     // Make the first answer a close call, then move on before the model replies.
     let first = t.right_answer();
@@ -104,7 +104,7 @@ fn a_late_judge_reply_for_an_earlier_question_is_ignored() {
 fn a_wrong_choice_is_described_to_the_model_by_its_text() {
     let mut t = TestApp::new(
         "# Deck: D\n\nQ: Which is a prokaryote?\n- [ ] Yeast\n- [x] E. coli\n",
-        quick(),
+        quiet(),
         vec!["Yeast is a fungus."],
     );
     start(&mut t);
@@ -122,7 +122,7 @@ fn a_wrong_choice_is_described_to_the_model_by_its_text() {
 fn a_wrong_answer_asks_the_model_what_went_wrong() {
     let mut t = TestApp::new(
         "# Deck: D\n\nQ: 2+2?\nA: 4\n",
-        quick(),
+        quiet(),
         vec!["Because 2+2 is 4."],
     );
     start(&mut t);
@@ -141,7 +141,7 @@ fn a_wrong_answer_asks_the_model_what_went_wrong() {
 fn cloze_and_choice_questions_are_answerable() {
     let deck =
         "# Deck: Mixed\n\nC: Water is {{polar}} and {{bent}}.\n\nQ: Pick\n- [ ] no\n- [x] yes\n";
-    let mut t = TestApp::new(deck, quick(), vec![]);
+    let mut t = TestApp::new(deck, quiet(), vec![]);
     start(&mut t);
     // Answer whichever comes first, then the other.
     for _ in 0..2 {
@@ -161,7 +161,7 @@ fn cloze_and_choice_questions_are_answerable() {
 
 #[test]
 fn escape_ends_a_session_at_once_and_keeps_the_answers_so_far() {
-    let mut t = TestApp::new("# Deck: D\n\nQ: a?\nA: a\n\nQ: b?\nA: b\n", quick(), vec![]);
+    let mut t = TestApp::new("# Deck: D\n\nQ: a?\nA: a\n\nQ: b?\nA: b\n", quiet(), vec![]);
     start(&mut t);
     t.code(KeyCode::Esc); // nothing answered: straight back
     assert_eq!(t.screen_name(), "deck");
@@ -215,7 +215,7 @@ fn deleting_a_question_asks_first() {
 
 #[test]
 fn everything_but_the_model_features_works_with_the_server_down() {
-    let mut cfg = quick();
+    let mut cfg = quiet();
     cfg.generation.count = 3;
     let mut t = TestApp::new("# Deck: D\n\nQ: 2+2?\nA: 4\n", cfg, vec![]); // every model call fails
     start(&mut t);

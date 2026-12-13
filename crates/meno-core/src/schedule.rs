@@ -14,16 +14,6 @@ pub enum Rating {
 }
 
 impl Rating {
-    pub fn from_i64(n: i64) -> Option<Self> {
-        match n {
-            1 => Some(Self::Again),
-            2 => Some(Self::Hard),
-            3 => Some(Self::Good),
-            4 => Some(Self::Easy),
-            _ => None,
-        }
-    }
-
     fn to_fsrs(self) -> fsrs::Rating {
         match self {
             Self::Again => fsrs::Rating::Again,

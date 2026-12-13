@@ -153,7 +153,7 @@ impl Run {
             env.notify(e, true);
             return Signal::Continue;
         }
-        self.questions.set_excluded(id, true);
+        self.questions.exclude(id);
         env.notify("Question deleted".into(), false);
         self.top_up(env);
         self.present_next(env)

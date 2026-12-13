@@ -45,7 +45,7 @@ fn draw_questions(f: &mut Frame, area: Rect, dv: &DeckView) {
         format!("· new: {} ", dv.style.summary())
     };
     let title = format!(" {} · {} questions {style}", dv.deck.name, dv.rows.len());
-    // What is left of the row after the flag mark and the due label.
+    // What is left of the row after the due label.
     let width = (list_area.width as usize).saturating_sub(2 + 9).max(10);
     let items: Vec<ListItem> = dv
         .rows

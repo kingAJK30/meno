@@ -89,11 +89,6 @@ pub fn is_supported(filename: &str) -> bool {
     format_of(filename).is_some()
 }
 
-/// Whether the file is an image, which needs a vision model.
-pub fn is_image(filename: &str) -> bool {
-    matches!(format_of(filename), Some(Format::Image(_)))
-}
-
 /// Extract the text of one file's bytes, reading pictures with the vision model
 /// if there is one (and no OCR).
 pub fn extract(filename: &str, bytes: &[u8], vision: Option<&dyn Llm>) -> Result<Extracted> {
@@ -786,11 +781,6 @@ impl ReaderKit {
         let mut r = Readers::new(self.vision.as_deref(), self.ocr.as_deref(), self.policy);
         r.ocr_missing = self.ocr_missing.clone();
         r
-    }
-
-    /// Whether anything can read a picture: OCR or a vision model.
-    pub fn can_read_pictures(&self) -> bool {
-        self.ocr.is_some() || self.vision.is_some()
     }
 }
 

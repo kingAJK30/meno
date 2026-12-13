@@ -1859,3 +1859,68 @@ async fn a_first_run_with_no_model_can_still_import_and_study() {
         r.body
     );
 }
+
+// ---------------------------------------------- every button does something
+
+/// The actions the buttons of a page post (`name="act" value="…"`).
+fn acts_on(html: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find(r#"name="act" value=""#) {
+        let after = &rest[at + r#"name="act" value=""#.len()..];
+        let act: String = after.chars().take_while(|c| *c != '"').collect();
+        if !found.contains(&act) {
+            found.push(act);
+        }
+        rest = after;
+    }
+    found
+}
+
+/// How many of the buttons on `html` the run (as it is right now) understands,
+/// failing for any it does not.
+async fn check_buttons(shared: &Shared, run: &str, html: &str, what: &str) -> usize {
+    let acts = acts_on(html);
+    assert!(
+        !acts.is_empty(),
+        "{what}: a study page with no buttons: {html}"
+    );
+    for a in &acts {
+        let (run_id, act_name) = (run.to_string(), a.clone());
+        let keys = shared
+            .with(move |i| match i.session(&run_id) {
+                Some(crate::state::Session::Run(r)) => {
+                    // "answer" needs a typed answer to mean anything.
+                    let fields = vec![("a".to_string(), "x".to_string())];
+                    crate::state::keys_for(r, &act_name, &fields).len()
+                }
+                _ => 0,
+            })
+            .await;
+        assert!(keys > 0, "{what}: there is a {a:?} button the run ignores");
+    }
+    acts.len()
+}
+
+/// A button that posts an action the run does not understand does nothing when
+/// pressed, which is worse than having no button. Check every button a study
+/// page shows, at each step, against what the run accepts.
+#[tokio::test]
+async fn every_button_on_a_study_page_is_wired_to_something() {
+    let (app, shared) = app_with(open_guard(), Config::default(), &[]);
+    let deck = import(&app).await;
+    let mut checked = 0;
+    for mode in ["endless", "cards"] {
+        let run = start(&app, &deck, mode).await;
+        let asking = run_page(&app, &run).await;
+        checked += check_buttons(&shared, &run, &asking, &format!("{mode}, first step")).await;
+        let n = enc(&stamp_of(&asking));
+        let next = if mode == "endless" {
+            act(&app, &run, &format!("n={n}&act=answer&a=zebra")).await
+        } else {
+            act(&app, &run, &format!("n={n}&act=reveal")).await
+        };
+        checked += check_buttons(&shared, &run, &next.body, &format!("{mode}, second step")).await;
+    }
+    assert!(checked >= 8, "the check looked at real buttons: {checked}");
+}

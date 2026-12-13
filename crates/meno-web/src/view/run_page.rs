@@ -80,9 +80,6 @@ fn answer_form(run: &Run, d: &ItemDraft) -> String {
         }
         s.push_str("</div>");
     }
-    if endless {
-        s.push_str(r#"<div class="row"><button class="link" name="act" value="flagq">Flag as a bad question and skip</button></div>"#);
-    }
     s.push_str("</form>");
     s
 }

@@ -38,11 +38,6 @@ pub fn quiet() -> Config {
     c
 }
 
-/// The same as `quiet()`; kept for the scenarios written against it.
-pub fn quick() -> Config {
-    quiet()
-}
-
 impl TestApp {
     /// `deck` is deck-file text to import ("" for none). `replies` are what the model says, in order;
     /// once they run out the model is unreachable.
@@ -242,7 +237,7 @@ impl TestApp {
         self.enter();
         assert!(
             self.in_feedback(),
-            "endless asks no confidence question; it goes straight to feedback"
+            "answering goes straight to the feedback"
         );
         let ms = self.app.cfg.study.endless_auto_advance_ms;
         if correct {

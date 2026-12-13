@@ -82,15 +82,6 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// The full extracted text of a note.
-    pub fn note_text(&self, id: NoteId) -> Result<Option<String>> {
-        use rusqlite::OptionalExtension;
-        Ok(self
-            .conn()
-            .query_row("SELECT text FROM notes WHERE id = ?1", [id], |r| r.get(0))
-            .optional()?)
-    }
-
     /// Delete a note. Its items stay; their link is cleared.
     pub fn delete_note(&mut self, id: NoteId) -> Result<()> {
         self.conn()
@@ -292,7 +283,6 @@ mod tests {
             (list[0].filename.as_str(), list[0].chars, list[0].chunks),
             ("a.md", 11, 2)
         );
-        assert_eq!(s.note_text(id).unwrap().as_deref(), Some("hello world"));
         s.delete_note(id).unwrap();
         assert!(s.notes(d).unwrap().is_empty());
         assert!(

@@ -11,7 +11,7 @@ use meno_web::{auth, default_factory, router, Guard, Inner, Shared};
 #[command(
     name = "meno-web",
     version,
-    about = "Meno in the browser: tests, flashcards and endless sessions on a local port"
+    about = "Meno in the browser: endless sessions and flashcards on a local port"
 )]
 struct Cli {
     /// Address to listen on. Anything but loopback needs an access token.

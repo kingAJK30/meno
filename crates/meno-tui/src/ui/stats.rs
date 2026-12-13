@@ -28,7 +28,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, st: &meno_core::stats::Stats) {
                 Span::raw(format!("   ·   {} reviewed today", st.reviewed_today)),
             ]),
             Line::from(Span::styled(
-                " Reviews per day count every answer: tests, flashcards and endless.",
+                " Reviews per day count every answer: endless and flashcards.",
                 dim(),
             )),
         ]),

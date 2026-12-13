@@ -173,39 +173,3 @@ fn a_wrong_answer_is_explained_from_the_notes() {
         "speaks to the learner's answer: {with}"
     );
 }
-
-/// A reply that is broken JSON used to cost the whole batch (about 1 request in 8
-/// at the default prompt and 1 in 2 at "hard" with qwen3:8b). Printed, not asserted:
-/// a model can always have a bad run.
-#[test]
-#[ignore]
-fn replies_with_no_usable_question_are_rare() {
-    let llm = client();
-    let notes = notes();
-    for (name, cfg) in [
-        ("default", GenerationConfig::default()),
-        (
-            "hard",
-            GenerationConfig {
-                difficulty: vec![Difficulty::Hard],
-                ..Default::default()
-            },
-        ),
-    ] {
-        let mut empty = 0;
-        for _ in 0..8 {
-            let req = GenRequest {
-                deck_name: "Plant and cell energy",
-                existing: &[],
-                misses: &[],
-                count: 6,
-                notes: &notes,
-            };
-            let r = generate(&llm, &req, &cfg).unwrap();
-            if r.accepted.len() + r.rejected.len() + r.malformed == 0 {
-                empty += 1;
-            }
-        }
-        println!("{name}: {empty} of 8 requests produced no candidate at all");
-    }
-}

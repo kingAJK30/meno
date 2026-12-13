@@ -8,7 +8,7 @@ use crate::store::{Item, ItemId};
 use super::feed::Feed;
 
 pub enum Questions {
-    /// Asked once each, in order: tests and flashcards.
+    /// Asked once each, in order: flashcards.
     Fixed {
         queue: VecDeque<Item>,
         total: usize,
@@ -42,10 +42,10 @@ impl Questions {
         }
     }
 
-    /// Stop (or resume) asking a question that was flagged (or unflagged).
-    pub(super) fn set_excluded(&mut self, id: ItemId, excluded: bool) {
+    /// Stop asking a question that was deleted.
+    pub(super) fn exclude(&mut self, id: ItemId) {
         if let Questions::Stream(feed) = self {
-            feed.set_excluded(id, excluded);
+            feed.exclude(id);
         }
     }
 

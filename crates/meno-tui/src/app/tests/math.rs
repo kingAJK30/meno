@@ -1,6 +1,6 @@
 //! TeX in questions and answers, through the real screens.
 
-use super::support::{quick, quiet, TestApp};
+use super::support::{quiet, TestApp};
 
 const DECK: &str = "# Deck: Maths\n\n\
     Q: What is the area of a circle of radius $r$?\nA: $\\pi r^2$\nWhy: Because $A = \\pi r^2$, from $\\int_0^r 2\\pi x\\,dx$.\n\n\
@@ -8,7 +8,7 @@ const DECK: &str = "# Deck: Maths\n\n\
     C: The solutions of $ax^2+bx+c=0$ are $x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}$ for {{$a \\neq 0$}}.\n";
 
 fn app() -> TestApp {
-    TestApp::new(DECK, quick(), vec![])
+    TestApp::new(DECK, quiet(), vec![])
 }
 
 #[test]

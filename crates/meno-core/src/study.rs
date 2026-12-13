@@ -1,4 +1,4 @@
-//! Study sessions: recording reviews (tests and flashcards share one memory
+//! Study sessions: recording reviews (endless sessions and flashcards share one memory
 //! state per item, see ADR 0004) and building queues of items to study.
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -139,7 +139,6 @@ impl Store {
     }
 
     /// Items to study now: due items (oldest first), then new items, per deck.
-    /// Flagged items are skipped.
     pub fn study_queue(
         &self,
         decks: &[DeckId],
@@ -166,36 +165,6 @@ impl Store {
         } else {
             groups.into_iter().flatten().collect()
         })
-    }
-
-    /// Pick items for a test: unflagged items from the decks, optionally
-    /// filtered by tag (item or deck tag), shuffled, at most `count`.
-    pub fn test_items(
-        &self,
-        decks: &[DeckId],
-        tag: Option<&str>,
-        count: usize,
-        rng: &mut fastrand::Rng,
-    ) -> Result<Vec<Item>> {
-        let deck_tags: std::collections::HashMap<DeckId, Vec<String>> =
-            self.decks()?.into_iter().map(|d| (d.id, d.tags)).collect();
-        let mut pool = Vec::new();
-        for &d in decks {
-            for it in self.items(d)? {
-                let matches = tag.is_none_or(|t| {
-                    it.draft.tags.iter().any(|x| x.eq_ignore_ascii_case(t))
-                        || deck_tags
-                            .get(&d)
-                            .is_some_and(|ts| ts.iter().any(|x| x.eq_ignore_ascii_case(t)))
-                });
-                if matches {
-                    pool.push(it);
-                }
-            }
-        }
-        rng.shuffle(&mut pool);
-        pool.truncate(count);
-        Ok(pool)
     }
 
     pub fn start_session(
@@ -301,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn tests_and_flashcards_share_one_memory_state() {
+    fn endless_and_flashcards_share_one_memory_state() {
         let (mut s, _, items) = setup();
         let sched = Scheduler::default();
         let now = Utc::now();
@@ -391,27 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn test_items_filter_by_tag_shuffle_and_cap() {
-        let (s, d, _) = setup();
-        let mut rng = fastrand::Rng::with_seed(7);
-        assert_eq!(
-            s.test_items(&[d], Some("x"), 10, &mut rng).unwrap().len(),
-            1,
-            "item tag"
-        );
-        assert_eq!(
-            s.test_items(&[d], Some("bio"), 10, &mut rng).unwrap().len(),
-            3,
-            "deck tag"
-        );
-        assert_eq!(s.test_items(&[d], None, 2, &mut rng).unwrap().len(), 2);
-        assert!(s
-            .test_items(&[d], Some("nope"), 10, &mut rng)
-            .unwrap()
-            .is_empty());
-    }
-
-    #[test]
     fn deleting_an_item_removes_its_history() {
         let (mut s, _, items) = setup();
         s.record_review(
@@ -436,7 +384,6 @@ pub struct DeckProgress {
 }
 
 impl Store {
-    /// Counts exclude flagged items.
     pub fn deck_progress(&self, deck: DeckId, now: DateTime<Utc>) -> Result<DeckProgress> {
         let (total, new, due): (i64, i64, i64) = self.conn().query_row(
             "SELECT COUNT(*),
@@ -512,8 +459,7 @@ mod progress_tests {
 
 impl Store {
     /// Everything a deck can ask in an endless session, best candidates first:
-    /// due items, then never-seen items, then the rest shuffled. Flagged items
-    /// are left out.
+    /// due items, then never-seen items, then the rest shuffled.
     pub fn endless_pool(
         &self,
         decks: &[DeckId],

@@ -40,6 +40,11 @@ The first public beta. Changes since the first commit:
 - **The first-run screen is accurate** (it still named a key that no longer imports) and says what works without a model; `meno list` on an empty library says how to make a deck.
 - **The minimum Rust version is 1.89**, not 1.80 as stated before (dependencies already needed it).
 
+### Fixed
+- **A dead button in `meno-web`.** Endless sessions still showed "Flag as a bad question and skip" after flagging was removed; it did nothing. A test now checks that every button on a study page is something the session understands.
+- Leftover wording from the removed Test mode in `--help`, the stats screen and comments.
+- Dead code from the removed features (`test_items` and its tag filter, the include side of excluding a question, unused helpers) and an alias kept only for older tests.
+
 ### Removed
 - **Test mode** and everything only it used: the confidence prompt ("how sure are you?"), `T` test by tag, the settings *Test length*, *Ask how sure you are* and *Questions per test*, and the questions written after a test. Studying is Endless or Flashcards. Old config files that still carry `study.test_length` or `study.ask_confidence` load fine; the keys are ignored.
 - **Flagging a question** (`x`, `Ctrl-F`, and the flag buttons). Edit it or delete it instead; deleting asks twice. Questions that were flagged are brought back into use when the database is upgraded (nothing is deleted), so look through a deck you had flagged questions in.

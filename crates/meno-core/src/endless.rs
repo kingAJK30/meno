@@ -111,13 +111,9 @@ impl Stream {
         }
     }
 
-    /// Stop asking this item (deleted).
+    /// Stop asking this item (it was deleted).
     pub fn exclude(&mut self, id: ItemId) {
         self.excluded.insert(id);
-    }
-
-    pub fn include(&mut self, id: ItemId) {
-        self.excluded.remove(&id);
     }
 
     /// The learner edited this question: every copy still waiting to be asked
@@ -447,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn excluded_items_disappear_everywhere() {
+    fn a_deleted_question_disappears_everywhere() {
         let mut s = stream(3, 1);
         let it = s.next_question().unwrap();
         s.record(&it, false); // q1 queued for retry
@@ -457,9 +453,6 @@ mod tests {
             !seq.contains(&1),
             "a deleted question never returns: {seq:?}"
         );
-        s.include(1);
-        let seq = ids(&mut s, &[true; 6]);
-        assert!(seq.contains(&1));
     }
 
     #[test]

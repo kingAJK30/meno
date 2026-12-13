@@ -78,12 +78,9 @@ impl Feed {
         self.stream.record(item, correct);
     }
 
-    pub(super) fn set_excluded(&mut self, id: ItemId, excluded: bool) {
-        if excluded {
-            self.stream.exclude(id);
-        } else {
-            self.stream.include(id);
-        }
+    /// Stop asking a question that was deleted.
+    pub(super) fn exclude(&mut self, id: ItemId) {
+        self.stream.exclude(id);
     }
 
     pub(super) fn replace_draft(&mut self, id: ItemId, draft: &ItemDraft) {
