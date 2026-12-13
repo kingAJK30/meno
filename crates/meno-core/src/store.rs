@@ -100,6 +100,23 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX reviews_item ON reviews(item_id);
     CREATE INDEX reviews_session ON reviews(session_id);",
+    "CREATE TABLE notes (
+        id INTEGER PRIMARY KEY,
+        deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+        filename TEXT NOT NULL,
+        text TEXT NOT NULL,
+        added_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
+    CREATE INDEX notes_deck ON notes(deck_id);
+    CREATE TABLE chunks (
+        id INTEGER PRIMARY KEY,
+        note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        used INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX chunks_note ON chunks(note_id);
+    ALTER TABLE items ADD COLUMN note_id INTEGER REFERENCES notes(id) ON DELETE SET NULL;",
 ];
 
 pub struct Store {
@@ -263,6 +280,31 @@ impl Store {
         Ok(id)
     }
 
+    /// Replace an item's text, answers, explanation and tags. Its study
+    /// history stays when the answer is unchanged and is reset when the
+    /// answer changed (the old schedule no longer describes what is asked).
+    /// The item then counts as written by a person.
+    pub fn update_item(&mut self, id: ItemId, draft: &ItemDraft) -> Result<()> {
+        let old = self.item(id)?;
+        let answer_changed = old.is_none_or(|o| o.draft.kind != draft.kind);
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE items SET prompt = ?1, kind = ?2, explanation = ?3, tags = ?4, source = 'human' WHERE id = ?5",
+            params![
+                draft.prompt,
+                serde_json::to_string(&draft.kind)?,
+                draft.explanation,
+                serde_json::to_string(&draft.tags)?,
+                id
+            ],
+        )?;
+        if answer_changed {
+            tx.execute("DELETE FROM memory_state WHERE item_id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn set_flagged(&mut self, id: ItemId, flagged: bool) -> Result<()> {
         self.conn.execute(
             "UPDATE items SET flagged = ?1 WHERE id = ?2",
@@ -274,6 +316,19 @@ impl Store {
     pub fn delete_item(&mut self, id: ItemId) -> Result<()> {
         self.conn.execute("DELETE FROM items WHERE id = ?1", [id])?;
         Ok(())
+    }
+
+    /// Delete these items, with their history, except any flagged by now (a
+    /// question flagged while a regeneration was running is the user saying
+    /// to keep it). Returns how many were deleted. All or nothing.
+    pub fn delete_unflagged_items(&mut self, ids: &[ItemId]) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut deleted = 0;
+        for id in ids {
+            deleted += tx.execute("DELETE FROM items WHERE id = ?1 AND flagged = 0", [id])?;
+        }
+        tx.commit()?;
+        Ok(deleted)
     }
 
     /// Export a deck back to the draft form (for the deck file writer).
@@ -296,7 +351,7 @@ impl Store {
     }
 }
 
-fn insert_item(
+pub(crate) fn insert_item(
     tx: &rusqlite::Transaction,
     deck: DeckId,
     pos: i64,
@@ -353,6 +408,42 @@ impl RawItem {
 mod tests {
     use super::*;
     use crate::format::parse_deck;
+    use crate::model::Kind;
+
+    fn has_memory(s: &Store, id: ItemId) -> bool {
+        s.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM memory_state WHERE item_id = ?1)",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn editing_keeps_memory_unless_the_answer_changes() {
+        let mut s = Store::open_in_memory().unwrap();
+        let deck_id = s.import_deck(&deck()).unwrap();
+        let item = s.items(deck_id).unwrap().remove(0);
+        s.conn
+            .execute(
+                "INSERT INTO memory_state VALUES (?1, 1, 1.0, 1.0, 0, 0, 1, 0, 0, 0)",
+                [item.id],
+            )
+            .unwrap();
+        let mut draft = item.draft.clone();
+        draft.prompt = "reworded?".into();
+        draft.explanation = Some("new".into());
+        s.update_item(item.id, &draft).unwrap();
+        let after = s.item(item.id).unwrap().unwrap();
+        assert_eq!(after.draft, draft);
+        assert!(has_memory(&s, item.id), "same answer keeps the schedule");
+        draft.kind = Kind::Short {
+            answers: vec!["different".into()],
+        };
+        s.update_item(item.id, &draft).unwrap();
+        assert!(!has_memory(&s, item.id), "a new answer resets it");
+    }
 
     fn deck() -> DeckDraft {
         parse_deck("# Deck: Bio\nTags: x\n\nQ: a?\nA: b\nWhy: because\n\nC: {{x}} marks the spot\n")

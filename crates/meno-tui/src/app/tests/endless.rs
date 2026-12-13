@@ -321,7 +321,6 @@ fn a_late_reply_from_an_ended_session_does_not_feed_the_next_one() {
     let first_session = t.run().session;
     let a_reply = t.take_job(); // A's generation finishes, but its reply is held back
     t.code(KeyCode::Esc); // end session A before the reply lands
-    t.enter();
     t.key('n'); // start session B on the same deck, which asks for its own questions
     assert_ne!(t.run().session, first_session);
     let b_reply = t.take_job();

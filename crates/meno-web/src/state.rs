@@ -9,13 +9,19 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use meno_core::config::{Config, LlmConfig};
+use meno_core::deckfile::Incoming;
 use meno_core::endless::{Baseline, Improvement};
 use meno_core::generate::Report;
+use meno_core::ingest::{self, Extracted, NoteSource};
 use meno_core::input::{KeyCode, KeyEvent, KeyModifiers};
 use meno_core::llm::Llm;
 use meno_core::model::{ItemDraft, Kind};
+use meno_core::notes::NoteId;
 use meno_core::schedule::Scheduler;
-use meno_core::session::jobs::{Ask, GenerateJob, JobResult, Jobs};
+use meno_core::session::jobs::{
+    plan_regeneration, request_generation, request_regeneration, Ask, JobResult, Jobs,
+    Regeneration, Request,
+};
 use meno_core::session::run::{
     Feed, Mark, Phase, Questions, Run, RunEnv, RunKind, RunSettings, Signal, Step,
 };
@@ -69,6 +75,14 @@ pub enum Outcome {
     Leave(Option<DeckId>),
 }
 
+/// Text a model read from images, for the user to check before it is saved.
+pub struct PendingNotes {
+    pub deck: DeckId,
+    pub notes: Vec<Extracted>,
+    /// Questions to write once the review is over (a deck just made from notes).
+    pub first_batch: Option<usize>,
+}
+
 pub struct Inner {
     pub store: Store,
     pub cfg: Config,
@@ -78,6 +92,10 @@ pub struct Inner {
     factory: Factory,
     jobs: Jobs,
     inbox: Arc<Mutex<VecDeque<JobResult>>>,
+    /// Image notes a model has read, waiting for the user to keep or drop them.
+    pub pending_notes: Option<PendingNotes>,
+    /// A deck file whose name is taken, waiting for replace-or-new.
+    pub pending_import: Option<Incoming>,
     sessions: HashMap<String, Entry>,
     pub notice: Option<Notice>,
     pub conn_status: Option<String>,
@@ -92,55 +110,6 @@ struct Host<'a> {
     llm: &'a Arc<dyn Llm>,
     cfg: &'a Config,
     notice: &'a mut Option<Notice>,
-}
-
-/// A request for new questions for a deck.
-struct Request {
-    deck: DeckId,
-    misses: Vec<ItemDraft>,
-    count: usize,
-    /// The study session that wants them delivered, if any.
-    ask: Option<Ask>,
-}
-
-fn request_generation(
-    store: &Store,
-    jobs: &mut Jobs,
-    llm: &Arc<dyn Llm>,
-    cfg: &Config,
-    req: Request,
-) -> Result<(), String> {
-    let Request {
-        deck,
-        misses,
-        count,
-        ask,
-    } = req;
-    let deck_name = store
-        .deck(deck)
-        .ok()
-        .flatten()
-        .map(|d| d.name)
-        .unwrap_or_default();
-    let existing = store
-        .items(deck)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|i| i.draft)
-        .collect();
-    jobs.generate(
-        llm.clone(),
-        cfg,
-        GenerateJob {
-            deck,
-            deck_name,
-            existing,
-            misses,
-            count,
-            ask,
-        },
-    );
-    Ok(())
 }
 
 impl RunEnv for Host<'_> {
@@ -322,6 +291,8 @@ impl Inner {
             factory,
             jobs,
             inbox,
+            pending_notes: None,
+            pending_import: None,
             sessions: HashMap::new(),
             notice: None,
             conn_status: None,
@@ -539,6 +510,20 @@ impl Inner {
         )
     }
 
+    /// What regenerating a deck would replace, to ask before doing it.
+    pub fn regeneration_plan(&self, deck: DeckId) -> Result<Regeneration, String> {
+        plan_regeneration(&self.store, deck, &self.cfg)
+    }
+
+    /// Replace a deck's questions with a fresh set written from its notes. The
+    /// old ones go only when the new ones arrive.
+    pub fn regenerate_deck(&mut self, deck: DeckId) -> Result<Regeneration, String> {
+        if self.jobs.pending() > 0 {
+            return Err("Notes or questions are still being written. Wait for that to finish, then regenerate".into());
+        }
+        request_regeneration(&self.store, &mut self.jobs, &self.llm, &self.cfg, deck)
+    }
+
     // -------------------------------------------------------------- events
 
     /// Apply a posted action to a session.
@@ -672,8 +657,12 @@ impl Inner {
                     deck,
                     deck_name,
                     report,
+                    notes,
                     ask,
-                } => self.on_generated(deck, deck_name, report, ask),
+                    replacing,
+                } => self.on_generated(deck, deck_name, report, notes, ask, replacing),
+                // Notes are read while the request waits, so this is never queued.
+                JobResult::Extracted { .. } => {}
                 JobResult::Judged { ask, verdict } => {
                     if let Some(id) = self.asker(&ask) {
                         self.with_run(&id, |run, env| run.on_judged(verdict, env));
@@ -702,7 +691,9 @@ impl Inner {
         deck: DeckId,
         deck_name: String,
         report: Result<Report, String>,
+        notes: Vec<Option<NoteId>>,
         ask: Option<Ask>,
+        replacing: Vec<ItemId>,
     ) {
         for e in self.sessions.values_mut() {
             if let Session::Done(r) = &mut e.session {
@@ -714,9 +705,22 @@ impl Inner {
             (Err(e), Some(id)) => {
                 self.with_run(&id, |run, env| run.generation_failed(&e, env));
             }
-            (Err(e), None) => self.notify(format!("Generation skipped: {e}"), true),
+            (Err(e), None) if !replacing.is_empty() => self.notify(
+                format!(
+                    "Couldn't write new questions, so your deck is unchanged. {}",
+                    meno_core::friendly::from_text_or_self(&e)
+                ),
+                true,
+            ),
+            (Err(e), None) => self.notify(
+                format!(
+                    "Couldn't write questions: {}",
+                    meno_core::friendly::from_text_or_self(&e)
+                ),
+                true,
+            ),
             (Ok(report), Some(id)) => {
-                let added = self.insert_generated(deck, &report.accepted);
+                let added = self.insert_generated(deck, &report.accepted, &notes);
                 if let Some(signal) =
                     self.with_run(&id, |run, env| run.generation_arrived(added, env))
                 {
@@ -724,27 +728,54 @@ impl Inner {
                 }
             }
             (Ok(report), None) => {
-                let added = self.insert_generated(deck, &report.accepted);
-                let rejected = report.rejected.len() + report.malformed;
-                self.notify(
-                    format!(
-                        "Added {} new questions to \"{deck_name}\" ({rejected} rejected by the quality gate)",
-                        added.len()
-                    ),
-                    false,
-                );
+                if !replacing.is_empty() && report.accepted.is_empty() {
+                    // Nothing to replace them with: keep what the deck has.
+                    self.notify(
+                        "Couldn't write new questions, so your deck is unchanged".to_string(),
+                        true,
+                    );
+                    return;
+                }
+                let added = self.insert_generated(deck, &report.accepted, &notes);
+                if replacing.is_empty() {
+                    self.notify(
+                        format!("Added {} questions to \"{deck_name}\"", added.len()),
+                        false,
+                    );
+                } else {
+                    // The new ones are stored first, so a failure here loses nothing.
+                    let removed = match self.store.delete_unflagged_items(&replacing) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            self.notify(e.to_string(), true);
+                            0
+                        }
+                    };
+                    self.notify(
+                        format!(
+                            "Rebuilt \"{deck_name}\": {removed} questions replaced with {} new ones",
+                            added.len()
+                        ),
+                        false,
+                    );
+                }
             }
         }
     }
 
-    fn insert_generated(&mut self, deck: DeckId, accepted: &[ItemDraft]) -> Vec<Item> {
+    fn insert_generated(
+        &mut self,
+        deck: DeckId,
+        accepted: &[ItemDraft],
+        notes: &[Option<NoteId>],
+    ) -> Vec<Item> {
         let mut added = Vec::new();
-        for draft in accepted {
-            match self
-                .store
-                .add_item(deck, draft, Source::Ai)
-                .and_then(|id| self.store.item(id))
-            {
+        for (i, draft) in accepted.iter().enumerate() {
+            let note = notes.get(i).copied().flatten();
+            match self.store.add_item(deck, draft, Source::Ai).and_then(|id| {
+                self.store.link_item_to_note(id, note)?;
+                self.store.item(id)
+            }) {
                 Ok(Some(item)) => added.push(item),
                 Ok(None) => {}
                 Err(e) => self.notify(e.to_string(), true),
@@ -754,18 +785,10 @@ impl Inner {
     }
 
     fn on_connection(&mut self, result: Result<Vec<String>, String>) {
-        let want = &self.cfg.llm.model;
-        self.conn_status = Some(match result {
-            Ok(models) if models.contains(want) => format!(
-                "Connected. Model \"{want}\" is available ({} models).",
-                models.len()
-            ),
-            Ok(models) => format!(
-                "Connected, but model \"{want}\" was not listed. Available: {}",
-                models.join(", ")
-            ),
-            Err(e) => format!("Connection failed: {e}"),
-        });
+        self.conn_status = Some(meno_core::friendly::connection_result(
+            &result,
+            &self.cfg.llm.model,
+        ));
     }
 
     /// Whether a session's page needs to keep asking for updates, and how often.
@@ -819,5 +842,135 @@ impl Shared {
         })
         .await
         .expect("handler panicked")
+    }
+}
+
+// ------------------------------------------------------------------- notes
+
+/// What happened to a batch of uploaded notes.
+pub struct NotesReport {
+    pub added: usize,
+    pub failed: Vec<String>,
+    pub warnings: Vec<String>,
+    /// Image notes are waiting for the user to check them.
+    pub review: bool,
+}
+
+impl Inner {
+    fn vision(&self) -> Option<Arc<dyn Llm>> {
+        self.cfg.llm.vision().map(|c| (self.factory)(&c))
+    }
+
+    /// Make a deck from uploaded notes. The deck is only kept if at least one
+    /// note could be read (or an image note is waiting for review).
+    pub fn create_deck_from_notes(
+        &mut self,
+        name: &str,
+        files: Vec<NoteSource>,
+    ) -> Result<(DeckId, NotesReport), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Give the deck a name".into());
+        }
+        if files.is_empty() {
+            return Err("Choose at least one notes file".into());
+        }
+        let deck = self
+            .store
+            .import_deck(&meno_core::model::DeckDraft {
+                name: name.to_string(),
+                ..Default::default()
+            })
+            .map_err(|e| e.to_string())?;
+        let first = Some(self.cfg.generation.first_batch);
+        let report = self.take_notes(deck, files, first);
+        if report.added == 0 && !report.review {
+            let _ = self.store.delete_deck(deck);
+            return Err(report.failed.join("; "));
+        }
+        Ok((deck, report))
+    }
+
+    /// Read uploaded notes into a deck. Text notes are saved; image notes wait
+    /// for review. `first_batch` writes questions once nothing is waiting.
+    pub fn take_notes(
+        &mut self,
+        deck: DeckId,
+        files: Vec<NoteSource>,
+        first_batch: Option<usize>,
+    ) -> NotesReport {
+        let kit = ingest::ReaderKit::new(&self.cfg, self.vision());
+        let batch = ingest::extract_all(&files, &kit.readers());
+        let added = ingest::store_batch(&mut self.store, deck, batch);
+        let review = !added.to_confirm.is_empty();
+        if review {
+            self.pending_notes = Some(PendingNotes {
+                deck,
+                notes: added.to_confirm,
+                first_batch,
+            });
+        } else {
+            self.write_first_batch(deck, first_batch);
+        }
+        NotesReport {
+            added: added.stored.len(),
+            failed: added.failed,
+            warnings: added.warnings,
+            review,
+        }
+    }
+
+    /// Keep the image notes at these positions, drop the rest, and move on.
+    pub fn finish_note_review(&mut self, keep: &[usize]) -> Option<DeckId> {
+        let pending = self.pending_notes.take()?;
+        let mut kept = 0;
+        for (i, note) in pending.notes.iter().enumerate() {
+            if keep.contains(&i) {
+                match ingest::add_note(&mut self.store, pending.deck, note) {
+                    Ok(_) => kept += 1,
+                    Err(e) => self.notify(e.to_string(), true),
+                }
+            }
+        }
+        if kept == 0 && pending.first_batch.is_some() {
+            let has = self
+                .store
+                .notes(pending.deck)
+                .map(|n| !n.is_empty())
+                .unwrap_or(false);
+            if !has {
+                self.notify("No notes were kept, so no questions were written", true);
+                return Some(pending.deck);
+            }
+        }
+        self.write_first_batch(pending.deck, pending.first_batch);
+        Some(pending.deck)
+    }
+
+    fn write_first_batch(&mut self, deck: DeckId, count: Option<usize>) {
+        let Some(count) = count else { return };
+        let has_notes = self
+            .store
+            .notes(deck)
+            .map(|n| !n.is_empty())
+            .unwrap_or(false);
+        if !has_notes {
+            return;
+        }
+        let made = request_generation(
+            &self.store,
+            &mut self.jobs,
+            &self.llm,
+            &self.cfg,
+            Request {
+                deck,
+                misses: Vec::new(),
+                count,
+                ask: None,
+            },
+        );
+        if let Err(e) = made {
+            self.notify(e, true);
+        }
     }
 }

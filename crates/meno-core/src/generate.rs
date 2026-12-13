@@ -227,6 +227,9 @@ pub struct GenRequest<'a> {
     /// Items the learner just missed; new questions should probe the same ideas.
     pub misses: &'a [ItemDraft],
     pub count: usize,
+    /// Excerpts of the learner's own notes. When present, questions are written
+    /// from them and from nothing else.
+    pub notes: &'a [String],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -260,13 +263,32 @@ fn describe(item: &ItemDraft) -> String {
     }
 }
 
+fn notes_block(notes: &[String]) -> String {
+    notes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| format!("[excerpt {}]\n{n}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 fn generation_prompt(req: &GenRequest, n: usize) -> Vec<Message> {
     let sample: Vec<String> = req.existing.iter().rev().take(25).map(describe).collect();
     let mut user = format!(
         "Deck: {}\n\nExisting questions (do not repeat them; match their level and style):\n{}\n",
         req.deck_name,
-        sample.join("\n")
+        if sample.is_empty() {
+            "(none yet)".to_string()
+        } else {
+            sample.join("\n")
+        }
     );
+    if !req.notes.is_empty() {
+        user.push_str(&format!(
+            "\nThe learner's own notes. Write the questions from these notes: every question must be answerable from them, and every answer must be stated in them. Do not add facts from elsewhere. Cover different parts of the notes.\n\n{}\n",
+            notes_block(req.notes)
+        ));
+    }
     if !req.misses.is_empty() {
         let missed: Vec<String> = req.misses.iter().take(10).map(describe).collect();
         user.push_str(&format!("\nThe learner just got these wrong. Write questions on the same topics that test DIFFERENT facts: causes, consequences, comparisons, examples or related terms. Never restate a missed question in other words.\n{}\n", missed.join("\n")));
@@ -309,8 +331,17 @@ fn verify(
     llm: &dyn Llm,
     item: &ItemDraft,
     neighbours: &[&ItemDraft],
+    notes: &[String],
     min_score: u8,
 ) -> Result<Review, LlmError> {
+    let source = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The learner's notes the question was written from:\n{}\n\nIf the stated answer is not supported by these notes, score correct 1.\n\n",
+            notes_block(notes)
+        )
+    };
     let existing = if neighbours.is_empty() {
         "(none)".to_string()
     } else {
@@ -331,7 +362,7 @@ fn verify(
              placeholder such as \"answer\" or \"blank\" instead of the actual missing term. \
              Reply with ONLY JSON: {\"correct\":n,\"clear\":n,\"answerable\":n,\"duplicate\":false,\"reason\":\"short\"}",
         ),
-        Message::user(format!("Existing questions:\n{existing}\n\nQuestion to review:\n{}", describe(item))),
+        Message::user(format!("{source}Existing questions:\n{existing}\n\nQuestion to review:\n{}", describe(item))),
     ];
     let reply = match llm.complete(&msgs) {
         Ok(r) => r,
@@ -388,7 +419,7 @@ pub fn generate(
             continue;
         }
         let neighbours = known.nearest(&scores);
-        match verify(llm, &cand, &neighbours, cfg.min_score)? {
+        match verify(llm, &cand, &neighbours, req.notes, cfg.min_score)? {
             Review::Reject(reason) => report.rejected.push(Rejected { item: cand, reason }),
             Review::Pass => {
                 known.push(cand.clone());
@@ -497,6 +528,7 @@ mod tests {
             existing: &existing,
             misses: &[],
             count: 5,
+            notes: &[],
         };
         let r = generate(&llm, &req, &cfg()).unwrap();
         assert_eq!(r.accepted.len(), 1);
@@ -525,6 +557,7 @@ mod tests {
             existing: &[],
             misses: &[],
             count: 2,
+            notes: &[],
         };
         let r = generate(&llm, &req, &cfg()).unwrap();
         assert_eq!(r.accepted.len(), 2);
@@ -540,6 +573,7 @@ mod tests {
             existing: &[],
             misses: &missed,
             count: 4,
+            notes: &[],
         };
         generate(&llm, &req, &cfg()).unwrap();
         let seen = llm.seen.lock().unwrap();
@@ -558,6 +592,7 @@ mod tests {
             existing: &[],
             misses: &[],
             count: 1,
+            notes: &[],
         };
         let down = FakeLlm::new([Err(LlmError::Unreachable("down".into()))]);
         assert!(generate(&down, &req, &cfg()).is_err());
@@ -580,6 +615,7 @@ mod tests {
             existing: &[],
             misses: &[],
             count: 0,
+            notes: &[],
         };
         assert_eq!(generate(&llm, &req, &cfg()).unwrap(), Report::default());
         assert!(llm.seen.lock().unwrap().is_empty());
@@ -655,6 +691,7 @@ mod semantic_dedupe_tests {
             existing: &existing,
             misses: &[],
             count: 5,
+            notes: &[],
         };
         let r = generate(&llm, &req, &GenerationConfig::default()).unwrap();
         assert_eq!(r.accepted.len(), 1);
@@ -686,6 +723,7 @@ mod semantic_dedupe_tests {
             existing: &[],
             misses: &[],
             count: 5,
+            notes: &[],
         };
         let r = generate(&llm, &req, &GenerationConfig::default()).unwrap();
         assert_eq!(r.accepted.len(), 1);
@@ -754,5 +792,203 @@ mod placeholder_blank_tests {
             1,
             "the schema's own cloze example is a valid question: {example}"
         );
+    }
+}
+
+// ------------------------------------------------------- generation from notes
+
+/// A few chunks of the learner's notes that one model call is written from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteGroup {
+    pub chunks: Vec<String>,
+    /// The note all the chunks came from, when there is exactly one.
+    pub note: Option<crate::notes::NoteId>,
+}
+
+/// The result of writing questions from several groups of notes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Grouped {
+    pub report: Report,
+    /// The source note of each accepted question, in the same order.
+    pub notes: Vec<Option<crate::notes::NoteId>>,
+}
+
+/// Write `count` questions, spreading them over the groups so that a large
+/// set of notes is covered rather than one corner of it. With no groups this
+/// is plain `generate`. A group that cannot reach the model ends the run, but
+/// questions already accepted are kept.
+pub fn generate_from_notes(
+    llm: &dyn Llm,
+    deck_name: &str,
+    existing: &[ItemDraft],
+    misses: &[ItemDraft],
+    count: usize,
+    groups: &[NoteGroup],
+    cfg: &GenerationConfig,
+) -> Result<Grouped, LlmError> {
+    let mut out = Grouped::default();
+    if groups.is_empty() {
+        let req = GenRequest {
+            deck_name,
+            existing,
+            misses,
+            count,
+            notes: &[],
+        };
+        out.report = generate(llm, &req, cfg)?;
+        out.notes = vec![None; out.report.accepted.len()];
+        return Ok(out);
+    }
+    let mut known: Vec<ItemDraft> = existing.to_vec();
+    for (i, group) in groups.iter().enumerate() {
+        let remaining = count.saturating_sub(out.report.accepted.len());
+        if remaining == 0 {
+            break;
+        }
+        let share = remaining.div_ceil(groups.len() - i);
+        let req = GenRequest {
+            deck_name,
+            existing: &known,
+            misses,
+            count: share,
+            notes: &group.chunks,
+        };
+        let report = match generate(llm, &req, cfg) {
+            Ok(r) => r,
+            Err(e) if out.report.accepted.is_empty() => return Err(e),
+            Err(_) => break,
+        };
+        known.extend(report.accepted.iter().cloned());
+        out.notes
+            .extend(std::iter::repeat_n(group.note, report.accepted.len()));
+        out.report.accepted.extend(report.accepted);
+        out.report.rejected.extend(report.rejected);
+        out.report.malformed += report.malformed;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod notes_tests {
+    use super::*;
+    use crate::llm::FakeLlm;
+
+    fn cfg() -> GenerationConfig {
+        GenerationConfig::default()
+    }
+
+    const PASS: &str = r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#;
+
+    fn one(q: &str) -> String {
+        format!(r#"[{{"type":"short","question":"{q}","answers":["a"]}}]"#)
+    }
+
+    #[test]
+    fn the_prompt_carries_the_notes_and_insists_on_them() {
+        let req = GenRequest {
+            deck_name: "D",
+            existing: &[],
+            misses: &[],
+            count: 3,
+            notes: &["Mitochondria make ATP.".to_string()],
+        };
+        let msgs = generation_prompt(&req, 3);
+        let user = &msgs[1].content;
+        assert!(
+            user.contains("[excerpt 1]\nMitochondria make ATP."),
+            "{user}"
+        );
+        assert!(user.contains("Do not add facts from elsewhere"));
+        assert!(user.contains("(none yet)"), "an empty deck says so");
+    }
+
+    #[test]
+    fn without_notes_the_prompt_is_unchanged() {
+        let req = GenRequest {
+            deck_name: "D",
+            existing: &[],
+            misses: &[],
+            count: 3,
+            notes: &[],
+        };
+        assert!(!generation_prompt(&req, 3)[1].content.contains("own notes"));
+    }
+
+    #[test]
+    fn the_verifier_sees_the_notes_the_question_came_from() {
+        let llm = FakeLlm::ok([PASS]);
+        let item = ItemDraft {
+            prompt: "Q?".into(),
+            kind: Kind::Short {
+                answers: vec!["a".into()],
+            },
+            explanation: None,
+            tags: vec![],
+        };
+        verify(&llm, &item, &[], &["the source text".to_string()], 4).unwrap();
+        let sent = llm.seen.lock().unwrap()[0][1].content.clone();
+        assert!(sent.contains("the source text"));
+        assert!(sent.contains("not supported by these notes"));
+    }
+
+    #[test]
+    fn questions_are_spread_over_groups_and_remember_their_note() {
+        let llm = FakeLlm::new([
+            Ok(one("From one?")),
+            Ok(PASS.into()),
+            Ok(one("From two?")),
+            Ok(PASS.into()),
+        ]);
+        let groups = [
+            NoteGroup {
+                chunks: vec!["alpha".into()],
+                note: Some(1),
+            },
+            NoteGroup {
+                chunks: vec!["beta".into()],
+                note: None,
+            },
+        ];
+        let got = generate_from_notes(&llm, "D", &[], &[], 2, &groups, &cfg()).unwrap();
+        assert_eq!(got.report.accepted.len(), 2);
+        assert_eq!(got.notes, vec![Some(1), None]);
+        let seen = llm.seen.lock().unwrap();
+        assert!(seen[0][1].content.contains("alpha"));
+        assert!(seen[2][1].content.contains("beta"));
+        assert!(
+            seen[2][1].content.contains("From one?"),
+            "the second group knows what the first wrote, so it does not repeat it"
+        );
+    }
+
+    #[test]
+    fn a_dead_server_after_some_success_keeps_what_was_made() {
+        let llm = FakeLlm::new([
+            Ok(one("Made?")),
+            Ok(PASS.into()),
+            Err(LlmError::Unreachable("gone".into())),
+        ]);
+        let groups = [
+            NoteGroup {
+                chunks: vec!["a".into()],
+                note: Some(1),
+            },
+            NoteGroup {
+                chunks: vec!["b".into()],
+                note: Some(2),
+            },
+        ];
+        let got = generate_from_notes(&llm, "D", &[], &[], 2, &groups, &cfg()).unwrap();
+        assert_eq!(got.report.accepted.len(), 1);
+        let none = FakeLlm::new([Err(LlmError::Unreachable("gone".into()))]);
+        assert!(generate_from_notes(&none, "D", &[], &[], 2, &groups, &cfg()).is_err());
+    }
+
+    #[test]
+    fn with_no_groups_it_is_plain_generation() {
+        let llm = FakeLlm::new([Ok(one("Plain?")), Ok(PASS.into())]);
+        let got = generate_from_notes(&llm, "D", &[], &[], 1, &[], &cfg()).unwrap();
+        assert_eq!(got.report.accepted.len(), 1);
+        assert_eq!(got.notes, vec![None]);
     }
 }

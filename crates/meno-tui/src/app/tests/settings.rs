@@ -37,11 +37,9 @@ fn settings_can_be_edited_validated_and_saved_to_disk() {
     assert_eq!(t.screen_name(), "settings");
     select(&mut t, "Model");
     edit(&mut t, "llama3");
-    assert!(t.text().contains("unsaved"));
     select(&mut t, "Temperature");
     edit(&mut t, "99");
     assert!(t.status_is_error(), "an out-of-range value is rejected");
-    t.key('s');
     let saved = Config::load(&path).unwrap();
     assert_eq!(saved.llm.model, "llama3");
     assert_eq!(
@@ -57,23 +55,32 @@ fn settings_can_be_edited_validated_and_saved_to_disk() {
 }
 
 #[test]
-fn leaving_with_unsaved_changes_asks_first() {
+fn a_change_takes_effect_at_once_and_leaving_does_not_ask() {
     let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.key('s');
     select(&mut t, "Test length");
     edit(&mut t, "7");
-    t.code(meno_core::input::KeyCode::Esc);
-    assert!(t.app.modal.is_some(), "discard prompt");
-    t.key('n');
-    assert_eq!(t.screen_name(), "settings");
-    t.code(meno_core::input::KeyCode::Esc);
-    t.key('y');
-    assert_eq!(t.screen_name(), "library");
     assert_eq!(
-        t.app.cfg.study.test_length,
-        Config::default().study.test_length,
-        "discarded"
+        t.app.cfg.study.test_length, 7,
+        "applied as soon as it is made"
     );
+    t.code(meno_core::input::KeyCode::Esc);
+    assert!(t.app.modal.is_none());
+    assert_eq!(t.screen_name(), "library");
+    assert_eq!(t.app.cfg.study.test_length, 7);
+}
+
+#[test]
+fn the_advanced_row_expands_in_place() {
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
+    t.key('s');
+    assert!(!t.text().contains("Temperature"));
+    assert!(t.text().contains("Advanced settings ▸"));
+    if let Screen::Settings(sv) = &mut t.app.screen {
+        sv.sel = crate::settings::all().len();
+    }
+    t.enter();
+    assert!(t.text().contains("Temperature"), "{}", t.text());
 }
 
 #[test]
@@ -96,7 +103,11 @@ fn the_connection_test_reports_through_the_job_channel() {
     }
     t.key('t');
     t.job();
-    assert!(t.text().contains("Connection failed"), "{}", t.text());
+    assert!(
+        t.text().contains("Can't reach your AI model"),
+        "{}",
+        t.text()
+    );
 }
 
 #[test]
@@ -113,10 +124,9 @@ fn a_symlinked_config_is_left_alone_and_the_user_is_told_why() {
     t.key('s');
     select(&mut t, "Model");
     edit(&mut t, "session-only");
-    t.key('s');
 
     assert!(
-        !t.status_is_error() && t.status_text().contains("this session only"),
+        !t.status_is_error() && t.status_text().contains("for this session"),
         "{}",
         t.status_text()
     );
@@ -158,4 +168,121 @@ fn a_saved_retention_reaches_the_scheduler_that_records_reviews() {
         gap_after_two_goods(&t.app.derived.scheduler) < before,
         "higher retention means shorter intervals, so the new value is live"
     );
+}
+
+/// A stand-in `tesseract` that has English, French and Spanish.
+fn fake_tesseract(tag: &str) -> (std::path::PathBuf, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("meno-tui-tess-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("tesseract");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho 'List of available languages in \"/x\" (4):'\necho eng\necho fra\necho osd\necho spa\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cmd = script.to_string_lossy().to_string();
+    (dir, cmd)
+}
+
+#[test]
+fn ocr_languages_are_ticked_from_a_list_of_names() {
+    let (dir, cmd) = fake_tesseract("tick");
+    let path = dir.join("config.toml");
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
+    t.app.config_path = Some(path.clone());
+    t.key('s');
+    if let Screen::Settings(sv) = &mut t.app.screen {
+        sv.draft.ocr.command = cmd;
+    }
+    select(&mut t, "OCR languages");
+    assert!(
+        t.text().contains("English"),
+        "the row says English, not eng: {}",
+        t.text()
+    );
+
+    t.enter(); // opens the list
+    let s = t.text();
+    assert!(
+        s.contains("[x] English") && s.contains("[ ] French") && s.contains("[ ] Spanish"),
+        "{s}"
+    );
+    assert!(!s.contains("osd"), "orientation data is not a language");
+    assert!(s.contains("Space tick"), "the footer says how: {s}");
+
+    // Down to French, Down to Spanish (alphabetical: English, French, Spanish).
+    t.code(meno_core::input::KeyCode::Down);
+    t.code(meno_core::input::KeyCode::Down);
+    t.key(' ');
+    assert!(t.text().contains("[x] Spanish"));
+    // Untick English, then confirm.
+    t.code(meno_core::input::KeyCode::Up);
+    t.code(meno_core::input::KeyCode::Up);
+    t.key(' ');
+    t.enter();
+    let Screen::Settings(sv) = &t.app.screen else {
+        panic!("left settings")
+    };
+    assert!(sv.picking.is_none(), "the list closed");
+    assert_eq!(sv.draft.ocr.languages, "spa", "stored as the code");
+    assert!(t.text().contains("Spanish"), "{}", t.text());
+
+    // Reopen (the cursor starts on the first ticked language, Spanish) and tick
+    // English again: it is stored last.
+    t.enter();
+    t.code(meno_core::input::KeyCode::Up);
+    t.code(meno_core::input::KeyCode::Up);
+    t.key(' ');
+    t.enter();
+    t.key('s');
+    assert_eq!(Config::load(&path).unwrap().ocr.languages, "spa+eng");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn ticking_nothing_is_refused_and_escape_changes_nothing() {
+    let (dir, cmd) = fake_tesseract("none");
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
+    t.key('s');
+    if let Screen::Settings(sv) = &mut t.app.screen {
+        sv.draft.ocr.command = cmd;
+    }
+    select(&mut t, "OCR languages");
+    t.enter();
+    t.key(' '); // untick English, the only one
+    t.enter();
+    assert!(t.status_is_error(), "{}", t.status_text());
+    assert!(t.status_text().contains("choose at least one"));
+    let Screen::Settings(sv) = &t.app.screen else {
+        panic!()
+    };
+    assert!(sv.picking.is_some(), "still open, to tick one");
+    assert_eq!(sv.draft.ocr.languages, "eng");
+
+    t.code(meno_core::input::KeyCode::Esc);
+    let Screen::Settings(sv) = &t.app.screen else {
+        panic!()
+    };
+    assert!(sv.picking.is_none(), "cancelled, nothing changed");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn without_tesseract_the_languages_row_says_why_instead_of_opening() {
+    let mut t = TestApp::new(DECK, quiet(), vec![]); // quiet() has OCR off
+    t.key('s');
+    select(&mut t, "OCR languages");
+    t.enter();
+    assert!(t.status_is_error(), "{}", t.status_text());
+    assert!(
+        t.status_text().contains("OCR is turned off"),
+        "{}",
+        t.status_text()
+    );
+    let Screen::Settings(sv) = &t.app.screen else {
+        panic!()
+    };
+    assert!(sv.picking.is_none());
 }

@@ -1,4 +1,4 @@
-//! A file browser for choosing a deck file to import.
+//! A file browser for choosing a deck file to import, or note files to add to a deck.
 
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,24 @@ use crate::files;
 use meno_core::input::TextInput;
 
 /// Extensions treated as deck files unless "all files" is on.
-const DECK_EXTENSIONS: &[&str] = &["txt", "csv", "tsv", "md", "deck"];
+const DECK_EXTENSIONS: &[&str] = &["meno", "txt", "csv", "tsv", "md", "deck"];
+
+/// Where chosen notes go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotesTarget {
+    /// A deck to be created with this name.
+    New(String),
+    Deck(meno_core::store::DeckId),
+}
+
+/// What the picker is choosing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickMode {
+    /// A deck file to import.
+    Decks,
+    /// Note files, or a folder of them.
+    Notes(NotesTarget),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -28,6 +45,7 @@ pub type ImportPreview = Result<(String, usize), String>;
 
 pub struct FilePicker {
     pub dir: PathBuf,
+    pub mode: PickMode,
     entries: Vec<Entry>,
     pub filter: TextInput,
     pub sel: usize,
@@ -41,7 +59,16 @@ pub struct FilePicker {
 
 impl FilePicker {
     pub fn new(start: &Path) -> Self {
+        Self::with_mode(start, PickMode::Decks)
+    }
+
+    pub fn notes(start: &Path, target: NotesTarget) -> Self {
+        Self::with_mode(start, PickMode::Notes(target))
+    }
+
+    fn with_mode(start: &Path, mode: PickMode) -> Self {
         let mut p = FilePicker {
+            mode,
             dir: start.to_path_buf(),
             entries: vec![],
             filter: TextInput::default(),
@@ -53,6 +80,14 @@ impl FilePicker {
         };
         p.reload();
         p
+    }
+
+    /// Whether a file of this name is shown without "all files".
+    fn wanted(&self, name: &str) -> bool {
+        match self.mode {
+            PickMode::Decks => has_deck_extension(name),
+            PickMode::Notes(_) => meno_core::ingest::is_supported(name),
+        }
     }
 
     fn reload(&mut self) {
@@ -81,7 +116,7 @@ impl FilePicker {
                         })
                     })
                     .filter(|e| self.show_hidden || !e.name.starts_with('.'))
-                    .filter(|e| e.is_dir || self.show_all || has_deck_extension(&e.name))
+                    .filter(|e| e.is_dir || self.show_all || self.wanted(&e.name))
                     .collect();
                 found.sort_by(|a, b| {
                     b.is_dir
@@ -109,6 +144,10 @@ impl FilePicker {
     }
 
     fn update_preview(&mut self) {
+        if matches!(self.mode, PickMode::Notes(_)) {
+            self.preview = None;
+            return;
+        }
         let target = self
             .selected()
             .filter(|e| !e.is_dir)
@@ -189,6 +228,14 @@ impl FilePicker {
             KeyCode::Tab => {
                 self.show_all = !self.show_all;
                 self.reload();
+            }
+            // Add a whole folder of notes: the highlighted one, or the one being browsed.
+            KeyCode::Char('d') if ctrl && matches!(self.mode, PickMode::Notes(_)) => {
+                let dir = self
+                    .selected()
+                    .filter(|e| e.is_dir && e.name != "..")
+                    .map_or_else(|| self.dir.clone(), |e| e.path.clone());
+                return Outcome::Chosen(dir);
             }
             KeyCode::Char('h') if ctrl => {
                 self.show_hidden = !self.show_hidden;

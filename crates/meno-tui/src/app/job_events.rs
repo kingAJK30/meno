@@ -11,8 +11,15 @@ impl App {
                 deck,
                 deck_name,
                 report,
+                notes,
                 ask,
-            } => self.on_generated(deck, deck_name, report, ask),
+                replacing,
+            } => self.on_generated(deck, deck_name, report, notes, ask, replacing),
+            JobResult::Extracted {
+                deck,
+                batch,
+                first_batch,
+            } => self.on_extracted(deck, batch, first_batch),
             // A reply for a question the learner has left is not wanted, and is dropped.
             JobResult::Judged { ask, verdict } => {
                 self.with_run(|run, env| {
@@ -33,20 +40,14 @@ impl App {
     }
 
     fn on_connection(&mut self, result: Result<Vec<String>, String>) {
-        let Screen::Settings(sv) = &mut self.screen else {
-            return;
+        let tested = match &self.screen {
+            Screen::Settings(sv) => sv.draft.llm.model.clone(),
+            _ => self.cfg.llm.model.clone(),
         };
-        let want = sv.draft.llm.model.clone();
-        sv.conn_status = Some(match result {
-            Ok(models) if models.contains(&want) => format!(
-                "Connected. Model \"{want}\" is available ({} models).",
-                models.len()
-            ),
-            Ok(models) => format!(
-                "Connected, but model \"{want}\" was not listed. Available: {}",
-                models.join(", ")
-            ),
-            Err(e) => format!("Connection failed: {e}"),
-        });
+        let message = meno_core::friendly::connection_result(&result, &tested);
+        self.model_problem = (message != "Connected ✓").then(|| message.clone());
+        if let Screen::Settings(sv) = &mut self.screen {
+            sv.conn_status = Some(message);
+        }
     }
 }

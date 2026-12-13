@@ -65,14 +65,19 @@ fn first_line(s: &str, max: usize) -> String {
 }
 
 pub fn draw(f: &mut Frame, app: &App) {
+    // The key hints wrap onto as many lines as they need (at most three), so
+    // every key a screen answers to is listed.
+    let hint = app.hint();
+    let width = f.area().width.max(1) as usize;
+    let hint_lines = (hint.chars().count().div_ceil(width) as u16).clamp(1, 3);
     let [body, status, hints] = Layout::vertical([
         Constraint::Min(3),
         Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(hint_lines),
     ])
     .areas(f.area());
     match &app.screen {
-        Screen::Library(lib) => library::draw(f, body, lib),
+        Screen::Library(lib) => library::draw(f, body, lib, app.model_problem.as_deref()),
         Screen::Deck(dv) => deck::draw(f, body, dv),
         Screen::Run(run) => run::draw(f, body, app, run),
         Screen::Results(r) => results::draw(f, body, r),
@@ -80,7 +85,10 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Stats(st) => stats::draw(f, body, st),
     }
     draw_status(f, status, app);
-    f.render_widget(Paragraph::new(app.hint()).style(dim()), hints);
+    f.render_widget(
+        Paragraph::new(hint).style(dim()).wrap(Wrap { trim: true }),
+        hints,
+    );
     if let Some(m) = &app.modal {
         modals::draw(f, m);
     }

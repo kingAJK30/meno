@@ -10,7 +10,7 @@ const DECK: &str = "# Deck: Bio\nTags: cells\n\nQ: What organelle produces ATP?\
 #[test]
 fn a_deck_is_imported_through_the_file_picker() {
     let mut t = TestApp::new("", quiet(), vec![]);
-    assert!(t.text().contains("No decks yet"));
+    assert!(t.text().contains("Welcome to Meno"));
     let dir = std::env::temp_dir().join(format!("meno-app-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -138,7 +138,7 @@ fn every_screen_renders_at_awkward_sizes_without_panicking() {
 fn every_screen_has_a_key_hint_next_to_its_handlers() {
     let mut t = TestApp::new(DECK, quick(), vec![]);
     assert!(
-        t.app.hint().contains("n endless"),
+        t.app.hint().contains("Enter study"),
         "library: {}",
         t.app.hint()
     );
@@ -164,4 +164,70 @@ fn every_screen_has_a_key_hint_next_to_its_handlers() {
         "feedback: {}",
         t.app.hint()
     );
+}
+
+#[test]
+fn enter_on_a_deck_starts_studying_it_endlessly() {
+    let mut t = TestApp::new(DECK, quick(), vec![]);
+    assert!(t.text().contains("Ready to study"), "{}", t.text());
+    t.press_enter();
+    assert_eq!(t.screen_name(), "run");
+    t.code(KeyCode::Esc);
+    t.key('y');
+    t.key('o');
+    assert_eq!(t.screen_name(), "deck", "o opens the deck");
+}
+
+#[test]
+fn a_question_is_edited_and_another_added_from_the_deck_screen() {
+    let mut t = TestApp::new(DECK, quick(), vec![]);
+    t.key('o');
+    t.press_enter(); // edit the selected question
+    assert!(t.text().contains("Edit question"), "{}", t.text());
+    t.ctrl('u'); // not an editing key here: ignored
+    for _ in 0..200 {
+        t.code(KeyCode::Backspace);
+    }
+    t.type_str("Q: Powerhouse?");
+    t.press_enter();
+    t.type_str("A: Mitochondria");
+    t.ctrl('s');
+    assert!(t.app.modal.is_none(), "{}", t.text());
+    assert_eq!(
+        t.app.store.item(1).unwrap().unwrap().draft.prompt,
+        "Powerhouse?"
+    );
+    t.key('+');
+    for _ in 0..20 {
+        t.code(KeyCode::Backspace);
+    }
+    t.type_str("Q: New one?");
+    t.press_enter();
+    t.type_str("A: yes");
+    t.ctrl('s');
+    assert_eq!(t.app.store.items(1).unwrap().len(), 2);
+    // Something unreadable keeps the editor open with the reason.
+    t.press_enter();
+    for _ in 0..200 {
+        t.code(KeyCode::Backspace);
+    }
+    t.type_str("not a question");
+    t.ctrl('s');
+    assert!(t.app.modal.is_some() && t.status_is_error());
+}
+
+#[test]
+fn an_unreachable_model_shows_a_one_line_banner_on_the_library() {
+    let mut cfg = quick();
+    cfg.llm.base_url = "http://127.0.0.1:1/v1".into();
+    cfg.llm.timeout_secs = 2;
+    let mut t = TestApp::new(DECK, cfg, vec![]);
+    t.app.check_connection();
+    t.job();
+    assert!(
+        t.text().contains("Can't reach your AI model"),
+        "{}",
+        t.text()
+    );
+    assert_eq!(t.screen_name(), "library", "nothing is blocked");
 }

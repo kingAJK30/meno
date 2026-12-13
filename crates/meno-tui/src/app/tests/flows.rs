@@ -172,7 +172,7 @@ fn finishing_a_test_writes_new_questions_in_the_background() {
     let items = t.app.store.items(1).unwrap();
     assert_eq!(items.len(), 2);
     assert_eq!(items[1].draft.prompt, "Which organelle holds DNA?");
-    assert!(t.status_text().contains("Added 1 new questions"));
+    assert!(t.status_text().contains("Added 1 questions"));
     assert!(matches!(&t.app.screen, Screen::Results(r) if !r.generating));
     let seen = t.llm.seen.lock().unwrap();
     assert!(
@@ -265,7 +265,6 @@ fn flagging_excludes_a_question_and_deleting_asks_first() {
     assert!(t.app.store.item(1).unwrap().unwrap().flagged);
     t.key('3');
     t.enter();
-    t.enter(); // open the deck
     t.key('d');
     assert!(matches!(t.app.modal, Some(Modal::Confirm { .. })));
     t.key('n');
@@ -292,7 +291,7 @@ fn everything_but_the_model_features_works_with_the_server_down() {
     );
     t.job();
     assert!(
-        t.status_is_error() && t.status_text().starts_with("Generation skipped:"),
+        t.status_is_error() && t.status_text().starts_with("Couldn't write questions:"),
         "{}",
         t.status_text()
     );

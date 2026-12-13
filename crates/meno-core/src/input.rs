@@ -143,6 +143,92 @@ impl TextInput {
     }
 }
 
+/// A small multi-line text editor: typing, Enter for a new line, arrows,
+/// Backspace/Delete. Positions are in chars.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TextArea {
+    text: String,
+    cursor: usize,
+}
+
+impl TextArea {
+    pub fn new(s: &str) -> Self {
+        Self {
+            text: s.to_string(),
+            cursor: s.chars().count(),
+        }
+    }
+
+    pub fn value(&self) -> &str {
+        &self.text
+    }
+
+    /// The cursor as (line, column), both from zero.
+    pub fn position(&self) -> (usize, usize) {
+        let before: String = self.text.chars().take(self.cursor).collect();
+        let line = before.matches('\n').count();
+        let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
+        (line, col)
+    }
+
+    fn byte_at(&self, chars: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(chars)
+            .map_or(self.text.len(), |(i, _)| i)
+    }
+
+    /// Move to `col` on `line`, clamped to the line's length.
+    fn move_to(&mut self, line: usize, col: usize) {
+        let mut at = 0;
+        for (i, l) in self.text.split('\n').enumerate() {
+            let len = l.chars().count();
+            if i == line {
+                self.cursor = at + col.min(len);
+                return;
+            }
+            at += len + 1;
+        }
+    }
+
+    /// Apply an editing key. Returns true if the key was an editing key.
+    pub fn handle(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let len = self.text.chars().count();
+        let (line, col) = self.position();
+        match key.code {
+            KeyCode::Enter => {
+                let at = self.byte_at(self.cursor);
+                self.text.insert(at, '\n');
+                self.cursor += 1;
+            }
+            KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                let at = self.byte_at(self.cursor);
+                self.text.insert(at, c);
+                self.cursor += 1;
+            }
+            KeyCode::Backspace if self.cursor > 0 => {
+                let (a, b) = (self.byte_at(self.cursor - 1), self.byte_at(self.cursor));
+                self.text.drain(a..b);
+                self.cursor -= 1;
+            }
+            KeyCode::Delete if self.cursor < len => {
+                let (a, b) = (self.byte_at(self.cursor), self.byte_at(self.cursor + 1));
+                self.text.drain(a..b);
+            }
+            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Right => self.cursor = (self.cursor + 1).min(len),
+            KeyCode::Up if line > 0 => self.move_to(line - 1, col),
+            KeyCode::Down => self.move_to(line + 1, col),
+            KeyCode::Home => self.move_to(line, 0),
+            KeyCode::End => self.move_to(line, usize::MAX),
+            KeyCode::Backspace | KeyCode::Delete | KeyCode::Up => {}
+            _ => return false,
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +274,34 @@ mod tests {
         assert!(!t.handle(k(KeyCode::Enter)));
         assert!(!t.handle(k(KeyCode::Esc)));
         assert!(t.handle(k(KeyCode::Char('a'))));
+    }
+}
+
+#[cfg(test)]
+mod area_tests {
+    use super::*;
+
+    fn k(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn lines_are_typed_and_the_cursor_moves_between_them() {
+        let mut t = TextArea::default();
+        for c in "ab".chars() {
+            t.handle(k(KeyCode::Char(c)));
+        }
+        t.handle(k(KeyCode::Enter));
+        for c in "cde".chars() {
+            t.handle(k(KeyCode::Char(c)));
+        }
+        assert_eq!(t.value(), "ab\ncde");
+        assert_eq!(t.position(), (1, 3));
+        t.handle(k(KeyCode::Up));
+        assert_eq!(t.position(), (0, 2), "clamped to the shorter line");
+        t.handle(k(KeyCode::Down));
+        t.handle(k(KeyCode::Home));
+        t.handle(k(KeyCode::Backspace));
+        assert_eq!(t.value(), "abcde", "backspace at a line start joins lines");
     }
 }

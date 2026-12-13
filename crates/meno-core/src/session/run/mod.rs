@@ -139,12 +139,12 @@ impl Run {
         };
         match (step, endless) {
             (Step::Answer(_), true) => "Enter submit · Ctrl-G I don't know · Ctrl-F flag bad question · Esc end session",
-            (Step::Answer(_), false) => "Enter submit · Esc end",
-            (Step::Confidence(_), _) => "1 guessing · 2 fairly sure · 3 certain · Enter skip",
-            (Step::Feedback(_), true) => "Enter next · y/n override · x flag · Esc end session (a correct answer moves on by itself)",
-            (Step::Feedback(_), false) => "Enter next · y/n override your mark · x flag question",
-            (Step::Front, _) => "Space show answer · Esc end",
-            (Step::Back, _) => "1 again · 2 hard · 3 good · 4 easy · x flag · Esc end",
+            (Step::Answer(_), false) => "Enter submit (next blank in a fill-in) · ↑↓ or 1-9 pick an option · Esc end test",
+            (Step::Confidence(_), _) => "1 guessing · 2 fairly sure · 3 certain · Enter skip · Esc end test",
+            (Step::Feedback(_), true) => "Enter next · y/n override your mark · x flag question · Esc end session",
+            (Step::Feedback(_), false) => "Enter next · y/n override your mark · x flag question · Esc end test",
+            (Step::Front, _) => "Space show answer · Esc end session",
+            (Step::Back, _) => "1 again · 2 hard · 3 good · 4 easy · x flag question · Esc end session",
         }
         .into()
     }

@@ -17,6 +17,10 @@ use crate::{router, Guard, Inner, Shared};
 const DECK: &str = "Q: What is 2 + 2?\nA: 4\n\nQ: Capital of France?\nA: Paris\n";
 
 fn app_with(guard: Guard, mut cfg: Config, replies: &'static [&'static str]) -> (Router, Shared) {
+    // No real Tesseract in these tests; one a test names itself is kept.
+    if cfg.ocr.command == Config::default().ocr.command {
+        cfg.ocr.command = String::new();
+    }
     cfg.generation.count = 0;
     let llm = Arc::new(FakeLlm::ok(replies.iter().copied()));
     let inner = Inner::new(
@@ -35,7 +39,11 @@ fn app() -> Router {
             token: None,
             check_host: false,
         },
-        Config::default(),
+        {
+            let mut c = Config::default();
+            c.study.ask_confidence = true;
+            c
+        },
         &[],
     )
     .0
@@ -319,11 +327,22 @@ async fn questions_can_be_added_flagged_and_deleted() {
 }
 
 #[tokio::test]
-async fn export_downloads_the_deck_text() {
+async fn export_downloads_a_meno_archive_and_anki_text() {
     let app = app();
     let deck = import(&app).await;
-    let r = get(&app, &format!("{deck}/export")).await;
-    assert!(r.body.contains("Capital of France?"));
+    let r = get_raw(&app, &format!("{deck}/export")).await;
+    assert!(r.0.starts_with(b"PK"), "a .meno file is a zip");
+    assert!(r.1.contains(".meno"), "{}", r.1);
+    let archive = meno_core::archive::read(&r.0).unwrap();
+    assert_eq!(archive.summary().questions, 2);
+    assert!(archive.summary().progress);
+    let shared = get_raw(&app, &format!("{deck}/export?share=1")).await;
+    assert!(
+        !meno_core::archive::read(&shared.0)
+            .unwrap()
+            .summary()
+            .progress
+    );
     let anki = get(&app, &format!("{deck}/export?anki=1")).await;
     assert!(anki.body.contains('\t'));
 }
@@ -357,15 +376,23 @@ async fn settings_save_validates_and_never_shows_the_key() {
     );
     let page = get(&app, "/settings").await.body;
     assert!(page.contains("Server URL"));
-    let bad = post(&app, "/settings", "s0=ftp%3A%2F%2Fnope").await;
+    let at = |label: &str| {
+        meno_core::settings::all()
+            .iter()
+            .position(|s| s.label == label)
+            .unwrap_or_else(|| panic!("no setting called {label}"))
+    };
+    let (url, model) = (at("Server URL"), at("Model"));
+    let bad = post(&app, "/settings", &format!("s{url}=ftp%3A%2F%2Fnope")).await;
     assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(bad.body.contains("must start with http"));
-    let ok = post(
-        &app,
-        "/settings",
-        "s0=http%3A%2F%2Fhost%3A1%2Fv1&s1=m&s3=sk-secret-value&s9=3&s10=0.5",
-    )
-    .await;
+    let body = format!(
+        "s{url}=http%3A%2F%2Fhost%3A1%2Fv1&s{model}=m&s{}=sk-secret-value&s{}=3&s{}=0.5",
+        at("API key"),
+        at("Question quality bar"),
+        at("Duplicate threshold")
+    );
+    let ok = post(&app, "/settings", &body).await;
     assert_eq!(ok.status, StatusCode::SEE_OTHER, "{}", ok.body);
     let cfg = shared.with(|i| i.cfg.clone()).await;
     assert_eq!(cfg.llm.base_url, "http://host:1/v1");
@@ -375,7 +402,12 @@ async fn settings_save_validates_and_never_shows_the_key() {
         .body
         .contains("sk-secret-value"));
     // Saving again with the key field blank keeps it.
-    post(&app, "/settings", "s0=http%3A%2F%2Fhost%3A1%2Fv1").await;
+    post(
+        &app,
+        "/settings",
+        &format!("s{url}=http%3A%2F%2Fhost%3A1%2Fv1"),
+    )
+    .await;
     assert_eq!(
         shared.with(|i| i.cfg.llm.api_key.clone()).await,
         "sk-secret-value"
@@ -513,4 +545,677 @@ async fn a_null_origin_is_refused() {
         .body(Body::from("text=x"))
         .unwrap();
     assert_eq!(send(&app(), req).await.status, StatusCode::FORBIDDEN);
+}
+
+// ------------------------------------------------------------ notes and files
+
+/// The raw body of a response and its content-disposition.
+async fn get_raw(app: &Router, uri: &str) -> (Vec<u8>, String) {
+    let res = app
+        .clone()
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let disp = res
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .map(|v| v.to_str().unwrap().to_string())
+        .unwrap_or_default();
+    (
+        res.into_body().collect().await.unwrap().to_bytes().to_vec(),
+        disp,
+    )
+}
+
+fn multipart(uri: &str, fields: &[(&str, &str)], files: &[(&str, &str, &[u8])]) -> Request<Body> {
+    let boundary = "XBOUNDARYX";
+    let mut body: Vec<u8> = Vec::new();
+    for (k, v) in fields {
+        body.extend(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                .bytes(),
+        );
+    }
+    for (k, name, bytes) in files {
+        body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").bytes());
+        body.extend_from_slice(bytes);
+        body.extend(b"\r\n");
+    }
+    body.extend(format!("--{boundary}--\r\n").bytes());
+    Request::post(uri)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .unwrap()
+}
+
+const GEN: &str = r#"[{"type":"short","question":"What makes ATP?","answers":["Mitochondria"]}]"#;
+const PASS: &str = r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#;
+
+/// Wait until the background job has delivered its result.
+async fn settle(shared: &Shared, deck: i64, items: usize) {
+    for _ in 0..200 {
+        let n = shared
+            .with(move |i| i.store.items(deck).unwrap().len())
+            .await;
+        if n >= items {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the questions never arrived");
+}
+
+#[tokio::test]
+async fn a_deck_is_made_from_uploaded_notes_and_questions_are_written() {
+    let (app, shared) = app_with(
+        Guard {
+            token: None,
+            check_host: false,
+        },
+        Config::default(),
+        &[GEN, PASS],
+    );
+    let r = send(
+        &app,
+        multipart(
+            "/decks/new",
+            &[("name", "Cells")],
+            &[
+                ("notes", "cells.md", b"Mitochondria make ATP."),
+                ("notes", "x.exe", b"no"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let deck = shared.with(|i| i.store.decks().unwrap()[0].id).await;
+    assert_eq!(
+        r.location.as_deref(),
+        Some(format!("/decks/{deck}").as_str())
+    );
+    settle(&shared, deck, 1).await;
+    let page = get(&app, &format!("/decks/{deck}")).await.body;
+    assert!(page.contains("What makes ATP?"), "{page}");
+    assert!(
+        page.contains("Notes <span class=\"dim\">1</span>"),
+        "{page}"
+    );
+    let notes = get(&app, &format!("/decks/{deck}?tab=notes")).await.body;
+    assert!(
+        notes.contains("cells.md"),
+        "the notes tab lists its notes: {notes}"
+    );
+    assert!(!notes.contains("x.exe") && !page.contains("x.exe"));
+}
+
+#[tokio::test]
+async fn a_new_deck_with_unreadable_notes_is_not_kept() {
+    let app = app();
+    let r = send(
+        &app,
+        multipart(
+            "/decks/new",
+            &[("name", "Empty")],
+            &[("notes", "e.txt", b"  \n ")],
+        ),
+    )
+    .await;
+    assert_eq!(r.location.as_deref(), Some("/"));
+    let page = get(&app, "/").await.body;
+    assert!(page.contains("no text found"), "{page}");
+    assert!(!page.contains(">Empty<"), "no deck was made");
+    let none = send(&app, multipart("/decks/new", &[("name", "X")], &[])).await;
+    assert_eq!(none.location.as_deref(), Some("/"));
+}
+
+#[tokio::test]
+async fn notes_are_added_to_an_existing_deck_and_deleted_keeping_questions() {
+    let (app, shared) = app_with(
+        Guard {
+            token: None,
+            check_host: false,
+        },
+        Config::default(),
+        &[],
+    );
+    let deck = import(&app).await;
+    let id: i64 = deck.rsplit('/').next().unwrap().parse().unwrap();
+    send(
+        &app,
+        multipart(
+            &format!("{deck}/notes"),
+            &[],
+            &[("notes", "a.txt", b"alpha")],
+        ),
+    )
+    .await;
+    let note = shared.with(move |i| i.store.notes(id).unwrap()[0].id).await;
+    assert!(
+        !get(&app, &deck).await.body.contains("a.txt"),
+        "notes are on their own tab"
+    );
+    assert!(get(&app, &format!("{deck}?tab=notes"))
+        .await
+        .body
+        .contains("a.txt"));
+    post(&app, &format!("/notes/{note}/delete"), "").await;
+    assert!(
+        shared
+            .with(move |i| i.store.notes(id).unwrap().is_empty())
+            .await
+    );
+    assert_eq!(
+        shared.with(move |i| i.store.items(id).unwrap().len()).await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn an_image_is_shown_for_checking_before_it_is_kept() {
+    let mut cfg = Config::default();
+    cfg.llm.vision_model = "llava".into();
+    let (app, shared) = app_with(
+        Guard {
+            token: None,
+            check_host: false,
+        },
+        cfg,
+        &["The nucleus holds DNA.", GEN, PASS],
+    );
+    let r = send(
+        &app,
+        multipart(
+            "/decks/new",
+            &[("name", "Slides")],
+            &[("notes", "s.png", &png(1, 1))],
+        ),
+    )
+    .await;
+    assert_eq!(r.location.as_deref(), Some("/notes/review"));
+    let page = get(&app, "/notes/review").await.body;
+    assert!(page.contains("The nucleus holds DNA."), "{page}");
+    let deck = shared.with(|i| i.store.decks().unwrap()[0].id).await;
+    assert!(
+        shared
+            .with(move |i| i.store.notes(deck).unwrap().is_empty())
+            .await
+    );
+    let done = post(&app, "/notes/review", "keep=0").await;
+    assert_eq!(
+        done.location.as_deref(),
+        Some(format!("/decks/{deck}").as_str())
+    );
+    assert_eq!(
+        shared
+            .with(move |i| i.store.notes(deck).unwrap().len())
+            .await,
+        1
+    );
+    settle(&shared, deck, 1).await;
+}
+
+#[tokio::test]
+async fn an_uploaded_meno_file_imports_and_a_name_clash_asks_what_to_do() {
+    let app = app();
+    let deck = import(&app).await;
+    let (bytes, _) = get_raw(&app, &format!("{deck}/export")).await;
+    let r = send(
+        &app,
+        multipart("/decks/import/file", &[], &[("file", "d.meno", &bytes)]),
+    )
+    .await;
+    assert_eq!(
+        r.location.as_deref(),
+        Some("/decks/import/clash"),
+        "the name is taken"
+    );
+    let page = get(&app, "/decks/import/clash").await.body;
+    assert!(page.contains("already exists"), "{page}");
+    let done = post(&app, "/decks/import/clash", "choice=new").await;
+    let new = done.location.unwrap();
+    assert_ne!(new, deck);
+    assert!(get(&app, &new).await.body.contains("(2)"));
+    // Nothing pending any more.
+    assert_eq!(
+        get(&app, "/decks/import/clash").await.location.as_deref(),
+        Some("/")
+    );
+
+    let r = send(
+        &app,
+        multipart("/decks/import/file", &[], &[("file", "d.meno", &bytes)]),
+    )
+    .await;
+    assert_eq!(r.location.as_deref(), Some("/decks/import/clash"));
+    post(&app, "/decks/import/clash", "choice=replace").await;
+    let library = get(&app, "/").await.body;
+    assert!(library.matches("/decks/").count() >= 2);
+}
+
+#[tokio::test]
+async fn a_text_deck_can_be_uploaded_and_a_bad_file_is_refused() {
+    let app = app();
+    let r = send(
+        &app,
+        multipart(
+            "/decks/import/file",
+            &[("name", "Geo")],
+            &[("file", "g.txt", DECK.as_bytes())],
+        ),
+    )
+    .await;
+    assert!(r.location.unwrap().starts_with("/decks/"));
+    let bad = send(
+        &app,
+        multipart("/decks/import/file", &[], &[("file", "x.meno", b"junk")]),
+    )
+    .await;
+    assert_eq!(bad.location.as_deref(), Some("/"));
+    assert!(get(&app, "/")
+        .await
+        .body
+        .contains("Could not read that deck"));
+}
+
+/// A real, tiny PNG: images are decoded before they are sent to the model.
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    image::DynamicImage::new_rgb8(w, h)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+// ------------------------------------------------------------ OCR languages
+
+/// A stand-in `tesseract` that has English, French and Spanish.
+fn fake_tesseract(tag: &str) -> (std::path::PathBuf, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("meno-web-tess-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("tesseract");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho 'List of available languages in \"/x\" (4):'\necho eng\necho fra\necho osd\necho spa\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cmd = script.to_string_lossy().to_string();
+    (dir, cmd)
+}
+
+fn open_guard() -> Guard {
+    Guard {
+        token: None,
+        check_host: false,
+    }
+}
+
+fn languages_index() -> usize {
+    meno_core::settings::all()
+        .iter()
+        .position(|s| s.label == "OCR languages")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ocr_languages_are_check_boxes_named_in_words() {
+    let (dir, cmd) = fake_tesseract("boxes");
+    let mut cfg = Config::default();
+    cfg.ocr.command = cmd;
+    cfg.ocr.languages = "spa+eng".into();
+    let (app, _) = app_with(open_guard(), cfg, &[]);
+    let n = languages_index();
+    let page = get(&app, "/settings").await.body;
+    let box_for = |code: &str, name: &str, on: bool| {
+        format!(
+            r#"<input type="checkbox" name="s{n}" value="{code}" {}> {name}</label>"#,
+            if on { "checked" } else { "" }
+        )
+    };
+    assert!(page.contains(&box_for("spa", "Spanish", true)), "{page}");
+    assert!(page.contains(&box_for("eng", "English", true)));
+    assert!(page.contains(&box_for("fra", "French", false)));
+    assert!(!page.contains("osd"), "orientation data is not a language");
+    assert!(
+        page.contains(&format!(r#"<input type="hidden" name="s{n}" value="">"#)),
+        "the empty field marks the form as carrying the languages"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn ticked_languages_are_saved_english_last_and_none_is_refused() {
+    let (dir, cmd) = fake_tesseract("save");
+    let mut cfg = Config::default();
+    cfg.ocr.command = cmd;
+    let (app, shared) = app_with(open_guard(), cfg, &[]);
+    let n = languages_index();
+
+    let ok = post(&app, "/settings", &format!("s{n}=&s{n}=eng&s{n}=spa")).await;
+    assert_eq!(ok.status, StatusCode::SEE_OTHER, "{}", ok.body);
+    assert_eq!(
+        shared.with(|i| i.cfg.ocr.languages.clone()).await,
+        "spa+eng"
+    );
+
+    let none = post(&app, "/settings", &format!("s{n}=")).await;
+    assert_eq!(none.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(none.body.contains("choose at least one language"));
+    assert_eq!(
+        shared.with(|i| i.cfg.ocr.languages.clone()).await,
+        "spa+eng",
+        "a refused save changes nothing"
+    );
+
+    // A form without the field (other settings only) leaves it alone.
+    post(&app, "/settings", "s8=0.9").await;
+    assert_eq!(
+        shared.with(|i| i.cfg.ocr.languages.clone()).await,
+        "spa+eng"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn without_tesseract_the_page_says_why_and_the_value_is_kept() {
+    let mut cfg = Config::default();
+    cfg.ocr.command = "definitely-not-a-tesseract".into();
+    cfg.ocr.languages = "spa+eng".into();
+    let (app, shared) = app_with(open_guard(), cfg, &[]);
+    let n = languages_index();
+    let page = get(&app, "/settings").await.body;
+    assert!(page.contains("Cannot list the choices"), "{page}");
+    assert!(page.contains("Tesseract is not installed"));
+    assert!(page.contains("Spanish, English"), "says what is set now");
+    assert!(
+        !page.contains(&format!(r#"name="s{n}""#)),
+        "no boxes, so saving the form cannot wipe the value"
+    );
+    // Saving the rest of the form keeps it.
+    let ok = post(&app, "/settings", "s8=0.9").await;
+    assert_eq!(ok.status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        shared.with(|i| i.cfg.ocr.languages.clone()).await,
+        "spa+eng"
+    );
+}
+
+// ------------------------------------------------ deck tabs and regenerate
+
+/// A deck of three questions (the second flagged) and one note.
+async fn deck_with_notes(replies: &'static [&'static str]) -> (Router, Shared, i64) {
+    let (app, shared) = app_with(open_guard(), Config::default(), replies);
+    let id = shared
+        .with(|i| {
+            let d = meno_core::format::parse_deck(
+                "# Deck: Bio\n\nQ: First old?\nA: a\n\nQ: Second kept?\nA: b\n\nQ: Third old?\nA: c\n",
+            )
+            .unwrap();
+            let deck = i.store.import_deck(&d).unwrap();
+            i.store
+                .add_note(deck, "cells.md", "Mitochondria make ATP.", &["Mitochondria make ATP.".into()])
+                .unwrap();
+            let second = i.store.items(deck).unwrap()[1].id;
+            i.store.set_flagged(second, true).unwrap();
+            deck
+        })
+        .await;
+    (app, shared, id)
+}
+
+async fn questions(shared: &Shared, deck: i64) -> Vec<String> {
+    shared
+        .with(move |i| {
+            i.store
+                .items(deck)
+                .unwrap()
+                .into_iter()
+                .map(|q| q.draft.prompt)
+                .collect()
+        })
+        .await
+}
+
+#[tokio::test]
+async fn a_deck_has_questions_and_notes_tabs() {
+    let (app, _, id) = deck_with_notes(&[]).await;
+    let q = get(&app, &format!("/decks/{id}")).await.body;
+    assert!(q.contains(r#"<nav class="tabs""#), "{q}");
+    assert!(q.contains(r#"class="tab on" href="/decks/1" aria-current="page">Questions"#));
+    assert!(q.contains(r#"href="/decks/1?tab=notes">Notes <span class="dim">1</span>"#));
+    assert!(
+        q.contains("First old?") && !q.contains("cells.md"),
+        "questions only: {q}"
+    );
+    assert!(q.contains("Add questions"));
+
+    let n = get(&app, &format!("/decks/{id}?tab=notes")).await.body;
+    assert!(n.contains(r#"class="tab on" href="/decks/1?tab=notes" aria-current="page">Notes"#));
+    assert!(
+        n.contains("cells.md") && !n.contains("First old?"),
+        "notes only: {n}"
+    );
+    assert!(n.contains("Upload notes"));
+    assert!(
+        n.contains(r#"type="file" name="notes" multiple"#),
+        "several files at once: {n}"
+    );
+}
+
+#[tokio::test]
+async fn several_notes_files_are_uploaded_at_once_and_you_land_on_the_notes_tab() {
+    let (app, shared, id) = deck_with_notes(&[]).await;
+    let r = send(
+        &app,
+        multipart(
+            &format!("/decks/{id}/notes"),
+            &[],
+            &[
+                ("notes", "one.txt", b"alpha one"),
+                ("notes", "two.md", b"beta two"),
+                ("notes", "three.txt", b"gamma three"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(
+        r.location.as_deref(),
+        Some(format!("/decks/{id}?tab=notes").as_str())
+    );
+    let names: Vec<String> = shared
+        .with(move |i| {
+            i.store
+                .notes(id)
+                .unwrap()
+                .into_iter()
+                .map(|n| n.filename)
+                .collect()
+        })
+        .await;
+    assert_eq!(names.len(), 4, "{names:?}");
+    for n in ["one.txt", "two.md", "three.txt", "cells.md"] {
+        assert!(names.iter().any(|x| x == n), "{n} in {names:?}");
+    }
+    let tab = get(&app, &format!("/decks/{id}?tab=notes")).await.body;
+    assert!(
+        tab.contains("Notes (4)") && tab.contains("three.txt"),
+        "{tab}"
+    );
+    // Deleting a note comes back to the Notes tab too.
+    let note = shared.with(move |i| i.store.notes(id).unwrap()[0].id).await;
+    let gone = post(&app, &format!("/notes/{note}/delete"), "").await;
+    assert_eq!(
+        gone.location.as_deref(),
+        Some(format!("/decks/{id}?tab=notes").as_str())
+    );
+}
+
+#[tokio::test]
+async fn the_regenerate_button_asks_first_and_says_what_goes_and_what_stays() {
+    let (app, _, id) = deck_with_notes(&[]).await;
+    let page = get(&app, &format!("/decks/{id}")).await.body;
+    assert!(
+        page.contains(&format!(r#"action="/decks/{id}/regenerate""#))
+            && page.contains(">Rebuild questions</button>"),
+        "{page}"
+    );
+    assert!(
+        page.contains("Replace 2 questions with 20 new ones written from your 1 note? Their study history is lost. The flagged question stays."),
+        "{page}"
+    );
+    // Also reachable from the Notes tab, where notes are added.
+    assert!(get(&app, &format!("/decks/{id}?tab=notes"))
+        .await
+        .body
+        .contains(">Rebuild questions</button>"));
+}
+
+#[tokio::test]
+async fn regenerate_replaces_the_unflagged_questions_once_the_new_ones_arrive() {
+    let (app, shared, id) = deck_with_notes(&[GEN, PASS]).await;
+    let r = post(&app, &format!("/decks/{id}/regenerate"), "").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        questions(&shared, id).await.len(),
+        3,
+        "nothing is deleted while waiting"
+    );
+    settle_regen(&shared, id).await;
+    let now = questions(&shared, id).await;
+    assert_eq!(now.len(), 2, "{now:?}");
+    assert!(
+        now.iter().any(|q| q.contains("Second kept")),
+        "the flagged one stays"
+    );
+    assert!(
+        now.iter().any(|q| q.contains("What makes ATP")),
+        "the new one is in"
+    );
+    assert!(!now.iter().any(|q| q.contains("old?")));
+    let page = get(&app, &format!("/decks/{id}")).await.body;
+    assert!(page.contains("2 questions replaced with 1 new"), "{page}");
+}
+
+/// Wait for the background job and apply its reply, the way a page load does.
+async fn settle_regen(shared: &Shared, _deck: i64) {
+    for _ in 0..200 {
+        let done = shared
+            .with(move |i| {
+                i.pump();
+                i.running_jobs() == 0
+            })
+            .await;
+        if done {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_regeneration_that_fails_changes_nothing() {
+    let (app, shared, id) = deck_with_notes(&[]).await; // the model has nothing to say
+    post(&app, &format!("/decks/{id}/regenerate"), "").await;
+    for _ in 0..40 {
+        let idle = shared
+            .with(|i| {
+                i.pump();
+                i.running_jobs() == 0
+            })
+            .await;
+        if idle {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(questions(&shared, id).await.len(), 3);
+    let page = get(&app, &format!("/decks/{id}")).await.body;
+    assert!(page.contains("your deck is unchanged"), "{page}");
+}
+
+#[tokio::test]
+async fn regenerate_without_notes_is_disabled_and_refused() {
+    let app_and = app_with(open_guard(), Config::default(), &[]);
+    let (app, shared) = app_and;
+    let deck = import(&app).await;
+    let id: i64 = deck.rsplit('/').next().unwrap().parse().unwrap();
+    let page = get(&app, &deck).await.body;
+    assert!(page.contains("<button disabled"), "{page}");
+    let r = post(&app, &format!("/decks/{id}/regenerate"), "").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert!(get(&app, &deck).await.body.contains("has no notes"));
+    assert_eq!(
+        shared.with(move |i| i.store.items(id).unwrap().len()).await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn the_library_has_a_study_button_that_starts_endless() {
+    let app = app();
+    let deck = import(&app).await;
+    let page = get(&app, "/").await.body;
+    assert!(
+        page.contains(&format!(r#"action="{deck}/study""#)),
+        "{page}"
+    );
+    assert!(page.contains(r#"name="mode" value="endless""#));
+    assert!(page.contains("Ready to study"));
+    let r = post(&app, &format!("{deck}/study"), "mode=endless&tag=").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert!(r.location.unwrap().starts_with("/run/"));
+}
+
+#[tokio::test]
+async fn a_question_can_be_edited_and_a_bad_edit_changes_nothing() {
+    let app = app();
+    let deck = import(&app).await;
+    let page = get(&app, &deck).await.body;
+    let id = page
+        .split("/items/")
+        .nth(1)
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .to_string();
+    let form_page = get(&app, &format!("/items/{id}/edit")).await.body;
+    assert!(form_page.contains("What is 2 + 2?"), "{form_page}");
+    let r = post(
+        &app,
+        &format!("/items/{id}/edit"),
+        &format!("text={}", enc("Q: Capital of Spain?\nA: Madrid\n")),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let after = get(&app, &deck).await.body;
+    assert!(after.contains("Capital of Spain?") && !after.contains("What is 2 + 2?"));
+    let two = post(
+        &app,
+        &format!("/items/{id}/edit"),
+        &format!("text={}", enc("Q: a?\nA: b\n\nQ: c?\nA: d\n")),
+    )
+    .await;
+    assert_eq!(two.status, StatusCode::SEE_OTHER);
+    assert!(get(&app, &deck).await.body.contains("Capital of Spain?"));
+}
+
+#[tokio::test]
+async fn an_unreachable_model_shows_a_banner_on_the_library() {
+    let mut cfg = Config::default();
+    cfg.llm.base_url = "http://127.0.0.1:1/v1".into();
+    cfg.llm.timeout_secs = 1;
+    let (app, shared) = app_with(open_guard(), cfg, &[]);
+    shared.with(|i| i.test_connection()).await;
+    for _ in 0..50 {
+        if get(&app, "/").await.body.contains("Open settings") {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("no banner");
 }

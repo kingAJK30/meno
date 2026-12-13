@@ -13,7 +13,8 @@ RUN cargo build --release -p meno-web
 
 FROM debian:bookworm-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates tesseract-ocr tesseract-ocr-spa tesseract-ocr-fra \
+       tesseract-ocr-deu tesseract-ocr-por tesseract-ocr-ita \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --create-home --home-dir /data meno
 COPY --from=build /src/target/release/meno-web /usr/local/bin/meno-web

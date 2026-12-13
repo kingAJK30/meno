@@ -8,6 +8,7 @@ mod generation;
 mod job_events;
 mod library;
 mod modals;
+mod notes;
 mod prefs;
 mod results;
 
@@ -29,7 +30,7 @@ use crate::events::Event;
 use crate::settings::SettingsView;
 use meno_core::session::jobs::{Jobs, LlmFactory};
 
-pub use deck::{DeckView, ItemRow};
+pub use deck::{DeckView, ItemRow, Pane};
 pub use library::Library;
 pub use meno_core::session::run::{
     Active, AnswerState, Explanation, Feedback, Mark, Phase, Run, RunKind, Step,
@@ -78,6 +79,9 @@ pub struct App {
     pub spinner: usize,
     /// Where the file picker opens: the folder of the last import, else the working directory.
     pub import_dir: PathBuf,
+    /// Set when the AI model cannot be reached or lacks the chosen model; shown
+    /// on the library until a connection test succeeds.
+    pub model_problem: Option<String>,
     jobs: Jobs,
     factory: LlmFactory,
     derived: Derived,
@@ -103,6 +107,7 @@ impl App {
             quit: false,
             spinner: 0,
             import_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            model_problem: None,
             jobs,
             factory,
             derived,
@@ -110,6 +115,11 @@ impl App {
         };
         app.show_library(0)?;
         Ok(app)
+    }
+
+    /// Check the AI model in the background; a problem is shown on the library.
+    pub fn check_connection(&mut self) {
+        self.jobs.test_connection(self.cfg.llm.clone());
     }
 
     /// Background jobs started whose reply has not been handled yet.
@@ -207,7 +217,7 @@ impl App {
         }
         match &self.screen {
             Screen::Library(_) => library::hint(),
-            Screen::Deck(_) => deck::hint(),
+            Screen::Deck(dv) => deck::hint(dv),
             Screen::Run(r) => r.hint(),
             Screen::Results(_) => results::hint(),
             Screen::Settings(sv) => prefs::hint(sv),

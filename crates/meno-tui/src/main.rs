@@ -1,4 +1,5 @@
 mod app;
+mod cli;
 mod events;
 mod files;
 mod picker;
@@ -38,28 +39,74 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Import a deck file (.txt in the Meno format, .csv or .tsv) without opening the TUI.
+    /// Make a deck from your notes: the model writes the questions.
+    New {
+        /// Name of the new deck.
+        name: String,
+        /// Note files, or folders of them (md, txt, pdf, docx, html, epub, png, jpg).
+        #[arg(required = true)]
+        notes: Vec<PathBuf>,
+        /// How many questions to write (default: the first-batch setting).
+        #[arg(short = 'n', long)]
+        count: Option<usize>,
+    },
+    /// Add, list or remove a deck's notes.
+    Notes {
+        #[command(subcommand)]
+        action: NotesCmd,
+    },
+    /// Write more questions for a deck (from its notes, if it has any).
+    Generate {
+        deck: String,
+        /// How many questions (default: the questions-per-test setting, or 5).
+        #[arg(short = 'n', long)]
+        count: Option<usize>,
+    },
+    /// Import a deck file: a .meno archive, or the older .txt, .csv or .tsv.
     Import {
         file: PathBuf,
-        /// Deck name (defaults to the name in the file, or the file name).
+        /// Deck name for a text file (defaults to the name in the file, or the file name).
         #[arg(long)]
         name: Option<String>,
+        /// If a deck of that name exists, replace it.
+        #[arg(long, conflicts_with = "new")]
+        replace: bool,
+        /// If a deck of that name exists, import beside it under a new name.
+        #[arg(long)]
+        new: bool,
     },
-    /// Export a deck to a deck text file.
+    /// Export a deck to a .meno file.
     Export {
         /// Deck name.
         deck: String,
-        /// Output file (defaults to "<deck>.txt").
+        /// Output file (defaults to "<deck>.meno").
         #[arg(short, long)]
         output: Option<PathBuf>,
-        /// Write an Anki-importable tab-separated file instead of the Meno format.
+        /// Leave out your review history, for sharing the deck.
         #[arg(long)]
+        no_progress: bool,
+        /// Write an Anki-importable tab-separated file instead.
+        #[arg(long, conflicts_with = "no_progress")]
         anki: bool,
     },
     /// List decks.
     List,
     /// Print the config and database locations.
     Paths,
+}
+
+#[derive(Subcommand)]
+enum NotesCmd {
+    /// Add note files or folders to a deck.
+    Add {
+        deck: String,
+        #[arg(required = true)]
+        notes: Vec<PathBuf>,
+    },
+    /// List a deck's notes.
+    List { deck: String },
+    /// Remove a note by file name; its questions are kept.
+    Remove { deck: String, filename: String },
 }
 
 fn main() -> Result<()> {
@@ -87,28 +134,27 @@ fn main() -> Result<()> {
         Store::open(&db_path).with_context(|| format!("opening {}", db_path.display()))?;
 
     match cli.command {
-        Some(Cmd::Import { file, name }) => {
-            let (_, name, n) = files::import_file(&mut store, &file, name.as_deref())?;
-            println!("Imported \"{name}\": {n} questions");
-            Ok(())
+        Some(Cmd::Import {
+            file,
+            name,
+            replace,
+            new,
+        }) => cli::import(&mut store, &file, name.as_deref(), replace, new),
+        Some(Cmd::Export {
+            deck,
+            output,
+            no_progress,
+            anki,
+        }) => cli::export(&store, &deck, output, no_progress, anki),
+        Some(Cmd::New { name, notes, count }) => {
+            cli::new_deck(&mut store, &cfg, &name, &notes, count)
         }
-        Some(Cmd::Export { deck, output, anki }) => {
-            let d = store
-                .decks()?
-                .into_iter()
-                .find(|d| d.name == deck)
-                .ok_or_else(|| anyhow!("no deck named \"{deck}\""))?;
-            let out = output.unwrap_or_else(|| {
-                PathBuf::from(format!("{}.txt", d.name.replace(['/', ' '], "_")))
-            });
-            let n = if anki {
-                files::export_anki_file(&store, d.id, &out)?
-            } else {
-                files::export_file(&store, d.id, &out)?
-            };
-            println!("Exported {n} questions to {}", out.display());
-            Ok(())
-        }
+        Some(Cmd::Notes { action }) => match action {
+            NotesCmd::Add { deck, notes } => cli::notes_add(&mut store, &cfg, &deck, &notes),
+            NotesCmd::List { deck } => cli::notes_list(&store, &deck),
+            NotesCmd::Remove { deck, filename } => cli::notes_remove(&mut store, &deck, &filename),
+        },
+        Some(Cmd::Generate { deck, count }) => cli::generate(&mut store, &cfg, &deck, count),
         Some(Cmd::List) => {
             for d in store.decks()? {
                 println!("{}\t{} questions", d.name, d.item_count);
@@ -129,6 +175,7 @@ fn run_tui(store: Store, cfg: Config, config_path: PathBuf) -> Result<()> {
         })
     };
     let mut app = App::new(store, cfg, Some(config_path), jobs, default_factory())?;
+    app.check_connection();
 
     // Terminal input on its own thread, merged with job results on one channel.
     std::thread::spawn(move || loop {

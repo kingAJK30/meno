@@ -31,7 +31,9 @@ pub struct TestApp {
 /// Config with generation off, which is what most scenarios want.
 pub fn quiet() -> Config {
     let mut c = Config::default();
+    c.ocr.command = String::new(); // no real Tesseract in scenario tests
     c.generation.count = 0;
+    c.study.ask_confidence = true;
     c
 }
 
@@ -96,7 +98,18 @@ impl TestApp {
         }
     }
 
+    /// Enter. On the library it opens the deck (as `o`), so scenarios that
+    /// predate Enter-starts-studying keep their meaning; use `press_enter`
+    /// for the real key there.
     pub fn enter(&mut self) {
+        if matches!(self.app.screen, crate::app::Screen::Library(_)) && self.app.modal.is_none() {
+            self.key('o');
+        } else {
+            self.code(KeyCode::Enter);
+        }
+    }
+
+    pub fn press_enter(&mut self) {
         self.code(KeyCode::Enter);
     }
 

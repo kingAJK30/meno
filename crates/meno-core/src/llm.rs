@@ -28,6 +28,8 @@ pub enum Role {
 pub struct Message {
     pub role: Role,
     pub content: String,
+    /// Images sent with the message, as `data:` URLs. Needs a vision model.
+    pub images: Vec<String>,
 }
 
 impl Message {
@@ -35,12 +37,23 @@ impl Message {
         Self {
             role: Role::System,
             content: s.into(),
+            images: Vec::new(),
         }
     }
     pub fn user(s: impl Into<String>) -> Self {
         Self {
             role: Role::User,
             content: s.into(),
+            images: Vec::new(),
+        }
+    }
+
+    /// A user message carrying images (as `data:` URLs) beside its text.
+    pub fn user_with_images(s: impl Into<String>, images: Vec<String>) -> Self {
+        Self {
+            role: Role::User,
+            content: s.into(),
+            images,
         }
     }
 }
@@ -117,7 +130,7 @@ impl Llm for OpenAiClient {
             "stream": false,
             "messages": messages.iter().map(|m| serde_json::json!({
                 "role": match m.role { Role::System => "system", Role::User => "user" },
-                "content": m.content,
+                "content": wire_content(m),
             })).collect::<Vec<_>>(),
         });
         let mut body = body;
@@ -172,6 +185,20 @@ impl Llm for OpenAiClient {
         }
         Ok(content)
     }
+}
+
+/// A message's `content` field: plain text, or text plus image parts when it has images.
+fn wire_content(m: &Message) -> serde_json::Value {
+    if m.images.is_empty() {
+        return m.content.clone().into();
+    }
+    let mut parts = vec![serde_json::json!({ "type": "text", "text": m.content })];
+    parts.extend(
+        m.images
+            .iter()
+            .map(|url| serde_json::json!({ "type": "image_url", "image_url": { "url": url } })),
+    );
+    parts.into()
 }
 
 /// Remove `<think>…</think>` blocks that reasoning models sometimes put in

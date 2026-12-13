@@ -3,15 +3,16 @@
 
 use meno_core::input::KeyEvent;
 
-use super::modals::Purpose;
-use super::{App, Derived, Modal, Screen};
+use super::{App, Derived, Screen};
 use crate::settings::{self, SettingsView};
 
 pub fn hint(sv: &SettingsView) -> String {
-    if sv.editing.is_some() {
+    if sv.picking.is_some() {
+        "↑↓ move · Space tick · Enter done · Esc cancel".into()
+    } else if sv.editing.is_some() {
         "Enter apply · Esc cancel".into()
     } else {
-        "↑↓ select · Enter edit · s save · t test connection · Esc back".into()
+        "↑↓ select · Enter change · t test connection · Esc back".into()
     }
 }
 
@@ -28,17 +29,10 @@ impl App {
             settings::Action::None => {}
             settings::Action::Error(e) => self.set_error(e),
             settings::Action::Back => {
-                if sv.dirty {
-                    self.modal = Some(Modal::Confirm {
-                        text: "Discard unsaved settings? (y/n)".into(),
-                        purpose: Purpose::DiscardSettings,
-                    });
-                } else {
-                    let r = self.show_library(0);
-                    self.report(r);
-                }
+                let r = self.show_library(0);
+                self.report(r);
             }
-            settings::Action::Save => {
+            settings::Action::Applied | settings::Action::Save => {
                 let draft = sv.draft.clone();
                 self.apply_settings(draft);
             }
@@ -65,13 +59,8 @@ impl App {
         }
         self.derived = Derived::from(&draft, &self.factory);
         self.cfg = draft;
-        if let Screen::Settings(sv) = &mut self.screen {
-            sv.dirty = false;
-        }
         if managed {
-            self.set_status(
-                "Applied for this session only: config.toml is a symlink (managed by Nix?). Edit your Nix configuration to make it permanent.",
-            );
+            self.set_status("Changed for this session; your config is managed by Nix");
         } else {
             self.set_status("Settings saved");
         }

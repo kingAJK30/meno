@@ -20,6 +20,10 @@ nix flake check                                         # also builds and tests 
 cargo test -p meno-core --test live_llm -- --ignored --nocapture
 ```
 
+The dev shell includes Tesseract (English and Spanish) so the one test that runs the real engine does not skip; without it that test says so and passes. `MENO_TRACE_INGEST=1` shows where reading notes spends its time.
+
+The note extractors are tested with small files built in the tests, and the archive with round trips. There is no PDF fixture: the PDF reader is a library, and the tests check that a broken one is an error and not a crash.
+
 The suite runs without a model: the model sits behind a trait with a scripted fake, time is an input to the study session, and the app is driven through the same key presses a person would use, against an in-memory store. Live tests cover what a fake cannot judge (what a real model does with the prompts); they honour `MENO_BASE_URL` and `MENO_MODEL`.
 
 ## Making a change
@@ -32,9 +36,11 @@ The suite runs without a model: the model sits behind a trait with a scripted fa
 
 | To change… | Start in |
 |---|---|
-| The deck file format | `crates/meno-core/src/format.rs` |
+| The `.meno` archive and importing deck files | `crates/meno-core/src/{archive,deckfile}.rs` |
+| The older text deck format | `crates/meno-core/src/format.rs` |
+| Reading notes (extractors, chunking) and storing them | `crates/meno-core/src/{ingest,notes}.rs` |
 | Scheduling, grading, the endless engine | `crates/meno-core/src/{schedule,grade,endless}.rs` |
-| Question generation and the quality gate | `crates/meno-core/src/generate.rs` |
+| Question generation and the quality gate | `crates/meno-core/src/generate.rs`; requests and background jobs in `session/jobs.rs` |
 | TeX rendering | `crates/meno-core/src/tex/` |
 | What happens during a test, deck or endless session | `crates/meno-core/src/session/run/` |
 | A terminal screen | `crates/meno-tui/src/app/<screen>.rs` and `crates/meno-tui/src/ui/<screen>.rs` |

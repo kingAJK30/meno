@@ -47,6 +47,7 @@ fn generates_verified_questions_from_a_deck() {
         existing: &deck.items,
         misses: &misses,
         count: 3,
+        notes: &[],
     };
     let report = generate(&client(), &req, &GenerationConfig::default()).unwrap();
     println!("accepted:");

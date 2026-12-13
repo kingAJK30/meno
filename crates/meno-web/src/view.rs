@@ -4,9 +4,13 @@
 use std::fmt::Write;
 
 use meno_core::config::Config;
+use meno_core::deckfile::Summary;
 use meno_core::endless::Improvement;
 use meno_core::grade::Given;
+use meno_core::ingest::Extracted;
 use meno_core::model::{ItemDraft, Kind};
+use meno_core::notes::NoteInfo;
+use meno_core::session::jobs::Regeneration;
 use meno_core::session::run::{Explanation, Feedback, Mark, Phase, Run, RunKind, Step};
 use meno_core::settings;
 use meno_core::stats::Stats;
@@ -114,36 +118,55 @@ pub fn not_found() -> String {
 
 // ------------------------------------------------------------------ library
 
-pub fn library(decks: &[(DeckSummary, DeckProgress)], notice: Option<Notice>) -> String {
+pub fn library(
+    decks: &[(DeckSummary, DeckProgress)],
+    notice: Option<Notice>,
+    problem: Option<&str>,
+) -> String {
     let mut b = String::from("<h1>Library</h1>");
+    if let Some(p) = problem {
+        let _ = write!(
+            b,
+            r#"<p class="warn">{} <a href="/settings">Open settings</a></p>"#,
+            esc(p)
+        );
+    }
     if decks.is_empty() {
-        b.push_str(r#"<p class="dim">No decks yet. Import one below.</p>"#);
+        b.push_str(r#"<p class="dim">No decks yet. Make one from your notes below.</p>"#);
     } else {
-        b.push_str("<table><tr><th>Deck</th><th class=\"num\">Questions</th><th class=\"num\">New</th><th class=\"num\">Due</th></tr>");
+        b.push_str("<table>");
         for (d, p) in decks {
             let _ = write!(
                 b,
-                r#"<tr><td><a href="/decks/{}">{}</a></td><td class="num">{}</td><td class="num">{}</td><td class="num">{}</td></tr>"#,
-                d.id,
-                esc(&d.name),
-                p.total,
-                p.new,
-                p.due
+                r#"<tr><td><a href="/decks/{id}">{name}</a><div class="dim">{status}</div></td><td style="text-align:right"><form class="inline" method="post" action="/decks/{id}/study"><input type="hidden" name="mode" value="endless"><button class="primary"{off}>▶ Study</button></form></td></tr>"#,
+                id = d.id,
+                name = esc(&d.name),
+                status = if p.total == 0 {
+                    "Add notes to begin".to_string()
+                } else if p.due > 0 {
+                    format!("{} to review", p.due)
+                } else {
+                    "Ready to study".to_string()
+                },
+                off = if p.total == 0 { " disabled" } else { "" },
             );
         }
         b.push_str("</table>");
         if decks.iter().any(|(_, p)| p.due + p.new > 0) {
-            b.push_str(r#"<form method="post" action="/study/cards" class="row"><button class="primary">Flashcards: everything due</button></form>"#);
+            b.push_str(r#"<form method="post" action="/study/cards" class="row"><button>Flashcards: everything due</button></form>"#);
         }
     }
+    b.push_str(NEW_DECK);
     b.push_str(
-        r#"<h2>Import a deck</h2><form method="post" action="/decks/import" class="card">
-<p class="dim">Choose a file (.txt in the Meno format, .csv or .tsv) or paste its text.</p>
-<div class="row"><input type="file" id="file" accept=".txt,.csv,.tsv,text/plain"></div>
+        r#"<details><summary class="dim">Import a deck</summary>
+<form method="post" action="/decks/import/file" enctype="multipart/form-data" class="card">
+<p class="dim">Choose a <code>.meno</code> file, or an older <code>.txt</code>, <code>.csv</code> or <code>.tsv</code> deck.</p>
+<div class="row"><input type="file" name="file" accept=".meno,.txt,.csv,.tsv" required><input type="text" name="name" placeholder="Deck name (optional, text files)" style="flex:1"><button class="primary">Import</button></div></form>
+<details><summary class="dim">Or paste deck text</summary><form method="post" action="/decks/import" class="card">
+<p class="dim">The older text format, or CSV/TSV.</p>
 <textarea name="text" id="text" placeholder="Q: What is 2 + 2?&#10;A: 4" required></textarea>
 <div class="row"><select name="format" id="format" style="width:auto"><option value="deck">Meno deck</option><option value="csv">CSV</option><option value="tsv">TSV</option></select>
-<input type="text" name="name" id="name" placeholder="Deck name (optional)" style="flex:1"><button class="primary">Import</button></div></form>
-<script>document.getElementById('file').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;document.getElementById('text').value=await f.text();const x=f.name.split('.').pop().toLowerCase();document.getElementById('format').value=x==='csv'||x==='tsv'?x:'deck';const n=document.getElementById('name');if(!n.value)n.placeholder=f.name.replace(/\.[^.]+$/,'')})</script>"#,
+<input type="text" name="name" id="name" placeholder="Deck name (optional)" style="flex:1"><button class="primary">Import</button></div></form></details></details>"#,
     );
     layout("Library", notice, true, &b)
 }
@@ -152,16 +175,20 @@ pub fn library(decks: &[(DeckSummary, DeckProgress)], notice: Option<Notice>) ->
 
 fn kind_label(d: &ItemDraft) -> &'static str {
     match d.kind {
-        Kind::Short { .. } => "short",
-        Kind::Cloze => "cloze",
-        Kind::Choice { .. } => "choice",
+        Kind::Short { .. } => "typed",
+        Kind::Cloze => "fill-in",
+        Kind::Choice { .. } => "multiple choice",
     }
 }
 
+/// A deck: its summary and actions above, then the Questions and Notes tabs.
 pub fn deck(
     deck: &DeckSummary,
     progress: DeckProgress,
     items: &[Item],
+    notes: &[NoteInfo],
+    plan: &Regeneration,
+    notes_tab: bool,
     notice: Option<Notice>,
 ) -> String {
     let id = deck.id;
@@ -183,19 +210,77 @@ pub fn deck(
         s.push_str("</select>");
         s
     };
+    let regenerate = regenerate_button(id, plan);
     let mut b = format!(
         r#"<h1>{}</h1><p class="dim">{} questions · {} new · {} due</p>
-<form method="post" action="/decks/{id}/study" class="row">{tag_select}
-<button name="mode" value="test" class="primary">Test</button><button name="mode" value="cards">Flashcards</button><button name="mode" value="endless">Endless</button></form>
-<div class="row"><form class="inline" method="post" action="/decks/{id}/generate"><button>Generate questions</button></form>
-<a class="btn" href="/decks/{id}/export">Export</a><a class="btn" href="/decks/{id}/export?anki=1">Export for Anki</a>
-<form class="inline" method="post" action="/decks/{id}/delete" onsubmit="return confirm('Delete this deck and its history?')"><button class="danger">Delete deck</button></form></div>"#,
+<form method="post" action="/decks/{id}/study" class="row">
+<button name="mode" value="endless" class="primary">▶ Study</button></form>
+<details><summary class="dim">More options</summary><form method="post" action="/decks/{id}/study" class="row">{tag_select}<button name="mode" value="cards">Flashcards</button><button name="mode" value="test">Test</button></form>
+<div class="row"><form class="inline" method="post" action="/decks/{id}/generate"><button title="Write more questions beside the ones you have">Generate more questions</button></form>{regenerate}
+<a class="btn" href="/decks/{id}/export">Export (.meno)</a><a class="btn" href="/decks/{id}/export?share=1">Export to share</a><a class="btn" href="/decks/{id}/export?anki=1">Export for Anki</a>
+<form class="inline" method="post" action="/decks/{id}/delete" onsubmit="return confirm('Delete this deck and its history?')"><button class="danger">Delete deck</button></form></div></details>"#,
         esc(&deck.name),
         progress.total,
         progress.new,
         progress.due
     );
-    b.push_str("<h2>Questions</h2>");
+    let _ = write!(
+        b,
+        r#"<nav class="tabs" aria-label="Deck"><a class="tab{}" href="/decks/{id}"{}>Questions <span class="dim">{}</span></a><a class="tab{}" href="/decks/{id}?tab=notes"{}>Notes <span class="dim">{}</span></a></nav>"#,
+        if notes_tab { "" } else { " on" },
+        if notes_tab {
+            ""
+        } else {
+            r#" aria-current="page""#
+        },
+        items.len(),
+        if notes_tab { " on" } else { "" },
+        if notes_tab {
+            r#" aria-current="page""#
+        } else {
+            ""
+        },
+        notes.len()
+    );
+    if notes_tab {
+        b.push_str(&notes_tab_body(id, notes, plan));
+    } else {
+        b.push_str(&questions_tab_body(id, items));
+    }
+    layout(&deck.name, notice, true, &b)
+}
+
+/// The Regenerate button. Replacing questions loses their history, so when
+/// there are some to replace it asks first; with no notes it says why it cannot.
+fn regenerate_button(id: i64, plan: &Regeneration) -> String {
+    if plan.notes == 0 {
+        return r#"<button disabled title="Add notes first: new questions are written from them">Rebuild questions</button>"#.into();
+    }
+    let ask = if plan.replacing == 0 {
+        String::new()
+    } else {
+        let kept = match plan.kept {
+            0 => String::new(),
+            1 => " The flagged question stays.".to_string(),
+            k => format!(" The {k} flagged questions stay."),
+        };
+        let text = format!(
+            "Replace {} question{} with {} new ones written from your {} note{}? Their study history is lost.{kept}",
+            plan.replacing,
+            if plan.replacing == 1 { "" } else { "s" },
+            plan.count,
+            plan.notes,
+            if plan.notes == 1 { "" } else { "s" },
+        );
+        format!(r#" onsubmit="return confirm('{}')""#, esc(&text))
+    };
+    format!(
+        r#"<form class="inline" method="post" action="/decks/{id}/regenerate"{ask}><button title="Replace the questions with a fresh set written from all your notes">Rebuild questions</button></form>"#
+    )
+}
+
+fn questions_tab_body(id: i64, items: &[Item]) -> String {
+    let mut b = String::new();
     if items.is_empty() {
         b.push_str(r#"<p class="dim">No questions yet.</p>"#);
     } else {
@@ -204,11 +289,12 @@ pub fn deck(
             let first = tx(i.draft.display_prompt().lines().next().unwrap_or(""));
             let _ = write!(
                 b,
-                r#"<tr><td{}>{}<div class="dim">{} → {}</div></td><td style="white-space:nowrap;text-align:right"><form class="inline" method="post" action="/items/{}/flag"><button class="link">{}</button></form> · <form class="inline" method="post" action="/items/{}/delete" onsubmit="return confirm('Delete this question?')"><button class="link bad">delete</button></form></td></tr>"#,
+                r#"<tr><td{}>{}<div class="dim">{} → {}</div></td><td style="white-space:nowrap;text-align:right"><a href="/items/{}/edit">edit</a> · <form class="inline" method="post" action="/items/{}/flag"><button class="link">{}</button></form> · <form class="inline" method="post" action="/items/{}/delete" onsubmit="return confirm('Delete this question?')"><button class="link bad">delete</button></form></td></tr>"#,
                 if i.flagged { r#" class="dim""# } else { "" },
                 first,
                 kind_label(&i.draft),
                 expected_html(&i.draft),
+                i.id,
                 i.id,
                 if i.flagged { "unflag" } else { "flag" },
                 i.id
@@ -220,7 +306,7 @@ pub fn deck(
         b,
         r#"<h2>Add questions</h2><form method="post" action="/decks/{id}/add" class="card"><textarea name="text" placeholder="Q: Capital of France?&#10;A: Paris" required></textarea><div class="row"><button class="primary">Add</button><span class="dim">Same format as a deck file.</span></div></form>"#
     );
-    layout(&deck.name, notice, true, &b)
+    b
 }
 
 // ---------------------------------------------------------------------- run
@@ -642,11 +728,66 @@ pub fn conn_fragment(status: Option<&str>, running: bool) -> String {
     format!(r#"<span id="conn" class="dim"{poll}>{text}</span>"#)
 }
 
+/// A setting chosen by ticking options: a check box each, under the label.
+///
+/// The hidden empty field is always sent, so the save can tell "nothing
+/// ticked" from "this field was not on the form" (when the options could not
+/// be listed, there are no boxes and no hidden field, and the value is left
+/// alone).
+fn picks_field(
+    b: &mut String,
+    i: usize,
+    s: &settings::Setting,
+    cfg: &Config,
+    options: Result<Vec<settings::Pick>, String>,
+) {
+    let _ = write!(b, r#"<label class="set">{}</label>"#, esc(s.label));
+    match options {
+        Ok(options) => {
+            let _ = write!(
+                b,
+                r#"<div class="picks"><input type="hidden" name="s{i}" value="">"#
+            );
+            for o in options {
+                let _ = write!(
+                    b,
+                    r#"<label class="pick"><input type="checkbox" name="s{i}" value="{}" {}> {}</label>"#,
+                    esc(&o.value),
+                    if o.on { "checked" } else { "" },
+                    esc(&o.label)
+                );
+            }
+            b.push_str("</div>");
+        }
+        Err(why) => {
+            let _ = write!(
+                b,
+                r#"<p class="warn">Cannot list the choices: {}. Now: {}.</p>"#,
+                esc(&why),
+                esc(&s.shown(cfg))
+            );
+        }
+    }
+    let _ = write!(b, r#"<small class="help">{}</small>"#, esc(s.help));
+}
+
 pub fn settings(cfg: &Config, conn: &str, notice: Option<Notice>) -> String {
     let mut b =
         String::from(r#"<h1>Settings</h1><form method="post" action="/settings" class="card">"#);
+    let mut section = "";
+    let mut in_advanced = false;
     for (i, s) in settings::all().iter().enumerate() {
-        if s.toggle {
+        if s.advanced && !in_advanced {
+            in_advanced = true;
+            b.push_str("<details><summary>Advanced</summary>");
+        }
+        if s.section != section {
+            section = s.section;
+            let _ = write!(b, "<h2>{}</h2>", esc(section));
+        }
+        if let Some(options) = s.options(cfg) {
+            picks_field(&mut b, i, s, cfg, options);
+        } else if s.toggle {
             let _ = write!(
                 b,
                 r#"<label class="set"><input type="checkbox" name="s{i}" value="1" {}> {}</label><small class="help">{}</small>"#,
@@ -676,10 +817,101 @@ pub fn settings(cfg: &Config, conn: &str, notice: Option<Notice>) -> String {
             );
         }
     }
+    if in_advanced {
+        b.push_str("</details>");
+    }
     b.push_str(r##"<div class="row"><button class="primary">Save</button><button type="submit" formaction="/settings/test" hx-post="/settings/test" hx-target="#conn" hx-swap="outerHTML" formnovalidate>Test connection</button>"##);
     b.push_str(conn);
     b.push_str("</div></form>");
     layout("Settings", notice, true, &b)
+}
+
+// ------------------------------------------------------------------- notes
+
+const NEW_DECK: &str = r#"<h2>New deck from your notes</h2><form method="post" action="/decks/new" enctype="multipart/form-data" class="card">
+<p class="dim">Choose your notes (md, txt, pdf, docx, html, epub, png or jpg). The local model writes the questions.</p>
+<div class="row"><input type="text" name="name" placeholder="Deck name" required style="flex:1"></div>
+<div class="row"><input type="file" name="notes" multiple required accept=".md,.markdown,.txt,.pdf,.docx,.html,.htm,.epub,.png,.jpg,.jpeg"><button class="primary">Make deck</button></div></form>"#;
+
+fn notes_tab_body(deck: i64, notes: &[NoteInfo], plan: &Regeneration) -> String {
+    let mut b = format!(
+        r#"<h2>Add notes</h2><form method="post" action="/decks/{deck}/notes" enctype="multipart/form-data" class="card"><p class="dim">Choose as many notes files as you like at once (md, txt, pdf, docx, html, epub, png or jpg): hold Ctrl or Shift in the file window to pick several. Each is read and kept as one note; a file with the same name replaces the earlier one.</p><div class="row"><input type="file" name="notes" multiple required accept=".md,.markdown,.txt,.pdf,.docx,.html,.htm,.epub,.png,.jpg,.jpeg"><button class="primary">Upload notes</button></div></form><h2>Notes ({})</h2>"#,
+        notes.len()
+    );
+    if notes.is_empty() {
+        b.push_str(r#"<p class="dim">No notes yet. Upload some above: new questions are written from them.</p>"#);
+    } else {
+        b.push_str("<table>");
+        for n in notes {
+            let _ = write!(
+                b,
+                r#"<tr><td>{}<div class="dim">~{} words</div></td><td style="text-align:right"><form class="inline" method="post" action="/notes/{}/delete" onsubmit="return confirm('Delete this note? Its questions are kept.')"><button class="link bad">delete</button></form></td></tr>"#,
+                esc(&n.filename),
+                n.chars / 6,
+                n.id
+            );
+        }
+        b.push_str("</table>");
+    }
+    if !notes.is_empty() {
+        let _ = write!(
+            b,
+            r#"<p class="dim">The {} note{} above are what questions are written from. After changing them, <strong>Regenerate</strong> (at the top) writes a fresh set from all of them, or <strong>Generate more questions</strong> adds to what you have.</p>"#,
+            plan.notes,
+            if plan.notes == 1 { "" } else { "s" }
+        );
+    }
+    b
+}
+
+/// A deck file whose name is already taken.
+pub fn clash(s: &Summary, notice: Option<Notice>) -> String {
+    let b = format!(
+        r#"<h1>A deck named "{}" already exists</h1><p class="dim">The file holds {} question{}{}.</p>
+<form method="post" action="/decks/import/clash" class="card"><p>Replace the deck you have (its review history is lost), or import this one beside it under a new name?</p>
+<div class="row"><button class="danger" name="choice" value="replace">Replace it</button><button class="primary" name="choice" value="new">Import as a new deck</button><button name="choice" value="cancel">Cancel</button></div></form>"#,
+        esc(&s.name),
+        s.questions,
+        if s.questions == 1 { "" } else { "s" },
+        if s.notes > 0 {
+            format!(
+                " and {} note{}",
+                s.notes,
+                if s.notes == 1 { "" } else { "s" }
+            )
+        } else {
+            String::new()
+        }
+    );
+    layout("Deck exists", notice, true, &b)
+}
+
+/// Text a model read from images, to keep or drop.
+pub fn note_review(notes: &[Extracted], notice: Option<Notice>) -> String {
+    let mut b = String::from(
+        r#"<h1>Check what was read</h1><p class="dim">These images were read by your AI model. Keep the ones that came out right.</p><form method="post" action="/notes/review">"#,
+    );
+    for (i, n) in notes.iter().enumerate() {
+        let _ = write!(
+            b,
+            r#"<div class="card"><label><input type="checkbox" name="keep" value="{i}" checked> <strong>{}</strong></label><pre style="white-space:pre-wrap;max-height:24em;overflow:auto">{}</pre></div>"#,
+            esc(&n.filename),
+            esc(&n.text)
+        );
+    }
+    b.push_str(r#"<div class="row"><button class="primary">Continue</button></div></form>"#);
+    layout("Check notes", notice, true, &b)
+}
+
+/// The edit form for one question: its text in the deck-file format.
+pub fn edit_item(item: &Item, text: &str, notice: Option<Notice>) -> String {
+    let b = format!(
+        r#"<h1>Edit question</h1><form method="post" action="/items/{id}/edit" class="card"><textarea name="text" rows="10" required>{text}</textarea><div class="row"><button class="primary">Save</button><a class="btn" href="/decks/{deck}">Cancel</a></div><p class="dim">Q: question, A: answer (one per line for several accepted answers), Why: explanation, Tags: a, b. Use {{{{blank}}}} in a C: line for fill-in, and * before the right option for multiple choice.</p></form>"#,
+        id = item.id,
+        deck = item.deck_id,
+        text = esc(text),
+    );
+    layout("Edit question", notice, true, &b)
 }
 
 #[cfg(test)]

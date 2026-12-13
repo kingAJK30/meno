@@ -4,5 +4,6 @@ mod endless;
 mod flows;
 mod library;
 mod math;
+mod notes;
 mod settings;
 mod support;

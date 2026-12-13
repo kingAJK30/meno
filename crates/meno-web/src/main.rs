@@ -69,6 +69,7 @@ async fn main() -> Result<()> {
         token: token.clone(),
     };
     let shared = Shared::new(Inner::new(store, cfg, Some(config_path), default_factory()));
+    shared.with(|i| i.test_connection()).await;
     let app = router(shared, guard);
 
     let listener = tokio::net::TcpListener::bind(cli.bind)

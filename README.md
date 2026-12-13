@@ -1,13 +1,13 @@
 # Meno
 
-**A study tool for your terminal or browser that quizzes you, schedules your reviews, and writes new questions from the ones you miss.**
+**A study tool for your terminal or browser. Give it your notes and a local language model writes the questions; Meno then quizzes you, schedules your reviews, and writes more from the ones you miss.**
 
 [![CI](https://github.com/kingAJK30/meno/actions/workflows/ci.yml/badge.svg)](https://github.com/kingAJK30/meno/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](#install)
 [![Nix flake](https://img.shields.io/badge/nix-flake-5277C3.svg)](#install)
 
-You write questions in a plain-text file. Meno turns them into tests, spaced-repetition flashcards, or an **endless session** that mixes your questions with new ones written by a local language model, aimed at what you keep getting wrong. When you stop, you are scored on how much you *improved*.
+You upload your notes (Markdown, text, PDF, Word, HTML, EPUB, or images of a page) and a local language model writes the questions from them. Meno turns those into tests, spaced-repetition flashcards, or an **endless session** that mixes your questions with new ones, aimed at what you keep getting wrong. When you stop, you are scored on how much you *improved*.
 
 It runs in your terminal (or in a browser with `meno-web`) and on your machine. Decks and history live in a local SQLite file, and the only network traffic is to the model server you choose. With no model at all, tests and flashcards still work.
 
@@ -24,13 +24,14 @@ Enter next · y/n override · x flag · Esc end session (a correct answer moves 
 
 ## Features
 
+- **Decks from your notes.** Add notes to a new deck and the model writes the first questions from them. Notes stay on your machine and keep feeding later generation, so new questions keep coming from your material, not from the model's memory.
 - **Three ways to study, one memory.** Tests, flashcards and endless sessions share one [FSRS](https://github.com/open-spaced-repetition/rs-fsrs) schedule.
 - **Endless mode.** Missed questions keep returning until you get them right, and new ones are generated in the background.
 - **Quality-checked generation.** Every generated question is verified by a second model pass and checked against duplicates before it joins your deck.
 - **Forgiving grading.** Typos are tolerated, close answers get a model verdict, and you can always overrule the mark.
 - **Terminal or browser.** `meno` is the terminal app; `meno-web` serves the same library and sessions on a local port, or self-hosted behind a token. See [Web mode](docs/usage.md#web-mode).
 - **Short-answer, cloze and multiple-choice** questions, with TeX math (`$\frac{1}{2}$` shows as ½ in the terminal and is typeset with KaTeX in the browser).
-- **Private and offline-capable.** No account, no telemetry. Import from CSV/TSV, export to Anki.
+- **Private and offline-capable.** No account, no telemetry. A deck, with its notes and your progress, is one `.meno` file you can back up or share; older text and CSV decks still import, and decks export to Anki.
 
 ## Install
 
@@ -56,8 +57,8 @@ Needs a Unicode terminal. Linux is the primary platform and macOS should work; W
 ## Quick start
 
 ```sh
-meno import examples/biology.txt   # import a deck (.txt, .csv or .tsv)
-meno                               # open the app
+meno new "Cell biology" examples/notes/cells.md   # the model writes questions from your notes
+meno                                                  # open the app
 ```
 
 In the library, press `Enter` to open the deck, then:
@@ -68,11 +69,15 @@ In the library, press `Enter` to open the deck, then:
 | `f` | **Flashcards** | Due cards first, then new ones. Reveal with `Space`, rate recall `1`–`4`. |
 | `n` | **Endless** | No length, no stops. Your questions mixed with generated ones; `Esc` ends it and shows your improvement score. |
 
-Press `?` for in-app help, `i` to import another deck, and `s` to connect a model.
+Press `N` to make another deck from notes, `a` on a deck to add more notes, `?` for in-app help, `i` to import a deck file, and `s` to connect a model. `meno new` needs a model; without one, import a ready-made deck instead (`meno import examples/biology.txt`).
 
-## Writing a deck
+## Making a deck
 
-A deck is a text file. `Q:` starts a question, `C:` starts a cloze, and any other line continues the one above it.
+The main way is from your notes: `N` in the library (or `meno new NAME FILES…`, or the form in `meno-web`) takes a name and your note files, and the local model writes the first batch of questions from them. Add notes to a deck at any time with `a`; every later round of generation draws on them. Scanned PDFs and photos of pages are read with [Tesseract](https://github.com/tesseract-ocr/tesseract) in seconds (included in the Nix package and Docker image; elsewhere install it and set `ocr.languages`); a vision model is only for pages OCR cannot read (see [configuration](docs/configuration.md#ocr)). Details are in [Using Meno](docs/usage.md#making-a-deck-from-your-notes).
+
+### Writing questions by hand
+
+You can also write questions yourself. A deck file is text: `Q:` starts a question, `C:` starts a cloze, and any other line continues the one above it. Import it with `i` or `meno import`.
 
 ```text
 # Deck: Cell biology
@@ -91,7 +96,7 @@ Q: Which of these is a prokaryote?
 - [ ] Amoeba
 ```
 
-More examples are in [`examples/`](examples). CSV, TeX math and export are covered in [docs/decks.md](docs/decks.md).
+More examples are in [`examples/`](examples), including a sample notes file. The `.meno` archive, CSV, TeX math and export are covered in [docs/decks.md](docs/decks.md).
 
 ## Connecting a model (optional)
 
@@ -108,7 +113,7 @@ The defaults already point at `http://localhost:11434/v1` with `qwen3:8b`. Press
 | | |
 |---|---|
 | [Using Meno](docs/usage.md) | Study modes, all key bindings, grading, command line |
-| [Decks](docs/decks.md) | File format, CSV/TSV, math, export |
+| [Decks](docs/decks.md) | Notes, the `.meno` archive, the text format, CSV/TSV, math, export |
 | [Configuration](docs/configuration.md) | Model setup, settings, Nix modules |
 | [Architecture](docs/architecture.md) | How it works, design decisions, known limits |
 

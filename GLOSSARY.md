@@ -1,6 +1,6 @@
 # Glossary
 
-- **Deck**: a named collection of items on one subject. Imported from and exported to a text file; canonical copy lives in the database.
+- **Deck**: a named collection of items on one subject, usually made from the learner's notes. The canonical copy lives in the database; it moves in and out as a deck archive.
 - **Item**: one question with its answer(s). Kinds: short-answer, cloze, multiple-choice. The unit that has a memory state.
 - **Memory state**: the FSRS state (stability, difficulty, due date) for one item. Shared by tests and flashcards.
 - **Review**: one recorded recall attempt on an item, from either a test or a flashcard session. Updates the memory state.
@@ -8,15 +8,23 @@
 - **Flashcard session**: a session over due items; reveal the answer, then rate Again/Hard/Good/Easy.
 - **Grade**: the correctness verdict for a typed answer. Produced by fuzzy match, then the LLM judge, and always overridable by the user.
 - **Generated item**: an item written by the LLM. Stored with `source = ai` but not visibly marked in the UI; can be flagged or deleted in one keypress.
-- **Generation**: background job producing new AI items after a test: generate, verify, dedupe, insert.
+- **Generation**: background job producing new AI items: generate, verify, dedupe, insert. It runs after a test, in an endless session, on request, and when a deck is first made from notes. For a deck with notes it writes from them.
 - **Verifier**: the second LLM pass that scores a generated item's correctness, clarity and answerability, and flags it if it repeats one of the closest existing items.
-- **Deck file**: the Markdown-like text interchange format for a deck.
+- **Deck file**: the older Markdown-like text format (and CSV/TSV) for a deck. Still imported; never written. Questions only. See **Deck archive**.
+- **Study**: what the Enter key and the Study button start: an Endless session on a deck. Flashcards and Test are the other two modes, kept under the deck screen.
+- **Rebuild questions**: the user-facing name for regenerating a deck's questions from its notes.
 - **Endless session**: an open-ended study mode that mixes the deck with generated questions, returns missed ones, and ends when the learner chooses. See ADR 0006.
 - **Improvement**: an endless session's score: the percentage of questions answered wrongly at some point that were later answered correctly.
-- **File picker**: the in-app browser for choosing a deck file to import.
+- **File picker**: the in-app browser for choosing a deck file to import, or notes to add to a deck.
 - **Run**: the code's name for one study session of any kind (test, flashcards or endless). It owns everything that happens during the session and reaches the outside world only through `RunEnv`.
 - **Feed**: an endless run's stream of questions plus the policy for keeping it supplied with generated ones (buffer, back-off, retry while waiting).
 - **Ask**: who a background reply is for: a whole session, or one question of a session. A reply is delivered only if its asker is still on screen.
+- **Note**: the learner's own source material for a deck, kept as extracted text only (plus filename and date added), never as the original file. Notes are what generation writes from. A generated item remembers the note it came from; deleting the note keeps the item. See ADR 0010.
+- **Chunk**: a piece of a note, about 1,500 characters, cut at paragraph boundaries. Generation samples the chunks it has used least.
+- **First batch**: the questions written when a deck is first made from notes (20 by default).
+- **Vision model**: the optional model that reads an image added as a note. Without one, images cannot be added.
+- **Deck archive**: the `.meno` file: a zip with a versioned JSON manifest and the text of each note. It holds a whole deck and is how a deck is exported, backed up and shared.
+- **Progress**: a deck's memory states and review history. Included in an archive by default; left out when exporting to share.
 - **Input**: a front-end-neutral key event (`KeyEvent` in `meno-core::input`). The terminal converts crossterm keys to it once; the web front-end builds the same events from form posts, so a run cannot tell which front-end drives it.
 - **Web session**: a study run held on the `meno-web` server and addressed by a random id in the page's URL. Not a login session: sign-in is a separate cookie holding the access token.
 - **Access token**: the shared secret `meno-web` requires when it listens beyond loopback.

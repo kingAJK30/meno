@@ -17,7 +17,7 @@ use meno_core::study::{QueueOptions, ReviewInput};
 
 use super::modals::Purpose;
 use super::{App, Modal, Results, Screen, Status};
-use meno_core::session::jobs::{Ask, GenerateJob, Jobs};
+use meno_core::session::jobs::{request_generation, Ask, Jobs, Request};
 use meno_core::session::run::{Feed, Questions, Run, RunEnv, RunKind, RunSettings, Signal};
 
 /// The real host of a run: what a `RunEnv` is backed by in the running app.
@@ -28,56 +28,6 @@ struct Host<'a> {
     llm: &'a Arc<dyn Llm>,
     cfg: &'a Config,
     status: &'a mut Option<Status>,
-}
-
-/// A request for new questions for a deck.
-pub(super) struct Request {
-    pub deck: DeckId,
-    pub misses: Vec<ItemDraft>,
-    pub count: usize,
-    /// The study session that wants them delivered, if any.
-    pub ask: Option<Ask>,
-}
-
-/// Ask the model, in the background, for new questions for a deck.
-pub(super) fn request_generation(
-    store: &Store,
-    jobs: &mut Jobs,
-    llm: &Arc<dyn Llm>,
-    cfg: &Config,
-    req: Request,
-) -> Result<(), String> {
-    let Request {
-        deck,
-        misses,
-        count,
-        ask,
-    } = req;
-    let deck_name = store
-        .deck(deck)
-        .ok()
-        .flatten()
-        .map(|d| d.name)
-        .unwrap_or_default();
-    let existing = store
-        .items(deck)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|i| i.draft)
-        .collect();
-    jobs.generate(
-        llm.clone(),
-        cfg,
-        GenerateJob {
-            deck,
-            deck_name,
-            existing,
-            misses,
-            count,
-            ask,
-        },
-    );
-    Ok(())
 }
 
 impl RunEnv for Host<'_> {
