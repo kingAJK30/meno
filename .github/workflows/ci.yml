@@ -37,6 +37,16 @@ jobs:
           tool: cargo-audit
       - run: cargo audit
 
+  # The install scripts and package templates, run against a pretend GitHub. The
+  # runner has shellcheck, python3 and PowerShell (pwsh), so install.ps1 is
+  # exercised too. A broken installer must not wait for a release to be noticed.
+  installers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck install.sh packaging/render.sh packaging/test.sh
+      - run: packaging/test.sh
+
   nix:
     runs-on: ubuntu-latest
     steps:

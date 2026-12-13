@@ -57,6 +57,8 @@ if (-not $Version) {
     try {
         if ($Pre) {
             $found = @(Invoke-RestMethod -Uri "${ApiUrl}?per_page=1" -Headers @{ 'User-Agent' = 'meno-installer' })[0]
+            # A JSON list can arrive as one array object rather than as its items.
+            if ($found -is [array]) { $found = $found[0] }
         } else {
             $found = Invoke-RestMethod -Uri "$ApiUrl/latest" -Headers @{ 'User-Agent' = 'meno-installer' }
         }

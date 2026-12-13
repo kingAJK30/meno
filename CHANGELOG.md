@@ -9,6 +9,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 The first public beta. Changes since the first commit:
 
 ### Added
+- **One-line installs everywhere.** `install.sh` (Linux, macOS) and `install.ps1` (Windows) download the build for your machine, check its SHA-256 checksum, and install into your own folder without administrator rights. A Homebrew tap and a Scoop bucket are filled in from each stable release by the release workflow. Releases now carry builds for Linux x86_64 and arm64, macOS Apple Silicon and Intel, and Windows x86_64, with a `SHA256SUMS` file. A pre-release (`-rc`) is marked as one and never replaces `latest`.
+- **Windows is supported.** The home folder, the browser opener and the line endings were the only things that assumed a unix system; Windows is now built and tested in CI beside Linux and macOS. `packaging/test.sh` runs both install scripts and the package templates against a pretend GitHub on every change, including the failures: a tampered download, a missing build, and an unknown release.
 - **Why you were wrong, not a stored why.** A wrong answer is explained by the model from your own answer and, for a question written from your notes, the passage it came from. Generated questions no longer carry an explanation (the model is not asked for one), and a `Why:` stored with a question is not shown after an answer.
 - **Source citations.** Feedback names the note a question was written from and the sentence in it that matches best (terminal and `meno-web`).
 - **Edit and delete in the session.** `e` and `d` (twice) on the feedback screen and on a flashcard's back, and *Edit* and *Delete* buttons in `meno-web`. An edited question changes for the rest of the session; a deleted one leaves no review.

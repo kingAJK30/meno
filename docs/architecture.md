@@ -34,7 +34,7 @@ The reasoning behind the larger decisions is in [`docs/adr/`](adr), and the proj
 - A `.meno` file carries your typed answers (as review history) unless you export it to share. Notes in it may be copyrighted; sharing them is your call.
 - In `meno-web`, notes are read in the background: the upload returns at once and the page updates when they are read. At most two uploads are read at a time; a third is refused until one finishes.
 - A PDF or picture that is a decompression bomb is refused by size checks (pixels, and what a compressed picture inflates to), and a file that panics a reader is reported and dropped, but there is no memory limit on the process itself: a hostile file can still make a big request. Run `meno-web` for people you trust, behind its token.
-- Linux is the primary platform and macOS is expected to work. Windows is not supported.
+- Linux and macOS are tested in CI on every change, and Windows 10/11 is built and tested there too (new in 0.9, so the least-travelled of the three). The terminal app wants a Unicode terminal; on Windows use Windows Terminal. The prebuilt Linux builds need glibc, so Alpine and other musl systems use Docker, Nix or a source build.
 - Meno is a single-user tool. `meno-web` shares one library between everyone who has its token.
 - A public beta (0.9): the data formats (database, `.meno` archives, config) are meant to stay compatible from here, and a newer file is refused by an older Meno with a clear message rather than misread.
 

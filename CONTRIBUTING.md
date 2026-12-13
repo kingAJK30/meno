@@ -15,6 +15,7 @@ cargo test --workspace                                  # unit and scenario test
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 nix flake check                                         # also builds and tests the package in the Nix sandbox
+packaging/test.sh                                       # the install scripts and package templates, against a pretend GitHub
 
 # against a real local model (ignored by default):
 cargo test -p meno-core --test live_llm -- --ignored --nocapture

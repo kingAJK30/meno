@@ -127,8 +127,10 @@ latest_stable() {
 
 latest_any() {
   # The newest release of any kind: the first one the API lists.
+  # The first "tag_name" in the reply, whether the JSON is on one line or many.
   fetch_stdout "$API_URL?per_page=1" 2>/dev/null \
-    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+    | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 \
+    | sed 's/.*"\([^"]*\)"$/\1/'
 }
 
 if [ -z "$version" ]; then
