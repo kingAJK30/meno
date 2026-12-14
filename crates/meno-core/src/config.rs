@@ -349,23 +349,11 @@ pub struct Config {
     pub ocr: OcrConfig,
 }
 
-/// The pause before a correct answer moved on, until it became 0.
-const OLD_AUTO_ADVANCE_MS: u64 = 700;
-
 impl Config {
     /// Load from `path`; a missing file yields the defaults.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         match std::fs::read_to_string(path) {
-            Ok(s) => {
-                let mut cfg: Config = toml::from_str(&s)?;
-                // Meno used to save its old default (700 ms) into every config it
-                // wrote, so a file that says exactly that was never a choice. The
-                // default is now no auto-advance.
-                if cfg.study.endless_auto_advance_ms == OLD_AUTO_ADVANCE_MS {
-                    cfg.study.endless_auto_advance_ms = 0;
-                }
-                Ok(cfg)
-            }
+            Ok(s) => Ok(toml::from_str(&s)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
@@ -407,21 +395,6 @@ impl Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_old_saved_auto_advance_default_does_not_survive_but_a_chosen_pause_does() {
-        let dir = std::env::temp_dir().join(format!("meno-cfg-auto-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.toml");
-        let load = |ms: u64| {
-            std::fs::write(&path, format!("[study]\nendless_auto_advance_ms = {ms}\n")).unwrap();
-            Config::load(&path).unwrap().study.endless_auto_advance_ms
-        };
-        assert_eq!(load(700), 0, "what older versions wrote by themselves");
-        assert_eq!(load(1500), 1500, "a pause the person chose");
-        assert_eq!(StudyConfig::default().endless_auto_advance_ms, 0);
-        std::fs::remove_dir_all(&dir).ok();
-    }
 
     #[test]
     fn missing_file_gives_defaults_and_partial_files_fill_in() {
