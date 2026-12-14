@@ -15,6 +15,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - A wrong mark can be corrected: the explainer now first decides whether the answer was in fact right (worded differently), and if so the answer is marked correct. Giving up is never marked correct.
 
 ### Changed
+- A correct answer no longer moves on by itself: `study.endless_auto_advance_ms` is 0 by default, and a config file that still holds the old default (700), which older versions saved without being asked, is read as 0.
 - A typed answer that looks plainly wrong is also put to the model in case it only differs in wording (`study.second_look`, on by default). `.meno` files now carry facts, unclear marks, the per-deck switch, and with progress the answer signals and mastery.
 - **Questions are asked differently.** New questions come first; a question answered right the first time is not asked again while anything else is left. A miss is followed by a new, similar question (written in the background with another wording and angle), and a short rote one (a term, date or formula) is also asked word for word again, once, later. Nothing, nor its wording, comes back within the last five questions unless the deck is too small. When nothing new is left, the questions you missed come back first. See ADR 0014.
 - A correct answer waits for Enter by default (`study.endless_auto_advance_ms = 0`), and `study.generate_in_endless = false` studies only the deck as it is.
