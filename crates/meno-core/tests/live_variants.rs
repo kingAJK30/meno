@@ -240,3 +240,23 @@ fn the_second_look_accepts_paraphrases_and_rejects_wrong_answers() {
         "most paraphrases are accepted"
     );
 }
+
+/// What "why it is right" reads like.
+#[test]
+#[ignore]
+fn why_a_right_answer_is_right() {
+    use meno_core::generate::explain_right;
+    let llm = client();
+    let item = question(
+        "What is the final electron acceptor in the electron transport chain?",
+        "Oxygen",
+    );
+    let t = Instant::now();
+    let why = explain_right(&llm, &item, "Oxygen", Some(NOTES)).unwrap();
+    println!("{:.1}s: {why}", t.elapsed().as_secs_f64());
+    assert!(!why.trim().is_empty());
+    assert!(
+        why.split_whitespace().count() < 80,
+        "short enough to read at a glance"
+    );
+}

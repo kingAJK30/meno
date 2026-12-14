@@ -129,6 +129,8 @@ pub struct StudyConfig {
     /// Put a typed answer the fuzzy grader calls wrong to the model too, in case
     /// it only differs in wording. Costs one model call per wrong answer.
     pub second_look: bool,
+    /// Also write why a right answer is right (one model call per answer).
+    pub explain_correct: bool,
 }
 
 impl Default for StudyConfig {
@@ -140,6 +142,7 @@ impl Default for StudyConfig {
             endless_auto_advance_ms: 0,
             generate_in_endless: true,
             second_look: true,
+            explain_correct: true,
         }
     }
 }

@@ -27,6 +27,7 @@ fn app_with_llm(
 ) -> (Router, Shared) {
     // One model call at a time keeps scripted replies in order.
     cfg.study.second_look = false;
+    cfg.study.explain_correct = false;
     // No real Tesseract in these tests; one a test names itself is kept.
     if cfg.ocr.command == Config::default().ocr.command {
         cfg.ocr.command = String::new();
@@ -1356,8 +1357,10 @@ async fn a_question_is_edited_from_the_session_and_you_come_back_to_it() {
     let deck = import(&app).await;
     let (run, page) = endless_in_feedback(&app, &deck).await;
     assert!(page.contains(r#"value="edit""#) && page.contains(r#"value="delete""#));
-    assert!(page.contains("Why wrong"), "the explanation slot is there");
-    assert!(!page.contains(">Why<"), "the old label is gone");
+    assert!(
+        page.contains("<dt>Why</dt>"),
+        "the explanation slot is there"
+    );
     let r = act(&app, &run, &format!("n={}&act=edit", enc(&stamp_of(&page)))).await;
     let to = r.hx_redirect.expect("a redirect to the editor");
     assert!(

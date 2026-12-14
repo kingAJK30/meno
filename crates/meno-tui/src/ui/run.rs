@@ -97,13 +97,13 @@ fn draw_feedback(f: &mut Frame, area: Rect, d: &ItemDraft, fb: &Feedback, spin: 
         Explanation::Ready(why) => {
             lines.push(Line::from(""));
             lines.push(Line::from(vec![
-                Span::styled("Why wrong: ", dim()),
+                Span::styled("Why: ", dim()),
                 Span::raw(tx(why)),
             ]));
         }
         Explanation::Pending => {
             lines.push(Line::from(""));
-            lines.push(Line::from(format!("{spin} Working out what went wrong…")).style(dim()));
+            lines.push(Line::from(format!("{spin} Working out why…")).style(dim()));
         }
         Explanation::Absent => {}
     }

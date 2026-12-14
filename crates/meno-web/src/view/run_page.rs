@@ -100,9 +100,11 @@ fn feedback_html(run: &Run, d: &ItemDraft, fb: &Feedback) -> String {
     );
     match &fb.explanation {
         Explanation::Ready(why) => {
-            let _ = write!(s, "<dt>Why wrong</dt><dd>{}</dd>", tx(why));
+            let _ = write!(s, "<dt>Why</dt><dd>{}</dd>", tx(why));
         }
-        Explanation::Pending => s.push_str(r#"<dt>Why wrong</dt><dd class="dim"><span class="spin">⠿</span> Working out what went wrong…</dd>"#),
+        Explanation::Pending => s.push_str(
+            r#"<dt>Why</dt><dd class="dim"><span class="spin">⠿</span> Working out why…</dd>"#,
+        ),
         Explanation::Absent => {}
     }
     if let Some(src) = &fb.source {

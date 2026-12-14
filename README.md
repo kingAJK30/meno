@@ -17,7 +17,7 @@ It runs in your terminal (or in a browser with `meno web`) and on your machine. 
 │✗ Incorrect                                                                                       │
 │You answered: ribosome                                                                            │
 │Expected:     Mitochondria  /  mitochondrion                                                      │
-│Why wrong: Ribosomes build proteins; ATP is made in the mitochondrion.                            │
+│Why: Ribosomes build proteins; ATP is made in the mitochondrion.                            │
 │Source: cells.md                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 Enter next · e edit · d delete · ? more · Esc end   (a correct answer moves on by itself)

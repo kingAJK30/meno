@@ -32,7 +32,7 @@ fn a_wrong_mark_can_be_overridden_and_the_model_explains_the_mistake() {
     let text = t.text();
     assert!(
         text.contains("Incorrect")
-            && text.contains("Why wrong")
+            && text.contains("Why")
             && text.contains("Ribosomes build proteins"),
         "{text}"
     );
@@ -131,7 +131,7 @@ fn a_wrong_answer_asks_the_model_what_went_wrong() {
     t.type_str("5");
     t.enter();
     assert_eq!(t.feedback().explanation, Explanation::Pending);
-    assert!(t.text().contains("Working out what went wrong"));
+    assert!(t.text().contains("Working out why"));
     t.job();
     assert_eq!(
         t.feedback().explanation,
@@ -311,4 +311,22 @@ fn a_plain_miss_is_checked_by_the_model_when_second_look_is_on() {
     t.job(); // the judge and the explainer both look
     t.job();
     assert_eq!(t.verdict(), Some(true), "right, only worded differently");
+}
+
+#[test]
+fn a_right_answer_gets_a_why_too() {
+    let mut cfg = quiet();
+    cfg.study.explain_correct = true;
+    let mut t = TestApp::new(
+        "# Deck: D\n\nQ: What organelle makes ATP?\nA: Mitochondria\n",
+        cfg,
+        vec!["Because oxidative phosphorylation happens on its inner membrane."],
+    );
+    start(&mut t);
+    t.type_str("Mitochondria");
+    t.enter();
+    assert_eq!(t.verdict(), Some(true));
+    assert!(t.text().contains("Working out why"), "{}", t.text());
+    t.job();
+    assert!(t.text().contains("Why: Because oxidative"), "{}", t.text());
 }

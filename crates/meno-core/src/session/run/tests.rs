@@ -32,6 +32,7 @@ struct FakeEnv {
     baselines: HashMap<ItemId, Baseline>,
     unclear: Vec<ItemId>,
     followed: Vec<String>,
+    explained_right: Vec<bool>,
 }
 
 impl FakeEnv {
@@ -43,6 +44,7 @@ impl FakeEnv {
                 auto_advance_ms: 0,
                 generation_count: 0,
                 second_look: true,
+                explain_correct: true,
             },
             reviews: vec![],
             fail_recording: false,
@@ -57,6 +59,7 @@ impl FakeEnv {
             baselines: HashMap::new(),
             unclear: vec![],
             followed: vec![],
+            explained_right: vec![],
         }
     }
 
@@ -83,7 +86,15 @@ impl RunEnv for FakeEnv {
     fn judge(&mut self, ask: Ask, _item: &ItemDraft, answer: String) {
         self.judged.push((ask, answer));
     }
-    fn explain(&mut self, ask: Ask, _item: &ItemDraft, answer: String, source: Option<String>) {
+    fn explain(
+        &mut self,
+        ask: Ask,
+        _item: &ItemDraft,
+        answer: String,
+        source: Option<String>,
+        correct: bool,
+    ) {
+        self.explained_right.push(correct);
         self.explained.push((ask, answer, source));
     }
     fn citation(&self, item: ItemId) -> Option<crate::notes::Citation> {
@@ -351,16 +362,16 @@ fn a_wrong_answer_with_no_stored_explanation_asks_for_one_once() {
     key(&mut run, &mut env, KeyCode::Char('y'));
     key(&mut run, &mut env, KeyCode::Char('n'));
     assert_eq!(
-        env.explained.len(),
-        1,
-        "flipping the mark does not ask twice"
+        env.explained_right,
+        vec![false, true, false],
+        "each change of mark asks for the explanation that fits it"
     );
-    run.on_explained(Ok("because".into()));
+    run.on_explained(Ok("because".into()), false, &mut env);
     assert_eq!(
         feedback(&run).explanation,
         Explanation::Ready("because".into())
     );
-    run.on_explained(Ok("something else".into()));
+    run.on_explained(Ok("something else".into()), false, &mut env);
     assert_eq!(
         feedback(&run).explanation,
         Explanation::Ready("because".into()),
@@ -384,13 +395,65 @@ fn a_stored_explanation_is_not_shown_the_model_explains_the_wrong_answer_instead
 }
 
 #[test]
-fn a_right_answer_needs_no_explanation() {
+fn a_right_answer_is_explained_too() {
     let mut env = FakeEnv::new();
     let mut run = start(RunKind::Endless, THREE, &mut env);
     typ(&mut run, &mut env, "a1");
     key(&mut run, &mut env, KeyCode::Enter);
-    assert!(env.explained.is_empty());
-    assert_eq!(feedback(&run).explanation, Explanation::Absent);
+    assert_eq!(env.explained.len(), 1);
+    assert_eq!(
+        env.explained_right,
+        vec![true],
+        "why it is right, not what was wrong"
+    );
+    assert_eq!(feedback(&run).explanation, Explanation::Pending);
+    run.on_explained(Ok("Because a1.".into()), true, &mut env);
+    assert_eq!(
+        feedback(&run).explanation,
+        Explanation::Ready("Because a1.".into())
+    );
+}
+
+#[test]
+fn a_reply_for_the_other_verdict_is_not_used() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, WORDS, &mut env);
+    typ(&mut run, &mut env, "the alpha of it");
+    key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(
+        env.explained_right,
+        vec![false],
+        "asked while the judge checks"
+    );
+    run.on_judged(Ok(Verdict::Correct), &mut env);
+    assert_eq!(
+        env.explained_right,
+        vec![false, true],
+        "now why it is right"
+    );
+    run.on_explained(Ok("what was wrong".into()), false, &mut env);
+    assert_eq!(
+        feedback(&run).explanation,
+        Explanation::Pending,
+        "the stale reply is ignored"
+    );
+    run.on_explained(Ok("why right".into()), true, &mut env);
+    assert_eq!(
+        feedback(&run).explanation,
+        Explanation::Ready("why right".into())
+    );
+}
+
+#[test]
+fn changing_the_mark_asks_for_the_other_kind_of_explanation() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
+    typ(&mut run, &mut env, "a1");
+    key(&mut run, &mut env, KeyCode::Enter);
+    run.on_explained(Ok("Because.".into()), true, &mut env);
+    key(&mut run, &mut env, KeyCode::Char('n'));
+    assert_eq!(env.explained_right, vec![true, false]);
+    assert_eq!(feedback(&run).explanation, Explanation::Pending);
 }
 
 #[test]
@@ -503,6 +566,7 @@ fn a_correct_endless_answer_moves_on_by_itself_when_the_pause_is_over() {
     let t0 = Instant::now();
     typ(&mut run, &mut env, "a1");
     key(&mut run, &mut env, KeyCode::Enter);
+    run.on_explained(Err("offline".into()), true, &mut env);
     tick(&mut run, &mut env, t0);
     tick(&mut run, &mut env, t0 + Duration::from_millis(699));
     assert!(env.reviews.is_empty(), "not yet");
@@ -690,6 +754,7 @@ fn how_the_learner_stood_is_noted_the_first_time_a_question_appears() {
     let mut run = start(RunKind::Endless, THREE, &mut env);
     typ(&mut run, &mut env, "a1");
     key(&mut run, &mut env, KeyCode::Enter);
+    run.on_explained(Err("offline".into()), true, &mut env);
     tick(&mut run, &mut env, Instant::now());
     tick(&mut run, &mut env, Instant::now() + Duration::from_secs(1));
     run.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut env);
@@ -732,6 +797,7 @@ fn answer_right_endless(run: &mut Run, env: &mut FakeEnv) {
     };
     typ(run, env, &text);
     key(run, env, KeyCode::Enter);
+    run.on_explained(Err("offline".into()), true, env); // nothing to wait for
     let now = Instant::now();
     run.on_tick(now, env);
     run.on_tick(now + Duration::from_secs(1), env);
@@ -746,9 +812,14 @@ fn an_explainer_that_finds_the_answer_right_corrects_the_mark() {
     assert_eq!(feedback(&run).mark, Mark::Judging, "a second look");
     run.on_judged(Ok(Verdict::Incorrect), &mut env);
     assert_eq!(feedback(&run).verdict(), Some(false));
-    run.on_explained(Ok("CORRECT".into()));
+    run.on_explained(Ok("CORRECT".into()), false, &mut env);
     assert_eq!(feedback(&run).verdict(), Some(true));
-    assert!(matches!(feedback(&run).explanation, Explanation::Ready(_)));
+    assert_eq!(
+        env.explained_right.last(),
+        Some(&true),
+        "now why it is right"
+    );
+    assert_eq!(feedback(&run).explanation, Explanation::Pending);
 }
 
 #[test]
@@ -760,7 +831,7 @@ fn giving_up_is_never_corrected_to_right() {
         &mut env,
     );
     assert_eq!(feedback(&run).verdict(), Some(false));
-    run.on_explained(Ok("CORRECT".into()));
+    run.on_explained(Ok("CORRECT".into()), false, &mut env);
     assert_eq!(feedback(&run).verdict(), Some(false));
 }
 
@@ -772,7 +843,7 @@ fn the_learners_own_mark_is_not_overruled_by_the_explainer() {
     key(&mut run, &mut env, KeyCode::Enter);
     key(&mut run, &mut env, KeyCode::Char('y'));
     key(&mut run, &mut env, KeyCode::Char('n'));
-    run.on_explained(Ok("CORRECT".into()));
+    run.on_explained(Ok("CORRECT".into()), false, &mut env);
     assert_eq!(
         feedback(&run).verdict(),
         Some(true),
@@ -804,7 +875,7 @@ fn a_followup_is_asked_once_an_explanation_is_ready_and_one_at_a_time() {
     key(&mut run, &mut env, KeyCode::Enter);
     run.ask_followup("why not?", &mut env);
     assert!(env.followed.is_empty(), "nothing to ask about yet");
-    run.on_explained(Ok("Because.".into()));
+    run.on_explained(Ok("Because.".into()), false, &mut env);
     assert_eq!(
         key(&mut run, &mut env, KeyCode::Char('f')),
         Signal::Followup
@@ -828,7 +899,11 @@ fn a_close_answer_is_explained_while_it_is_judged_and_dropped_if_it_was_right() 
     assert_eq!(env.judged.len(), 1);
     assert_eq!(env.explained.len(), 1, "not waiting for the judge first");
     run.on_judged(Ok(Verdict::Correct), &mut env);
-    assert_eq!(feedback(&run).explanation, Explanation::Absent);
+    assert_eq!(
+        feedback(&run).explanation,
+        Explanation::Pending,
+        "what was wrong no longer fits; why it is right is asked for"
+    );
 }
 
 #[test]

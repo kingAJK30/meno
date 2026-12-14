@@ -26,6 +26,8 @@ pub struct RunSettings {
     pub generation_count: usize,
     /// Ask the model about a typed answer that looks plainly wrong.
     pub second_look: bool,
+    /// Write why a right answer is right, as well as what was wrong.
+    pub explain_correct: bool,
 }
 
 pub trait RunEnv {
@@ -40,9 +42,17 @@ pub trait RunEnv {
     /// Ask the model whether a close answer is acceptable. The reply comes back later.
     fn judge(&mut self, ask: Ask, item: &ItemDraft, answer: String);
 
-    /// Ask the model why an answer was wrong, given the passage of the notes the
-    /// question came from (if any). The reply comes back later.
-    fn explain(&mut self, ask: Ask, item: &ItemDraft, answer: String, source: Option<String>);
+    /// Ask the model why an answer was right (`correct`) or wrong, given the
+    /// passage of the notes the question came from (if any). The reply comes
+    /// back later, marked with the same `correct`.
+    fn explain(
+        &mut self,
+        ask: Ask,
+        item: &ItemDraft,
+        answer: String,
+        source: Option<String>,
+        correct: bool,
+    );
 
     /// Where a question came from, if it was written from a note.
     fn citation(&self, item: ItemId) -> Option<crate::notes::Citation>;

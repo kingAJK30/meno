@@ -518,9 +518,9 @@ impl Inner {
                         self.with_run(&id, |run, env| run.on_judged(verdict, env));
                     }
                 }
-                JobResult::Explained { ask, text } => {
+                JobResult::Explained { ask, correct, text } => {
                     if let Some(id) = self.asker(&ask) {
-                        self.with_run(&id, |run, _| run.on_explained(text));
+                        self.with_run(&id, |run, env| run.on_explained(text, correct, env));
                     }
                 }
                 JobResult::FollowedUp { ask, text } => {

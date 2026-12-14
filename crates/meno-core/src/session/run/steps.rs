@@ -60,6 +60,7 @@ impl Run {
             auto_at: None,
             followups: Vec::new(),
             second_look,
+            why_for: None,
         });
         match mark {
             Mark::Judging => {
@@ -68,14 +69,17 @@ impl Run {
                 // waiting for the judge first doubles the wait.
                 self.explain_while_judging(env);
             }
-            Mark::Decided(false) => self.maybe_explain(env),
-            Mark::Decided(true) | Mark::Undecided => {}
+            Mark::Decided(_) => self.maybe_explain(env),
+            Mark::Undecided => {}
         }
     }
 
-    /// For a wrong answer with no explanation yet, ask the model for one.
+    /// Ask the model why the marked answer is right or wrong, unless that is
+    /// already written or on its way. A mark that changed makes the old
+    /// explanation (for the other verdict) useless, so it is dropped.
     pub(super) fn maybe_explain(&mut self, env: &mut dyn RunEnv) {
         let ask = self.ask_question();
+        let explain_correct = env.settings().explain_correct;
         let Phase::Active(Active {
             item,
             step: Step::Feedback(fb),
@@ -83,16 +87,32 @@ impl Run {
         else {
             return;
         };
-        if fb.mark != Mark::Decided(false) || fb.explanation != Explanation::Absent {
+        let Mark::Decided(right) = fb.mark else {
+            return;
+        };
+        if right && !explain_correct {
+            return;
+        }
+        if fb.why_for != Some(right) {
+            fb.explanation = Explanation::Absent;
+        }
+        if fb.explanation != Explanation::Absent {
             return;
         }
         fb.explanation = Explanation::Pending;
+        fb.why_for = Some(right);
         let passage = fb
             .source
             .as_ref()
             .map(|c| c.excerpt.clone())
             .filter(|e| !e.is_empty());
-        env.explain(ask, &item.draft, fb.given.describe(&item.draft), passage);
+        env.explain(
+            ask,
+            &item.draft,
+            fb.given.describe(&item.draft),
+            passage,
+            right,
+        );
     }
 
     pub(super) fn feedback_key(&mut self, key: KeyEvent, env: &mut dyn RunEnv) -> Signal {
@@ -103,7 +123,10 @@ impl Run {
             return Signal::Continue;
         };
         match key.code {
-            KeyCode::Char('y') => fb.mark = Mark::Decided(true),
+            KeyCode::Char('y') => {
+                fb.mark = Mark::Decided(true);
+                self.maybe_explain(env);
+            }
             KeyCode::Char('n') => {
                 fb.mark = Mark::Decided(false);
                 self.maybe_explain(env);
@@ -283,11 +306,18 @@ impl Run {
             return;
         }
         fb.explanation = Explanation::Pending;
+        fb.why_for = Some(false);
         let passage = fb
             .source
             .as_ref()
             .map(|c| c.excerpt.clone())
             .filter(|e| !e.is_empty());
-        env.explain(ask, &item.draft, fb.given.describe(&item.draft), passage);
+        env.explain(
+            ask,
+            &item.draft,
+            fb.given.describe(&item.draft),
+            passage,
+            false,
+        );
     }
 }

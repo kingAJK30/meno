@@ -217,8 +217,9 @@ impl Run {
         match verdict {
             Ok(Verdict::Correct) => {
                 fb.mark = Mark::Decided(true);
-                // It was right: an explanation written meanwhile is not wanted.
-                fb.explanation = Explanation::Absent;
+                // It was right: an explanation of what was wrong (written
+                // meanwhile) no longer fits, so say why it is right instead.
+                self.maybe_explain(env);
             }
             Ok(Verdict::Incorrect | Verdict::Ambiguous) => {
                 fb.mark = Mark::Decided(false);
@@ -241,29 +242,37 @@ impl Run {
         }
     }
 
-    /// The model explained a wrong answer.
+    /// The model explained why an answer was right (`correct`) or wrong. A reply
+    /// for the other verdict, or for a mark that has since changed, is dropped.
     ///
-    /// The explainer reads the answer too, and may find it was right after all
-    /// (worded differently from the reference). Then the mark is corrected, unless
-    /// the learner gave no answer or has already marked it themselves.
-    pub fn on_explained(&mut self, text: Result<String, String>) {
-        if let Some(fb) = self.feedback_mut() {
-            if fb.explanation == Explanation::Pending {
-                let right = text
-                    .as_deref()
-                    .is_ok_and(crate::generate::explainer_says_correct);
-                if right && fb.mark == Mark::Decided(false) && !fb.given.is_blank() {
-                    fb.mark = Mark::Decided(true);
-                    fb.explanation = Explanation::Ready(
-                        "On a second look your answer is right: it means the same as the expected one."
-                            .into(),
-                    );
-                } else if right {
-                    fb.explanation = Explanation::Absent;
-                } else {
-                    fb.explanation = text.map_or(Explanation::Absent, Explanation::Ready);
-                }
-            }
+    /// The wrong-answer explainer reads the answer too, and may find it was right
+    /// after all (worded differently from the reference). Then the mark is
+    /// corrected and the reason it is right is asked for, unless the learner gave
+    /// no answer or has already marked it themselves.
+    pub fn on_explained(
+        &mut self,
+        text: Result<String, String>,
+        correct: bool,
+        env: &mut dyn RunEnv,
+    ) {
+        let Some(fb) = self.feedback_mut() else {
+            return;
+        };
+        if fb.explanation != Explanation::Pending || fb.why_for != Some(correct) {
+            return;
+        }
+        let agrees = !correct
+            && text
+                .as_deref()
+                .is_ok_and(crate::generate::explainer_says_correct);
+        if agrees && fb.mark == Mark::Decided(false) && !fb.given.is_blank() {
+            fb.mark = Mark::Decided(true);
+            self.maybe_explain(env);
+        } else if agrees {
+            fb.explanation = Explanation::Absent;
+            fb.why_for = None;
+        } else {
+            fb.explanation = text.map_or(Explanation::Absent, Explanation::Ready);
         }
     }
 
@@ -338,7 +347,8 @@ impl Run {
         let Some(fb) = self.feedback_mut() else {
             return Signal::Continue;
         };
-        if !auto || fb.mark != Mark::Decided(true) {
+        // The reason it was right is part of the feedback: wait for it.
+        if !auto || fb.mark != Mark::Decided(true) || fb.explanation == Explanation::Pending {
             fb.auto_at = None;
             return Signal::Continue;
         }

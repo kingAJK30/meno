@@ -37,6 +37,7 @@ pub fn quiet() -> Config {
     c.study.endless_auto_advance_ms = 0;
     // One model call at a time keeps scripted replies in order.
     c.study.second_look = false;
+    c.study.explain_correct = false;
     c
 }
 

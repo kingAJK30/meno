@@ -40,6 +40,8 @@ pub enum JobResult {
     },
     Explained {
         ask: Ask,
+        /// Whether it explains why the answer was right.
+        correct: bool,
         text: Result<String, String>,
     },
     /// An unclear question, written again.
@@ -388,15 +390,16 @@ impl Jobs {
         item: ItemDraft,
         given: String,
         source: Option<String>,
+        correct: bool,
     ) {
         self.spawn(move || JobResult::Explained {
             ask,
-            text: flat(generate::explain_wrong(
-                llm.as_ref(),
-                &item,
-                &given,
-                source.as_deref(),
-            )),
+            correct,
+            text: flat(if correct {
+                generate::explain_right(llm.as_ref(), &item, &given, source.as_deref())
+            } else {
+                generate::explain_wrong(llm.as_ref(), &item, &given, source.as_deref())
+            }),
         });
     }
 
@@ -448,7 +451,7 @@ mod tests {
         let llm: Arc<dyn Llm> = Arc::new(FakeLlm::ok(["CORRECT", "because"]));
         assert_eq!(jobs.pending(), 0);
         jobs.judge(llm.clone(), Ask::Session(1), draft(), "a".into());
-        jobs.explain(llm, Ask::Session(1), draft(), "a".into(), None);
+        jobs.explain(llm, Ask::Session(1), draft(), "a".into(), None, false);
         jobs.test_connection(LlmConfig {
             base_url: "http://127.0.0.1:1/v1".into(),
             timeout_secs: 1,

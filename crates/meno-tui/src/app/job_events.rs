@@ -21,10 +21,10 @@ impl App {
                     }
                 });
             }
-            JobResult::Explained { ask, text } => {
-                self.with_run(|run, _| {
+            JobResult::Explained { ask, correct, text } => {
+                self.with_run(|run, env| {
                     if run.wants(&ask) {
-                        run.on_explained(text);
+                        run.on_explained(text, correct, env);
                     }
                 });
             }

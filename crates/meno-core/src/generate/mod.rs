@@ -809,3 +809,26 @@ pub fn answer_followup(
     ];
     llm.complete_quick(&msgs)
 }
+
+/// Why the learner's answer was right: the idea behind it, in a line or two, so
+/// a right answer is understood and not only recalled. `source` is the passage
+/// of the notes the question came from, when there is one.
+pub fn explain_right(
+    llm: &dyn Llm,
+    item: &ItemDraft,
+    given: &str,
+    source: Option<&str>,
+) -> Result<String, LlmError> {
+    let notes = source.map_or(String::new(), |s| {
+        format!("\nThe learner's notes say:\n{s}\n\nBase the explanation on the notes where they cover it.\n")
+    });
+    let msgs = [
+        Message::system("You are a concise tutor. The learner answered correctly. In at most two sentences, say why the answer is right: the idea or reason behind it, so they understand it and do not only recall it. If their wording differed from the reference answer, you may note that it means the same. Speak to the learner. No preamble, no restating the question, and do not just repeat the answer."),
+        Message::user(format!(
+            "{}\nLearner's answer: {}\n{notes}",
+            describe(item),
+            given
+        )),
+    ];
+    llm.complete_quick(&msgs)
+}

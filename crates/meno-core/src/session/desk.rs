@@ -199,6 +199,7 @@ impl RunEnv for Desk<'_> {
         RunSettings {
             auto_advance_ms: self.cfg.study.endless_auto_advance_ms,
             second_look: self.cfg.study.second_look,
+            explain_correct: self.cfg.study.explain_correct,
             generation_count: if self.cfg.study.generate_in_endless {
                 self.cfg.generation.count
             } else {
@@ -226,9 +227,16 @@ impl RunEnv for Desk<'_> {
         self.jobs.judge(self.llm.clone(), ask, item.clone(), answer);
     }
 
-    fn explain(&mut self, ask: Ask, item: &ItemDraft, answer: String, source: Option<String>) {
+    fn explain(
+        &mut self,
+        ask: Ask,
+        item: &ItemDraft,
+        answer: String,
+        source: Option<String>,
+        correct: bool,
+    ) {
         self.jobs
-            .explain(self.llm.clone(), ask, item.clone(), answer, source);
+            .explain(self.llm.clone(), ask, item.clone(), answer, source, correct);
     }
 
     fn citation(&self, item: ItemId) -> Option<crate::notes::Citation> {
