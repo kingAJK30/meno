@@ -99,8 +99,8 @@ fn variants_of_a_miss_use_new_wording_topics_and_tags() {
     let cfg = GenerationConfig::default();
     let req = GenRequest {
         deck_name: "Biology",
-        existing: &[miss.clone()],
-        misses: &[miss.clone()],
+        existing: std::slice::from_ref(&miss),
+        misses: std::slice::from_ref(&miss),
         count: 4,
         notes: &[NOTES.to_string()],
     };
