@@ -47,7 +47,7 @@ fn a_wrong_mark_can_be_overridden_and_the_model_explains_the_mistake() {
 
 #[test]
 fn a_close_call_is_judged_by_the_model() {
-    let mut t = TestApp::new(DECK, quiet(), vec!["CORRECT"]);
+    let mut t = TestApp::new(DECK, quiet(), vec!["CORRECT", "CORRECT"]);
     start(&mut t);
     t.type_str("the mitochondria of the cell");
     t.enter();
@@ -55,6 +55,7 @@ fn a_close_call_is_judged_by_the_model() {
     assert!(t.text().contains("Checking with the model"));
     t.enter(); // cannot advance while undecided
     assert_eq!(t.recorded(), 0);
+    t.job(); // the judge and the explainer both reply
     t.job();
     assert_eq!(t.verdict(), Some(true));
 }
@@ -65,6 +66,7 @@ fn an_unreachable_judge_falls_back_to_marking_it_yourself() {
     start(&mut t);
     t.type_str("the mitochondria of the cell");
     t.enter();
+    t.job(); // the judge and the explainer both fail
     t.job();
     assert!(t.status_is_error());
     assert_eq!(t.feedback().mark, Mark::Undecided);
@@ -291,4 +293,22 @@ fn t_switches_new_questions_off_for_one_deck() {
     assert_eq!(t.app.store.deck_generates(1).unwrap(), Some(false));
     t.key('t');
     assert_eq!(t.app.store.deck_generates(1).unwrap(), Some(true));
+}
+
+#[test]
+fn a_plain_miss_is_checked_by_the_model_when_second_look_is_on() {
+    let mut cfg = quiet();
+    cfg.study.second_look = true;
+    let mut t = TestApp::new(
+        "# Deck: D\n\nQ: Capital of France?\nA: Paris\n",
+        cfg,
+        vec!["CORRECT", "CORRECT"],
+    );
+    start(&mut t);
+    t.type_str("the french capital");
+    t.enter();
+    assert_eq!(t.feedback().mark, Mark::Judging);
+    t.job(); // the judge and the explainer both look
+    t.job();
+    assert_eq!(t.verdict(), Some(true), "right, only worded differently");
 }

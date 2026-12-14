@@ -123,3 +123,120 @@ fn variants_of_a_miss_use_new_wording_topics_and_tags() {
     println!("{tagged}/{} carry a topic", report.accepted.len());
     assert!(!report.accepted.is_empty());
 }
+
+/// The second look: answers the fuzzy grader would call wrong, put to the judge.
+/// Ground truth is written by hand.
+#[test]
+#[ignore]
+fn the_second_look_accepts_paraphrases_and_rejects_wrong_answers() {
+    use meno_core::generate::judge_answer;
+    use meno_core::grade::{grade_given, Given, Verdict};
+    let llm = client();
+    let cases = [
+        (
+            "What is the final electron acceptor in the electron transport chain?",
+            "Oxygen",
+            "the molecule O2",
+            true,
+        ),
+        (
+            "What is the final electron acceptor in the electron transport chain?",
+            "Oxygen",
+            "it is the gas we breathe in",
+            true,
+        ),
+        (
+            "What is the final electron acceptor in the electron transport chain?",
+            "Oxygen",
+            "nitrogen",
+            false,
+        ),
+        (
+            "What does glycolysis split glucose into?",
+            "Two pyruvate molecules",
+            "a pair of pyruvates",
+            true,
+        ),
+        (
+            "What does glycolysis split glucose into?",
+            "Two pyruvate molecules",
+            "lactic acid",
+            false,
+        ),
+        (
+            "Where does glycolysis happen?",
+            "The cytoplasm",
+            "in the cell's fluid, outside the mitochondria",
+            true,
+        ),
+        (
+            "Where does glycolysis happen?",
+            "The cytoplasm",
+            "the nucleus",
+            false,
+        ),
+        (
+            "How many ATP does fermentation yield per glucose?",
+            "Two",
+            "2",
+            true,
+        ),
+        (
+            "How many ATP does fermentation yield per glucose?",
+            "Two",
+            "thirty",
+            false,
+        ),
+        (
+            "Which enzyme makes most of the cell's ATP?",
+            "ATP synthase",
+            "the enzyme the protons flow through",
+            true,
+        ),
+        (
+            "Which enzyme makes most of the cell's ATP?",
+            "ATP synthase",
+            "rubisco",
+            false,
+        ),
+        (
+            "What makes bread rise?",
+            "Yeast fermentation producing carbon dioxide",
+            "gas released by yeast",
+            true,
+        ),
+    ];
+    let (mut right_ok, mut right_n, mut wrong_ok, mut wrong_n, mut grader_caught) = (0, 0, 0, 0, 0);
+    let t = Instant::now();
+    for (q, a, given, is_right) in cases {
+        let item = question(q, a);
+        let fuzzy = grade_given(&item, &Given::Text(given.into()));
+        if is_right && fuzzy != Verdict::Correct {
+            grader_caught += 1;
+        }
+        let v = judge_answer(&llm, &item, given).unwrap();
+        let said_right = v == Verdict::Correct;
+        println!(
+            "{} {:<48} -> {v:?}",
+            if said_right == is_right { "ok " } else { "BAD" },
+            given
+        );
+        if is_right {
+            right_n += 1;
+            right_ok += usize::from(said_right);
+        } else {
+            wrong_n += 1;
+            wrong_ok += usize::from(!said_right);
+        }
+    }
+    println!(
+        "right answers accepted {right_ok}/{right_n} (the fuzzy grader alone would have marked {grader_caught} of them wrong); wrong answers rejected {wrong_ok}/{wrong_n}; {:.1}s for {} calls",
+        t.elapsed().as_secs_f64(),
+        cases.len()
+    );
+    assert_eq!(wrong_ok, wrong_n, "a wrong answer must stay wrong");
+    assert!(
+        right_ok * 10 >= right_n * 7,
+        "most paraphrases are accepted"
+    );
+}

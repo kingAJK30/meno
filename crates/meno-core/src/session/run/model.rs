@@ -72,6 +72,9 @@ pub struct Feedback {
     pub auto_at: Option<Instant>,
     /// Questions the learner asked about the explanation, with the replies.
     pub followups: Vec<Followup>,
+    /// The fuzzy grader called this wrong; the model is asked in case it only
+    /// differs in wording. If it cannot be asked, the answer stays wrong.
+    pub second_look: bool,
 }
 
 /// A question about an explanation, and the model's reply once it is in.

@@ -42,6 +42,7 @@ impl FakeEnv {
                 // the tests of the pause set it themselves.
                 auto_advance_ms: 0,
                 generation_count: 0,
+                second_look: true,
             },
             reviews: vec![],
             fail_recording: false,
@@ -742,6 +743,8 @@ fn an_explainer_that_finds_the_answer_right_corrects_the_mark() {
     let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
     typ(&mut run, &mut env, "nope");
     key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(feedback(&run).mark, Mark::Judging, "a second look");
+    run.on_judged(Ok(Verdict::Incorrect), &mut env);
     assert_eq!(feedback(&run).verdict(), Some(false));
     run.on_explained(Ok("CORRECT".into()));
     assert_eq!(feedback(&run).verdict(), Some(true));
@@ -855,4 +858,55 @@ fn the_answer_is_recorded_with_how_long_it_took() {
     let s = env.reviews[0].signals;
     assert!(s.answer_ms.is_some() && s.feedback_ms.is_some());
     assert!(!s.gave_up);
+}
+
+#[test]
+fn a_plain_miss_is_put_to_the_model_in_case_it_only_differs_in_wording() {
+    let mut env = FakeEnv::new();
+    let mut run = start(
+        RunKind::Endless,
+        "# Deck: D\n\nQ: capital of France?\nA: Paris\n",
+        &mut env,
+    );
+    typ(&mut run, &mut env, "the french capital city");
+    key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(feedback(&run).mark, Mark::Judging);
+    assert_eq!(env.judged.len(), 1);
+    run.on_judged(Ok(Verdict::Correct), &mut env);
+    assert_eq!(
+        feedback(&run).verdict(),
+        Some(true),
+        "worded differently, right"
+    );
+}
+
+#[test]
+fn without_the_model_a_plain_miss_stays_wrong_and_is_not_left_to_the_learner() {
+    let mut env = FakeEnv::new();
+    let mut run = start(
+        RunKind::Endless,
+        "# Deck: D\n\nQ: capital of France?\nA: Paris\n",
+        &mut env,
+    );
+    typ(&mut run, &mut env, "london");
+    key(&mut run, &mut env, KeyCode::Enter);
+    run.on_judged(Err("refused".into()), &mut env);
+    assert_eq!(feedback(&run).verdict(), Some(false));
+    assert!(env.notes.is_empty(), "no scary message for an obvious miss");
+}
+
+#[test]
+fn giving_up_and_multiple_choice_are_not_sent_to_the_model() {
+    let mut env = FakeEnv::new();
+    let mut run = start(
+        RunKind::Endless,
+        "# Deck: D\n\nQ: capital of France?\nA: Paris\n",
+        &mut env,
+    );
+    run.on_key(
+        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
+        &mut env,
+    );
+    assert!(env.judged.is_empty());
+    assert_eq!(feedback(&run).verdict(), Some(false));
 }

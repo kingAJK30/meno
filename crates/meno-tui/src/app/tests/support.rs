@@ -35,6 +35,8 @@ pub fn quiet() -> Config {
     c.generation.count = 0;
     // A right answer waits for Enter, like a wrong one, unless a test asks for the pause.
     c.study.endless_auto_advance_ms = 0;
+    // One model call at a time keeps scripted replies in order.
+    c.study.second_look = false;
     c
 }
 

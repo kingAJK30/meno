@@ -198,6 +198,7 @@ impl RunEnv for Desk<'_> {
     fn settings(&self) -> RunSettings {
         RunSettings {
             auto_advance_ms: self.cfg.study.endless_auto_advance_ms,
+            second_look: self.cfg.study.second_look,
             generation_count: if self.cfg.study.generate_in_endless {
                 self.cfg.generation.count
             } else {

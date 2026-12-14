@@ -24,6 +24,8 @@ pub struct RunSettings {
     pub auto_advance_ms: u64,
     /// Questions to request per generation; 0 turns generation off.
     pub generation_count: usize,
+    /// Ask the model about a typed answer that looks plainly wrong.
+    pub second_look: bool,
 }
 
 pub trait RunEnv {

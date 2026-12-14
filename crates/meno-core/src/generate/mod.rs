@@ -621,7 +621,7 @@ pub fn generate(
 /// fuzzy grader called `Ambiguous`. Anything but a clear "correct" is `Incorrect`.
 pub fn judge_answer(llm: &dyn Llm, item: &ItemDraft, given: &str) -> Result<Verdict, LlmError> {
     let msgs = [
-        Message::system("You grade a learner's answer. Accept answers that mean the same as the reference, ignoring wording and minor typos; reject wrong or missing key facts. Reply with exactly one word: CORRECT or INCORRECT."),
+        Message::system("You grade a learner's answer. Accept an answer that means the same as the reference: different wording, a synonym, a symbol or formula, or a description that clearly identifies the same thing as the reference (for example 'the powerhouse of the cell' for mitochondria). Ignore minor typos. Reject an answer that names or describes something else, is too vague to tell, or leaves out a key fact. Reply with exactly one word: CORRECT or INCORRECT."),
         Message::user(format!("{}\nLearner's answer: {}", describe(item), given)),
     ];
     let reply = llm.complete_quick(&msgs)?.to_uppercase();

@@ -25,6 +25,8 @@ fn app_with_llm(
     mut cfg: Config,
     llm: Arc<dyn meno_core::llm::Llm>,
 ) -> (Router, Shared) {
+    // One model call at a time keeps scripted replies in order.
+    cfg.study.second_look = false;
     // No real Tesseract in these tests; one a test names itself is kept.
     if cfg.ocr.command == Config::default().ocr.command {
         cfg.ocr.command = String::new();

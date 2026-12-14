@@ -78,6 +78,7 @@ Everything else is a tuning knob and lives in the config file only (see the refe
 | `study.interleave` | `true` | Mix decks in flashcard sessions |
 | `study.endless_auto_advance_ms` | `0` | Pause before a correct endless answer moves on; `0` waits for `Enter` |
 | `study.generate_in_endless` | `true` | Write new questions during an endless session; `false` studies only the deck as it is |
+| `study.second_look` | `true` | Also ask the model about a typed answer that looks plainly wrong, in case it only differs in wording (one extra model call per wrong answer) |
 
 ## Nix modules
 

@@ -224,6 +224,11 @@ impl Run {
                 fb.mark = Mark::Decided(false);
                 self.maybe_explain(env);
             }
+            Err(_) if fb.second_look => {
+                // Only a second look at a plain miss: without the model it is a miss.
+                fb.mark = Mark::Decided(false);
+                self.maybe_explain(env);
+            }
             Err(e) => {
                 fb.mark = Mark::Undecided;
                 env.notify(

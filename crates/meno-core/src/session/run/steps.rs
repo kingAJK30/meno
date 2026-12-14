@@ -36,10 +36,17 @@ impl Run {
         let draft = active.item.draft.clone();
         self.timing.answered_at = Some(Instant::now());
         self.timing.gave_up = given.is_blank();
-        let mark = match grade_given(&draft, &given) {
-            Verdict::Correct => Mark::Decided(true),
-            Verdict::Incorrect => Mark::Decided(false),
-            Verdict::Ambiguous => Mark::Judging,
+        // An answer that does not match the reference is not always wrong: it may
+        // be worded differently. So a typed answer that the fuzzy grader calls
+        // wrong is also put to the model, unless nothing was typed.
+        let second_look = env.settings().second_look
+            && !given.is_blank()
+            && !matches!(draft.kind, crate::model::Kind::Choice { .. });
+        let (mark, second_look) = match grade_given(&draft, &given) {
+            Verdict::Correct => (Mark::Decided(true), false),
+            Verdict::Incorrect if second_look => (Mark::Judging, true),
+            Verdict::Incorrect => (Mark::Decided(false), false),
+            Verdict::Ambiguous => (Mark::Judging, false),
         };
         // Why an answer is wrong is written for that answer, only when it is
         // wrong; nothing stored with the question is shown here.
@@ -52,6 +59,7 @@ impl Run {
             source,
             auto_at: None,
             followups: Vec::new(),
+            second_look,
         });
         match mark {
             Mark::Judging => {

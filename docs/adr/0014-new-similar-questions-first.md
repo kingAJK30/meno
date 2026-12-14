@@ -36,3 +36,13 @@ A playtest showed Endless repeating questions: a learner who has seen a prompt c
 - **Explainer as second judge:** it recognised 4 of 4 right answers worded differently ("O2", "molecular oxygen", "oxygen gas", "it is oxygen") and wrongly accepted 0 of 4 wrong ones.
 - **Variants of a missed question:** four came back, all topic-tagged and rote/conceptual-tagged, with trigram similarity to the missed question of 0.08 to 0.13 (a copy would be near 1).
 - **Why wrong speed:** 0.4 s with the default settings against 0.2 s asking for no thinking and a short reply. This machine is fast; the gap is larger for a model that thinks before answering, which is the case that was slow on Windows, but that was not measured.
+
+## Second look at wrong answers
+
+A typed answer that the fuzzy grader calls wrong is also put to the model (the judge), unless nothing was typed (giving up) or the question is multiple choice. While it is checked the screen says so, and the explanation is already being written. If the model cannot be reached the answer stays wrong with no message. `study.second_look = false` turns it off (it costs a model call per wrong answer). The explainer is a second safety net: if it finds the answer was right it flips the mark.
+
+Measured on 12 hand-labelled answers (`live_variants::the_second_look_accepts_paraphrases_and_rejects_wrong_answers`): all 5 wrong answers stayed wrong and 5 of 7 right-but-different answers were accepted; the two missed were indirect descriptions ("the gas we breathe in", "the enzyme the protons flow through"). The fuzzy grader alone marked all 7 wrong. A prompt example that I tried at first turned one of those misses into a hit only because the example was the test case, so it was replaced.
+
+## Archives
+
+A `.meno` file carries each question's fact (as the position of the question that began it), its unclear mark, the deck's generation switch and, with progress, the review signals and each concept's mastery. All are optional fields, so older files import unchanged and an older Meno ignores them.

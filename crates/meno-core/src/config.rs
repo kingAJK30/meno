@@ -126,6 +126,9 @@ pub struct StudyConfig {
     /// Endless sessions: write new questions as you go. Off studies only the
     /// questions the deck already has.
     pub generate_in_endless: bool,
+    /// Put a typed answer the fuzzy grader calls wrong to the model too, in case
+    /// it only differs in wording. Costs one model call per wrong answer.
+    pub second_look: bool,
 }
 
 impl Default for StudyConfig {
@@ -136,6 +139,7 @@ impl Default for StudyConfig {
             interleave: true,
             endless_auto_advance_ms: 0,
             generate_in_endless: true,
+            second_look: true,
         }
     }
 }
