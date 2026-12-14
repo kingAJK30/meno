@@ -7,6 +7,8 @@
 # Nothing is downloaded from the internet and nothing outside a temp folder is
 # touched. Exits non-zero if any check fails.
 set -u
+# The installers offer to install Ollama and Tesseract; never do that in a test.
+export MENO_NO_DEPS=1
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"

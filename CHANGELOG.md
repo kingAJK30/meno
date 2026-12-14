@@ -4,8 +4,17 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## Unreleased
 
+### Fixed
+- `meno web` opens your browser by default (`--no-open` to stop it; `--open` is gone). The delete and "mark it yourself" messages no longer name keys that the browser version does not have. A PDF read by an image model goes straight into the notes list instead of waiting in the image review. The generate button is next to Study on the deck page, and a box of several chosen files lists their names.
+- A wrong mark can be corrected: the explainer now first decides whether the answer was in fact right (worded differently), and if so the answer is marked correct. Giving up is never marked correct.
+
 ### Changed
-- **`meno web` replaces the separate `meno-web` program.** The browser version is a subcommand of `meno`, so there is one program to install, update and remove. It takes the same options (`--bind`, `--open`, `--token`) and the global `--config` and `--db`. Releases, the install scripts, the Homebrew and Scoop packages and the Docker image carry only `meno`; the Nix `meno-web` package and `mkMenoWeb` are gone (use `meno`, or `nix run github:kingAJK30/meno#web`), and `services.meno-web` now runs `meno web`. An old `meno-web` left in your install folder can be deleted.
+- **Questions are asked differently.** New questions come first; a question answered right the first time is not asked again while anything else is left. A miss is followed by a new, similar question (written in the background with another wording and angle), and a short rote one (a term, date or formula) is also asked word for word again, once, later. Nothing, nor its wording, comes back within the last five questions unless the deck is too small. When nothing new is left, the questions you missed come back first. See ADR 0014.
+- A correct answer waits for Enter by default (`study.endless_auto_advance_ms = 0`), and `study.generate_in_endless = false` studies only the deck as it is.
+- The install scripts offer to install Ollama and Tesseract, and to download the default model (`--yes`, `--no-deps`; `-Yes`, `-NoDeps` on Windows).
+
+### Changed
+- **`meno web` replaces the separate `meno-web` program.** The browser version is a subcommand of `meno`, so there is one program to install, update and remove. It takes the same options (`--bind`, `--no-open`, `--token`) and the global `--config` and `--db`. Releases, the install scripts, the Homebrew and Scoop packages and the Docker image carry only `meno`; the Nix `meno-web` package and `mkMenoWeb` are gone (use `meno`, or `nix run github:kingAJK30/meno#web`), and `services.meno-web` now runs `meno web`. An old `meno-web` left in your install folder can be deleted.
 
 ## 0.9.0 - 2026-12-12
 

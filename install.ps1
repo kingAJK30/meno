@@ -4,13 +4,17 @@
 #
 # It downloads the Windows build from the GitHub release, checks its SHA-256
 # checksum, and puts meno.exe (the terminal app; `meno web` is the browser version) in %LOCALAPPDATA%\Programs\meno, which it adds to your PATH (for you
-# only). It does not need administrator rights and changes nothing else.
+# only). It does not need administrator rights. Afterwards it offers, one question
+# at a time, to install Ollama (the AI model server) and Tesseract (for scanned
+# PDFs and photos) with winget if they are missing. Set `$env:MENO_YES = '1'` to
+# say yes to all, or `$env:MENO_NO_DEPS = '1'` to skip the offers (or -Yes / -NoDeps).
 #
 # To choose a version or a folder, set these first (in the same window):
 #   $env:MENO_VERSION = 'v0.9.0-rc.3'     # a particular release
 #   $env:MENO_PRE = '1'                   # the newest release, even a pre-release
 #   $env:MENO_INSTALL_DIR = 'C:\tools\meno'
-#   irm https://raw.githubusercontent.com/kingAJK/meno/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/kingAJK30/meno/main/install.ps1 | iex
+# Or download| iex
 # Or download the script and pass -Version, -Pre or -Dir to it.
 #
 # To remove Meno, delete that folder and take it out of your PATH.
@@ -20,12 +24,16 @@
 $Version = $env:MENO_VERSION
 $Dir = $env:MENO_INSTALL_DIR
 $Pre = [bool]$env:MENO_PRE
+$Yes = [bool]$env:MENO_YES
+$NoDeps = [bool]$env:MENO_NO_DEPS
 for ($i = 0; $i -lt $args.Count; $i++) {
     switch -Regex ($args[$i]) {
         '^-{1,2}Version$' { $i++; $Version = $args[$i] }
         '^-{1,2}Dir$'     { $i++; $Dir = $args[$i] }
         '^-{1,2}Pre$'     { $Pre = $true }
-        default           { throw "Unknown option: $($args[$i]) (use -Version, -Pre or -Dir)" }
+        '^-{1,2}Yes$'     { $Yes = $true }
+        '^-{1,2}NoDeps$'  { $NoDeps = $true }
+        default           { throw "Unknown option: $($args[$i]) (use -Version, -Pre, -Dir, -Yes or -NoDeps)" }
     }
 }
 
@@ -129,6 +137,46 @@ Write-Host ''
 $said = try { & (Join-Path $Dir 'meno.exe') --version } catch { 'meno' }
 Write-Host "Installed: $said in $Dir"
 if ($changedPath) { Write-Host "Added $Dir to your PATH. Open a new terminal window for it to take effect." }
+# --- Ollama and Tesseract -----------------------------------------------------
+
+function Ask-Yes($question) {
+    if ($Yes) { return $true }
+    try { $reply = Read-Host "$question [Y/n]" } catch { return $false }
+    return -not ($reply -match '^\s*n')
+}
+
+function Have($name) {
+    return [bool](Get-Command $name -ErrorAction SilentlyContinue)
+}
+
+function Install-With-Winget($id, $what) {
+    if (-not (Have 'winget')) {
+        Write-Host "winget is not available here, so install $what yourself (see the links below)."
+        return $false
+    }
+    winget install --id $id -e --accept-package-agreements --accept-source-agreements
+    if ($LASTEXITCODE -ne 0) { Write-Host "$what did not install."; return $false }
+    return $true
+}
+
+if (-not $NoDeps) {
+    if (-not (Have 'ollama')) {
+        Write-Host ''
+        Write-Host 'Ollama runs the AI model that writes your questions.'
+        if (Ask-Yes 'Install Ollama now?') { [void](Install-With-Winget 'Ollama.Ollama' 'Ollama') }
+    }
+    if (-not (Have 'tesseract') -and -not (Test-Path 'C:\Program Files\Tesseract-OCR\tesseract.exe')) {
+        Write-Host ''
+        Write-Host 'Tesseract reads scanned PDFs and photos.'
+        if (Ask-Yes 'Install Tesseract now?') { [void](Install-With-Winget 'UB-Mannheim.TesseractOCR' 'Tesseract') }
+    }
+    $ollamaExe = if (Have 'ollama') { 'ollama' } elseif (Test-Path "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe") { "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" } else { $null }
+    if ($ollamaExe -and -not ((& $ollamaExe list 2>$null) -match 'qwen3:8b')) {
+        if (Ask-Yes 'Download the default AI model, qwen3:8b (about 5 GB)?') { & $ollamaExe pull qwen3:8b }
+    }
+    Write-Host 'Programs just installed may need a new terminal window before Meno can find them.'
+}
+
 Write-Host ''
 Write-Host 'Next:'
 Write-Host '  meno          open the app (press ? for the keys)'
