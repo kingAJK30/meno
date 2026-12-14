@@ -16,9 +16,9 @@ pub struct WebArgs {
     /// Address to listen on. Anything but loopback needs an access token.
     #[arg(long, default_value = "127.0.0.1:7878", value_name = "ADDR")]
     pub bind: SocketAddr,
-    /// Open the page in a browser once the server is up.
+    /// Do not open the page in a browser once the server is up.
     #[arg(long)]
-    pub open: bool,
+    pub no_open: bool,
     /// Access token (at least 8 characters of letters, digits and -._~+/=).
     /// Prefer the environment variable: command lines are visible to other users.
     #[arg(
@@ -76,15 +76,17 @@ pub fn run(args: WebArgs, config: Option<PathBuf>, db: Option<PathBuf>) -> Resul
             .await
             .with_context(|| format!("binding {}", args.bind))?;
         let url = format!("http://{}/", listener.local_addr()?);
+        // A browser on this machine is no use when serving over the network.
+        let open = !args.no_open && args.bind.ip().is_loopback();
         println!(
-            "Meno is open in your browser at {url}{}   (Ctrl-C to stop)",
+            "Meno is running at {url}{}   (Ctrl-C to stop)",
             if token.is_some() {
                 " (access token required)"
             } else {
                 ""
             }
         );
-        if args.open {
+        if open {
             open_browser(&url);
         }
         axum::serve(listener, app)
@@ -104,7 +106,10 @@ fn open_browser(url: &str) {
         Command::new("open").arg(url).spawn()
     } else if cfg!(windows) {
         // `start` takes a window title first, so give it an empty one.
-        Command::new("cmd").args(["/C", "start", "", url]).spawn()
+        Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .or_else(|_| Command::new("explorer.exe").arg(url).spawn())
     } else {
         Command::new("xdg-open").arg(url).spawn()
     };

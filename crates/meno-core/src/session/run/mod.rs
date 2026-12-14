@@ -191,7 +191,9 @@ impl Run {
             Err(e) => {
                 fb.mark = Mark::Undecided;
                 env.notify(
-                    format!("Judge unavailable ({e}). Mark it yourself: y = right, n = wrong"),
+                    format!(
+                        "Judge unavailable ({e}). Mark it yourself: I was right or I was wrong"
+                    ),
                     true,
                 );
             }

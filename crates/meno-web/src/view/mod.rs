@@ -262,10 +262,10 @@ pub fn deck(page: DeckPage, notice: Option<Notice>) -> String {
     let style_form = style_form(id, style);
     let mut b = format!(
         r#"<h1>{}</h1><p class="dim">{} questions · {} new · {} due</p>
-<div class="row">{study}</div>
+<div class="row">{study}{write}</div>
 {style_form}
 <details><summary class="dim">More options</summary><form method="post" action="/decks/{id}/study" class="row"><button name="mode" value="cards">Flashcards</button></form>
-<div class="row">{write}{export}
+<div class="row">{export}
 <form class="inline" method="post" action="/decks/{id}/delete" data-confirm="Delete this deck and its history?"><button class="danger">Delete deck</button></form></div></details>"#,
         esc(&deck.name),
         progress.total,
@@ -322,7 +322,7 @@ fn write_form(id: i64, plan: &Regeneration) -> String {
     if plan.notes > 0 {
         s.push_str(r#"<option value="replace">Replace them all from my notes</option>"#);
     }
-    s.push_str(r#"</select> <button>Write questions</button></form>"#);
+    s.push_str(r#"</select> <button>Generate questions</button></form>"#);
     s
 }
 
@@ -563,7 +563,7 @@ fn notes_tab_body(deck: i64, notes: &[NoteInfo], plan: &Regeneration) -> String 
     if !notes.is_empty() {
         let _ = write!(
             b,
-            r#"<p class="dim">The {} note{} above are what questions are written from. After changing them, <strong>Regenerate</strong> (at the top) writes a fresh set from all of them, or <strong>Generate more questions</strong> adds to what you have.</p>"#,
+            r#"<p class="dim">The {} note{} above are what questions are written from. After changing them, use <strong>Generate questions</strong> (at the top) to add more questions or replace them all from the notes.</p>"#,
             plan.notes,
             if plan.notes == 1 { "" } else { "s" }
         );

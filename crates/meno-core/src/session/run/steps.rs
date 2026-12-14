@@ -143,7 +143,7 @@ impl Run {
         if !self.delete_armed {
             self.delete_armed = true;
             env.notify(
-                "Press d again to delete this question for good (any other key cancels)".into(),
+                "Delete this question for good? Choose delete again to confirm (anything else cancels)".into(),
                 false,
             );
             return Signal::Continue;

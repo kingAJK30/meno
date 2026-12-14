@@ -116,11 +116,11 @@ meno paths                    print the config and database locations
 `meno web` serves the same library, scheduling and study modes in a browser. It uses the same database and config as the terminal app, so reviews made in either show up in both.
 
 ```text
-meno web [--bind ADDR] [--open] [--config FILE] [--db FILE] [--token TOKEN]
+meno web [--bind ADDR] [--no-open] [--config FILE] [--db FILE] [--token TOKEN]
 
-meno web                          serve on http://127.0.0.1:7878
+meno web                          serve and open http://127.0.0.1:7878
 meno web --bind 127.0.0.1:9000    another port
-meno web --open                   also open the page in your browser
+meno web --no-open                do not open the page in your browser
 ```
 
 The pages mirror the terminal screens: the library (make a deck from notes, import a `.meno` file or paste deck text), a deck (study it, add, edit or delete questions, add or delete notes, write questions, export), the flashcard and endless sessions, results, stats and settings. The look follows the terminal app: monospace, boxed panels and bracketed buttons, with keys `1`–`4` for choices and ratings and `g`, `s`, `,` for Library, Stats and Settings. Pages are plain HTML that works without JavaScript apart from live updates (a model's verdict arriving, endless auto-advance) and typeset math, which use bundled copies of htmx and [KaTeX](https://katex.org), so nothing is loaded from the internet. Without JavaScript, math shows as its TeX source.

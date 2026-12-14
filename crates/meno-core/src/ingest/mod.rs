@@ -967,7 +967,13 @@ pub fn store_batch(
     for item in batch {
         match item {
             Err(e) => out.failed.push(e),
-            Ok(note) if note.from_image => {
+            // Only a picture is held for checking. A PDF read by a model goes straight
+            // into the notes (it can run to hundreds of pages, and a note that is
+            // not in the list looks lost); its warning says a model read it.
+            Ok(note)
+                if note.from_image
+                    && matches!(format_of(&note.filename), Some(Format::Image(_))) =>
+            {
                 if let Some(w) = &note.warning {
                     out.warnings.push(format!("{}: {w}", note.filename));
                 }

@@ -131,7 +131,7 @@ impl Default for StudyConfig {
             retention: 0.9,
             new_per_deck: 10,
             interleave: true,
-            endless_auto_advance_ms: 700,
+            endless_auto_advance_ms: 0,
         }
     }
 }

@@ -1142,7 +1142,7 @@ async fn the_write_control_adds_or_replaces_and_asks_before_replacing() {
     let page = get(&app, &format!("/decks/{id}")).await.body;
     assert!(
         page.contains(&format!(r#"action="/decks/{id}/write""#))
-            && page.contains(">Write questions</button>"),
+            && page.contains(">Generate questions</button>"),
         "{page}"
     );
     assert!(
@@ -1165,7 +1165,7 @@ async fn the_write_control_adds_or_replaces_and_asks_before_replacing() {
     assert!(get(&app, &format!("/decks/{id}?tab=notes"))
         .await
         .body
-        .contains(">Write questions</button>"));
+        .contains(">Generate questions</button>"));
 }
 
 #[tokio::test]
