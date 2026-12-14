@@ -70,6 +70,15 @@ pub struct Feedback {
     pub source: Option<crate::notes::Citation>,
     /// Auto-advancing runs: when this correct answer moves on by itself.
     pub auto_at: Option<Instant>,
+    /// Questions the learner asked about the explanation, with the replies.
+    pub followups: Vec<Followup>,
+}
+
+/// A question about an explanation, and the model's reply once it is in.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Followup {
+    pub question: String,
+    pub answer: Option<String>,
 }
 
 impl Feedback {

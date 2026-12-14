@@ -27,6 +27,7 @@ Deck
 Studying
   Enter checks your answer      Ctrl-G I don't know
   After an answer:  Enter next   e edit   d delete (press twice)
+                    u the question is unclear   f ask about the explanation
                     y / n overrule the mark
   Flashcards:  Space shows the answer, then 1 Again  2 Hard  3 Good  4 Easy
   Esc ends the session; what you answered is kept.

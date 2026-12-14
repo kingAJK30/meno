@@ -92,6 +92,7 @@ pub fn router(shared: Shared, guard: Guard) -> Router {
         .route("/decks/{id}/write", post(write))
         .route("/decks/{id}/study", post(study))
         .route("/decks/{id}/style", post(set_style))
+        .route("/decks/{id}/generating", post(set_generating))
         .route("/study/cards", post(study_all))
         .route("/items/{id}/edit", get(edit_form).post(edit_save))
         .route("/items/{id}/delete", post(delete_item))
@@ -542,6 +543,30 @@ async fn set_style(
     .await
 }
 
+/// Turn writing new questions while studying on or off for one deck.
+async fn set_generating(
+    State(s): State<Shared>,
+    Path(id): Path<DeckId>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Response {
+    let on = fields.iter().any(|(k, v)| k == "to" && v == "on");
+    s.with(move |i| {
+        match i.store.set_deck_generates(id, Some(on)) {
+            Ok(()) => i.notify(
+                if on {
+                    "New questions will be written as you study"
+                } else {
+                    "Studying only the questions already in the deck"
+                },
+                false,
+            ),
+            Err(e) => i.notify(e.to_string(), true),
+        }
+        to(format!("/decks/{id}"))
+    })
+    .await
+}
+
 async fn deck(
     State(s): State<Shared>,
     Path(id): Path<DeckId>,
@@ -569,6 +594,13 @@ async fn deck(
                         plan: &plan,
                         style: &i.store.deck_style(id).unwrap_or_default(),
                         notes_tab,
+                        mastery: &i.store.mastery(id, Utc::now()).unwrap_or_default(),
+                        generates: i
+                            .store
+                            .deck_generates(id)
+                            .ok()
+                            .flatten()
+                            .unwrap_or(i.cfg.study.generate_in_endless),
                     },
                     i.notice.take(),
                 )),

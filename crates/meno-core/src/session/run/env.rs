@@ -8,6 +8,15 @@ use crate::study::ReviewInput;
 
 use crate::session::jobs::Ask;
 
+/// What the model needs to answer a question about an explanation.
+#[derive(Debug, Clone)]
+pub struct FollowUp {
+    pub item: ItemDraft,
+    pub given: String,
+    pub explanation: String,
+    pub question: String,
+}
+
 /// The settings a run reads. Copied in, so changing them mid-run is harmless.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunSettings {
@@ -41,6 +50,19 @@ pub trait RunEnv {
 
     /// Ask the model for new questions for a deck. Returns whether a request was made.
     fn generate(&mut self, ask: Ask, deck: DeckId, misses: Vec<ItemDraft>, count: usize) -> bool;
+
+    /// How many questions to ask the model for in this deck: 0 when this deck
+    /// (or every deck) has generation turned off.
+    fn generation_count_for(&self, _deck: Option<DeckId>) -> usize {
+        self.settings().generation_count
+    }
+
+    /// The learner called this question unclear: remember it, and have it
+    /// reworded in the background.
+    fn unclear(&mut self, _item: ItemId, _draft: &ItemDraft) {}
+
+    /// The learner asked about an explanation. The reply comes back later.
+    fn follow_up(&mut self, _ask: Ask, _context: FollowUp) {}
 
     /// Tell the learner something (an error when `error` is set).
     fn notify(&mut self, text: String, error: bool);

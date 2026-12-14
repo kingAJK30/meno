@@ -37,8 +37,8 @@ pub(super) fn draw(f: &mut Frame, area: Rect, st: &meno_core::stats::Stats) {
 
     let mut lines = vec![Line::from(Span::styled(
         format!(
-            " {:<24}{:>6}{:>6}{:>6}{:>8}{:>10}",
-            "Deck", "total", "new", "due", "mature", "accuracy"
+            " {:<24}{:>9}{:>6}{:>6}{:>6}{:>10}",
+            "Deck", "mastery", "total", "new", "due", "accuracy"
         ),
         dim(),
     ))];
@@ -47,12 +47,13 @@ pub(super) fn draw(f: &mut Frame, area: Rect, st: &meno_core::stats::Stats) {
             .accuracy()
             .map_or("-".to_string(), |a| format!("{:.0}%", a * 100.0));
         lines.push(Line::from(format!(
-            " {:<24}{:>6}{:>6}{:>6}{:>8}{:>10}",
+            " {:<24}{:>9}{:>6}{:>6}{:>6}{:>10}",
             first_line(&d.name, 22),
+            d.mastery()
+                .map_or("-".to_string(), |m| format!("{:.0}%", m * 100.0)),
             d.total,
             d.new,
             d.due,
-            d.mature,
             acc
         )));
     }

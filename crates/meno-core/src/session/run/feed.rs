@@ -52,6 +52,15 @@ impl Feed {
         self.stream.answered()
     }
 
+    /// What the database knows about the pool: facts, unclear marks, mastery.
+    pub fn set_meta(
+        &mut self,
+        metas: &std::collections::HashMap<ItemId, crate::meta::ItemMeta>,
+        mastery: std::collections::HashMap<String, f64>,
+    ) {
+        self.stream.set_meta(metas, mastery);
+    }
+
     pub fn generating(&self) -> bool {
         self.generating
     }
@@ -62,6 +71,10 @@ impl Feed {
 
     pub fn best_streak(&self) -> usize {
         self.stream.best_streak()
+    }
+
+    pub fn recycling(&self) -> bool {
+        self.stream.recycling()
     }
 
     pub fn improvement(&self) -> crate::endless::Improvement {
@@ -77,8 +90,8 @@ impl Feed {
         Some(item)
     }
 
-    pub(super) fn record(&mut self, item: &Item, correct: bool) {
-        self.stream.record(item, correct);
+    pub(super) fn record(&mut self, item: &Item, correct: bool, signals: &crate::policy::Signals) {
+        self.stream.record(item, correct, signals);
         self.variant_owed |= !correct;
     }
 

@@ -83,7 +83,14 @@ pub fn plan_endless(store: &Store, rng: &mut fastrand::Rng, deck: DeckId) -> Res
     if pool.is_empty() {
         return Err("This deck has no questions to start from".into());
     }
-    let feed = Feed::new(pool, fastrand::Rng::with_seed(rng.u64(..)));
+    let mut feed = Feed::new(pool, fastrand::Rng::with_seed(rng.u64(..)));
+    let mastery = store
+        .mastery(deck, Utc::now())
+        .map_err(text)?
+        .into_iter()
+        .map(|c| (c.name, c.mastery))
+        .collect();
+    feed.set_meta(&store.metas(deck).map_err(text)?, mastery);
     Ok(Plan {
         kind: RunKind::Endless,
         title: format!("Endless: {name}"),
@@ -237,6 +244,29 @@ impl RunEnv for Desk<'_> {
 
     fn notify(&mut self, text: String, error: bool) {
         (self.say)(text, error);
+    }
+
+    fn generation_count_for(&self, deck: Option<DeckId>) -> usize {
+        let on = deck
+            .and_then(|d| self.store.deck_generates(d).ok().flatten())
+            .unwrap_or(self.cfg.study.generate_in_endless);
+        if on {
+            self.cfg.generation.count
+        } else {
+            0
+        }
+    }
+
+    fn unclear(&mut self, item: ItemId, draft: &ItemDraft) {
+        if let Err(e) = self.store.set_unclear(item, true) {
+            (self.say)(crate::friendly::save_problem(&e), true);
+            return;
+        }
+        self.jobs.reword(self.llm.clone(), item, draft.clone());
+    }
+
+    fn follow_up(&mut self, ask: Ask, context: super::run::FollowUp) {
+        self.jobs.follow_up(self.llm.clone(), ask, context);
     }
 }
 

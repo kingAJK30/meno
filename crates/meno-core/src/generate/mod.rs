@@ -29,6 +29,11 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     a.intersection(b).count() as f64 / union as f64
 }
 
+/// How alike two questions are, from 0 to 1 (trigram overlap of prompt and answers).
+pub fn similarity(a: &ItemDraft, b: &ItemDraft) -> f64 {
+    jaccard(&trigrams(&item_text(a)), &trigrams(&item_text(b)))
+}
+
 /// The deck's questions with each one's trigrams worked out once, so checking a
 /// candidate costs one pass over them instead of re-normalising every text.
 struct Known {
@@ -85,6 +90,12 @@ struct WireItem {
     text: Option<String>,
     answers: Option<Vec<String>>,
     options: Option<Vec<WireOption>>,
+    /// A fact to memorise (true) or an idea to understand (false).
+    #[serde(default)]
+    rote: Option<bool>,
+    /// The topics of the notes the question is about.
+    #[serde(default)]
+    concepts: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -120,7 +131,26 @@ fn is_placeholder_blank(blank: &str) -> bool {
     PLACEHOLDERS.contains(&normalise(blank).as_str())
 }
 
+/// The tags a written question carries: its topics and how it may repeat.
+fn tags_of(w: &WireItem) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    for c in w.concepts.iter().take(2) {
+        let c = clean(c);
+        let tag = format!("{}{c}", crate::mastery::TAG);
+        if !c.is_empty() && c.chars().count() <= 40 && !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    match w.rote {
+        Some(true) => tags.push(crate::meta::EXACT.into()),
+        Some(false) => tags.push(crate::meta::REWORD.into()),
+        None => {}
+    }
+    tags
+}
+
 fn wire_to_item(w: WireItem) -> Option<ItemDraft> {
+    let tags = tags_of(&w);
     let (prompt, kind) = match w.kind.as_str() {
         "short" => {
             let mut answers: Vec<String> = Vec::new();
@@ -182,8 +212,9 @@ fn wire_to_item(w: WireItem) -> Option<ItemDraft> {
         // Why an answer is wrong is written when it is wrong, from the learner's
         // own answer, not stored with the question.
         explanation: None,
-        // Tags were noise ("plant physiology"), so the model is not asked for them.
-        tags: vec![],
+        // Tags are only used for what the study engine needs: the topic (for
+        // Mastery) and whether the question may be asked word for word again.
+        tags,
     })
 }
 
@@ -308,7 +339,8 @@ const SCHEMA: &str = r#"Reply with ONLY a JSON array. Each element is one of:
 Exactly one option is correct in a choice question.
 In a cloze, put the real missing term inside the double braces (as {{Everest}} above), never a placeholder such as "answer" or "blank".
 A cloze is one sentence (two at most), taken or adapted from the notes, never a whole paragraph.
-Write mathematics as TeX between dollar signs, for example $x^2 + 1$ or $\frac{a}{b}$."#;
+Write mathematics as TeX between dollar signs, for example $x^2 + 1$ or $\frac{a}{b}$.
+Every element also has "rote": true when the question is a fact to memorise (a term, name, date, number or formula) and false when it asks why or how, or to apply, compare or explain; and "concepts": one or two short topic names (two to four words) from the notes, for example "concepts":["Cell respiration"]."#;
 
 fn describe(item: &ItemDraft) -> String {
     match item.kind {
@@ -423,6 +455,17 @@ fn generation_prompt(req: &GenRequest, cfg: &GenerationConfig, n: usize) -> Vec<
         "\nThis time lean toward questions about {}.\n",
         ANGLES[req.existing.len() % ANGLES.len()]
     ));
+    if !cfg.concepts.is_empty() {
+        user.push_str(&format!(
+            "\nTopics this deck already uses (reuse these names where a question fits; add a new name only for a topic not listed): {}.\n",
+            cfg.concepts.join(", ")
+        ));
+    }
+    if let Some(focus) = &cfg.focus {
+        user.push_str(&format!(
+            "\nThe learner knows the topic \"{focus}\" least: write most of the questions about it.\n"
+        ));
+    }
     user.push_str(&style_rules(cfg));
     user.push_str(&format!("\nWrite {n} new questions. Mix question types where it fits. Every answer must be factually correct and unambiguous."));
     vec![
@@ -722,3 +765,47 @@ pub fn generate_from_notes(
 
 #[cfg(test)]
 mod notes_tests;
+
+// ------------------------------------------------------- unclear and follow-up
+
+/// Write an unclear question again, so it asks for the same thing plainly. The
+/// answer stays the same; the topics and repeat tags are kept.
+pub fn reword_question(llm: &dyn Llm, item: &ItemDraft) -> Result<ItemDraft, LlmError> {
+    let msgs = [
+        Message::system(format!(
+            "You rewrite a study question the learner found unclear. Keep the same fact and the same answer; make clear exactly what is being asked (say what kind of answer is wanted, remove ambiguity, one idea per question).\n{SCHEMA}\nReply with an array of exactly one element."
+        )),
+        Message::user(format!("The unclear question:\n{}", describe(item))),
+    ];
+    let reply = llm.complete(&msgs)?;
+    let (mut drafts, _) = parse_candidates(&reply);
+    let mut new = drafts
+        .drain(..)
+        .next()
+        .ok_or_else(|| LlmError::BadResponse("the model did not rewrite the question".into()))?;
+    // The same fact: keep what the study engine knows about it.
+    new.tags = item.tags.clone();
+    new.explanation = item.explanation.clone();
+    Ok(new)
+}
+
+/// Answer a learner's question about an explanation of their wrong answer.
+pub fn answer_followup(
+    llm: &dyn Llm,
+    item: &ItemDraft,
+    given: &str,
+    explanation: &str,
+    question: &str,
+) -> Result<String, LlmError> {
+    let msgs = [
+        Message::system("You are a concise tutor. The learner got a question wrong and was given an explanation; now they are asking about it. Answer their question directly in at most four sentences, using the question's reference answer as the truth. Speak to the learner."),
+        Message::user(format!(
+            "{}\nLearner's answer: {}\nExplanation they were given: {}\n\nThe learner asks: {}",
+            describe(item),
+            given,
+            explanation,
+            question
+        )),
+    ];
+    llm.complete(&msgs)
+}

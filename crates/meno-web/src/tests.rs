@@ -1900,7 +1900,10 @@ async fn check_buttons(shared: &Shared, run: &str, html: &str, what: &str) -> us
                 _ => 0,
             })
             .await;
-        assert!(keys > 0, "{what}: there is a {a:?} button the run ignores");
+        assert!(
+            keys > 0 || crate::state::handled_directly(a),
+            "{what}: there is a {a:?} button the run ignores"
+        );
     }
     acts.len()
 }

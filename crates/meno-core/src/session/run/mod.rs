@@ -26,9 +26,9 @@ use crate::store::{DeckId, Item, ItemId};
 use crate::study::{ReviewInput, SessionId};
 
 pub use answer::AnswerState;
-pub use env::{RunEnv, RunSettings};
+pub use env::{FollowUp, RunEnv, RunSettings};
 pub use feed::Feed;
-pub use model::{Active, Explanation, Feedback, Mark, Phase, RunKind, Step};
+pub use model::{Active, Explanation, Feedback, Followup, Mark, Phase, RunKind, Step};
 pub use questions::Questions;
 
 use crate::session::jobs::Ask;
@@ -46,6 +46,30 @@ pub enum Signal {
     /// The learner wants to edit this question: show an editor, then call
     /// `Run::item_edited` with what was saved.
     Edit(ItemId),
+    /// The learner wants to ask about the explanation: show a one-line prompt,
+    /// then call `Run::ask_followup` with what they typed.
+    Followup,
+}
+
+/// When things happened on the current question, for the signals recorded with
+/// the answer (see `policy`).
+#[derive(Clone, Copy, Debug)]
+struct Timing {
+    shown_at: Instant,
+    answered_at: Option<Instant>,
+    gave_up: bool,
+    followed_up: bool,
+}
+
+impl Timing {
+    fn start() -> Self {
+        Timing {
+            shown_at: Instant::now(),
+            answered_at: None,
+            gave_up: false,
+            followed_up: false,
+        }
+    }
 }
 
 pub struct Run {
@@ -58,6 +82,9 @@ pub struct Run {
     pub correct: usize,
     /// `d` was pressed once on this question; a second press deletes it.
     delete_armed: bool,
+    timing: Timing,
+    /// The last question was an old one asked again for want of new ones.
+    told_recycling: bool,
 }
 
 impl Run {
@@ -79,6 +106,8 @@ impl Run {
             phase: Phase::Waiting,
             correct: 0,
             delete_armed: false,
+            timing: Timing::start(),
+            told_recycling: false,
         };
         let signal = run.present_next(env);
         run.top_up(env);
@@ -148,7 +177,10 @@ impl Run {
         match step {
             Step::Answer(_) => "Enter submit · Ctrl-G don't know · Esc end",
             Step::Feedback(fb) if fb.verdict().is_none() => "y I was right · n I was wrong",
-            Step::Feedback(_) => "Enter next · e edit · d delete · ? more · Esc end",
+            Step::Feedback(fb) if matches!(fb.explanation, Explanation::Ready(_)) => {
+                "Enter next · f ask · u unclear · e edit · ? more · Esc end"
+            }
+            Step::Feedback(_) => "Enter next · u unclear · e edit · d delete · ? more · Esc end",
             Step::Front => "Space show answer · ? more · Esc end",
             Step::Back => "1 again · 2 hard · 3 good · 4 easy · ? more · Esc end",
         }
@@ -183,7 +215,11 @@ impl Run {
             return;
         }
         match verdict {
-            Ok(Verdict::Correct) => fb.mark = Mark::Decided(true),
+            Ok(Verdict::Correct) => {
+                fb.mark = Mark::Decided(true);
+                // It was right: an explanation written meanwhile is not wanted.
+                fb.explanation = Explanation::Absent;
+            }
             Ok(Verdict::Incorrect | Verdict::Ambiguous) => {
                 fb.mark = Mark::Decided(false);
                 self.maybe_explain(env);
@@ -287,8 +323,9 @@ impl Run {
         let settings = env.settings();
         if matches!(self.phase, Phase::Waiting) {
             let ask = Ask::Session(self.session);
+            let count = self.gen_count(env);
             if let (Questions::Stream(feed), Some(deck)) = (&mut self.questions, self.deck_id) {
-                feed.retry_if_waiting(now, ask, deck, settings.generation_count, env);
+                feed.retry_if_waiting(now, ask, deck, count, env);
             }
             return Signal::Continue;
         }
@@ -319,10 +356,12 @@ impl Run {
             Some(item) => {
                 let step = self.kind.first_step(&item);
                 self.phase = Phase::Active(Active { item, step });
+                self.timing = Timing::start();
+                self.say_if_recycling(env);
                 Signal::Continue
             }
             None if matches!(self.questions, Questions::Fixed { .. }) => Signal::Finish,
-            None if env.settings().generation_count == 0 => {
+            None if self.gen_count(env) == 0 => {
                 env.notify("No questions are left to ask.".into(), false);
                 Signal::Finish
             }
@@ -342,6 +381,7 @@ impl Run {
         answer: Option<String>,
         env: &mut dyn RunEnv,
     ) -> Signal {
+        let signals = self.signals(correct);
         let Phase::Active(active) = &self.phase else {
             return Signal::Continue;
         };
@@ -352,23 +392,75 @@ impl Run {
             rating,
             correct,
             answer,
+            signals,
         };
         if let Err(e) = env.record_review(&input) {
             env.notify(e, true);
             return Signal::Continue;
         }
         self.correct += usize::from(correct);
-        self.questions.record(&active.item, correct);
+        self.questions.record(&active.item, correct, &signals);
         self.top_up(env);
         self.present_next(env)
     }
 
     /// Ask for more generated questions if the run is running low.
     fn top_up(&mut self, env: &mut dyn RunEnv) {
-        let count = env.settings().generation_count;
+        let count = self.gen_count(env);
         let ask = Ask::Session(self.session);
         if let (Questions::Stream(feed), Some(deck)) = (&mut self.questions, self.deck_id) {
             feed.top_up(ask, deck, count, env);
+        }
+    }
+
+    /// How the answer on screen went, from the clock and what the learner did.
+    fn signals(&self, correct: bool) -> crate::policy::Signals {
+        let now = Instant::now();
+        let t = &self.timing;
+        let answer_ms = t
+            .answered_at
+            .map(|a| a.saturating_duration_since(t.shown_at).as_millis() as u64);
+        let feedback_ms = t
+            .answered_at
+            .map(|a| now.saturating_duration_since(a).as_millis() as u64);
+        let (viewed_why, ready) = match &self.phase {
+            Phase::Active(Active {
+                step: Step::Feedback(fb),
+                ..
+            }) => (
+                matches!(fb.explanation, Explanation::Ready(_)),
+                fb.verdict().is_some(),
+            ),
+            _ => (false, false),
+        };
+        let _ = (correct, ready);
+        crate::policy::Signals {
+            answer_ms,
+            feedback_ms,
+            viewed_why,
+            followup: t.followed_up,
+            gave_up: t.gave_up,
+            unclear: false,
+        }
+    }
+
+    fn gen_count(&self, env: &dyn RunEnv) -> usize {
+        env.generation_count_for(self.deck_id)
+    }
+
+    /// The first time a run falls back on old questions, say so.
+    fn say_if_recycling(&mut self, env: &mut dyn RunEnv) {
+        let recycling = self.feed().is_some_and(Feed::recycling);
+        if recycling && !self.told_recycling {
+            self.told_recycling = true;
+            let why = if self.gen_count(env) == 0 {
+                "No new questions are left, so going back over earlier ones."
+            } else {
+                "No new questions yet, so going back over earlier ones."
+            };
+            env.notify(why.into(), false);
+        } else if !recycling {
+            self.told_recycling = false;
         }
     }
 

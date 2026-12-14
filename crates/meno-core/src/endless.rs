@@ -56,6 +56,9 @@ struct Seen {
 /// answer of a few words that is not asking why or how. Rote questions may be
 /// asked word for word again; conceptual ones are reworded instead.
 pub fn is_rote(draft: &ItemDraft) -> bool {
+    if let Some(chosen) = crate::meta::repeat_choice(draft) {
+        return chosen;
+    }
     const CONCEPTUAL: [&str; 11] = [
         "why",
         "how ",
@@ -101,8 +104,15 @@ pub struct Stream {
     all: Vec<Item>,
     /// Missed rote items waiting to be asked word for word again, with the step they are due.
     retry: Vec<(usize, Item)>,
-    /// Steps at which a missed question is owed a new, similar one.
-    variant_due: Vec<usize>,
+    /// Questions owed a new, similar one: the step it is due and the question.
+    variant_due: Vec<(usize, Item)>,
+    /// The fact each question tests (the first question written about it).
+    fact_of: HashMap<ItemId, ItemId>,
+    /// Facts answered right, quickly, the first time: not asked about again
+    /// while anything else is left.
+    solid_facts: HashSet<ItemId>,
+    /// How well each concept is known, 0 to 1; weakest are asked about first.
+    concept_mastery: HashMap<String, f64>,
     seen: HashMap<ItemId, Seen>,
     excluded: HashSet<ItemId>,
     step: usize,
@@ -130,6 +140,9 @@ impl Stream {
             all: pool,
             retry: Vec::new(),
             variant_due: Vec::new(),
+            fact_of: HashMap::new(),
+            solid_facts: HashSet::new(),
+            concept_mastery: HashMap::new(),
             seen: HashMap::new(),
             excluded: HashSet::new(),
             step: 0,
@@ -184,6 +197,16 @@ impl Stream {
             self.seen.remove(&it.id);
             self.retry.retain(|(_, r)| r.id != it.id);
             self.recent.retain(|(id, _)| *id != it.id);
+            let fact = self
+                .all
+                .iter()
+                .filter(|a| a.id != it.id)
+                .map(|a| (a, crate::generate::similarity(&it.draft, &a.draft)))
+                .filter(|(_, s)| *s >= crate::meta::SAME_FACT)
+                .max_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(a, _)| self.fact(a.id));
+            self.fact_of.insert(it.id, fact.unwrap_or(it.id));
+            self.solid_facts.remove(&it.id);
             self.all.retain(|a| a.id != it.id);
             self.all.push(it.clone());
             self.generated.push_back(it);
@@ -207,6 +230,37 @@ impl Stream {
         for item in items.filter(|i| i.id == id) {
             item.draft = draft.clone();
         }
+    }
+
+    /// What the database knows beyond the questions' text: which fact each tests,
+    /// which the learner called unclear (never asked), and how well each concept
+    /// is known.
+    pub fn set_meta(
+        &mut self,
+        metas: &HashMap<ItemId, crate::meta::ItemMeta>,
+        mastery: HashMap<String, f64>,
+    ) {
+        for (id, m) in metas {
+            self.fact_of.insert(*id, m.fact);
+            if m.unclear {
+                self.excluded.insert(*id);
+            }
+        }
+        self.concept_mastery = mastery;
+    }
+
+    fn fact(&self, id: ItemId) -> ItemId {
+        self.fact_of.get(&id).copied().unwrap_or(id)
+    }
+
+    /// How well the learner knows what a question is about: the weakest of its
+    /// concepts, or middling when it has none.
+    fn mastery_of(&self, draft: &ItemDraft) -> f64 {
+        crate::mastery::concepts_of(draft)
+            .iter()
+            .map(|c| self.concept_mastery.get(c).copied().unwrap_or(0.0))
+            .fold(None, |lo: Option<f64>, m| Some(lo.map_or(m, |l| l.min(m))))
+            .unwrap_or(0.5)
     }
 
     pub fn has_baseline(&self, id: ItemId) -> bool {
@@ -236,7 +290,7 @@ impl Stream {
             &mut self.premade
         });
         q.retain(|i| !self.excluded.contains(&i.id));
-        let pos = q.iter().position(|i| self.clear_of_recent(i, window));
+        let pos = self.choose(&q, window);
         let found = pos.and_then(|p| q.remove(p));
         if from_generated {
             self.generated = q;
@@ -244,6 +298,26 @@ impl Stream {
             self.premade = q;
         }
         found
+    }
+
+    /// Of the first few questions in `q` that are clear of the recent ones, the
+    /// one on the weakest concept; questions of a fact the learner has solidly
+    /// got are left unless nothing else is clear.
+    fn choose(&self, q: &VecDeque<Item>, window: usize) -> Option<usize> {
+        let clear: Vec<usize> = (0..q.len())
+            .filter(|&p| self.clear_of_recent(&q[p], window))
+            .collect();
+        let fresh: Vec<usize> = clear
+            .iter()
+            .copied()
+            .filter(|&p| !self.solid_facts.contains(&self.fact(q[p].id)))
+            .collect();
+        let from = if fresh.is_empty() { clear } else { fresh };
+        from.into_iter().take(6).min_by(|&a, &b| {
+            self.mastery_of(&q[a].draft)
+                .partial_cmp(&self.mastery_of(&q[b].draft))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
     }
 
     /// The next question, or `None` if there is nothing to ask right now
@@ -268,12 +342,12 @@ impl Stream {
         self.recycling = false;
         self.retry.retain(|(_, i)| !self.excluded.contains(&i.id));
 
-        // 1. A missed question is owed a new, similar one.
-        if self.variant_due.iter().any(|d| *d <= self.step) {
-            if let Some(i) = self.take(true, window) {
-                if let Some(p) = self.variant_due.iter().position(|d| *d <= self.step) {
-                    self.variant_due.remove(p);
-                }
+        // 1. A missed question is owed a new, similar one: the generated question
+        // most like it, or any generated one if none is.
+        if let Some(p) = self.variant_due.iter().position(|(d, _)| *d <= self.step) {
+            let owed = self.variant_due[p].1.clone();
+            if let Some(i) = self.take_variant(&owed, window) {
+                self.variant_due.remove(p);
                 self.last_was_premade = false;
                 return Some(i);
             }
@@ -308,6 +382,19 @@ impl Stream {
         self.recycle(window)
     }
 
+    fn take_variant(&mut self, owed: &Item, window: usize) -> Option<Item> {
+        self.generated.retain(|i| !self.excluded.contains(&i.id));
+        let best = self
+            .generated
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| self.clear_of_recent(i, window))
+            .map(|(p, i)| (p, crate::generate::similarity(&i.draft, &owed.draft)))
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(p, _)| p)?;
+        self.generated.remove(best)
+    }
+
     fn recycle(&mut self, window: usize) -> Option<Item> {
         let mut pool: Vec<&Item> = self
             .all
@@ -315,9 +402,21 @@ impl Stream {
             .filter(|i| !self.excluded.contains(&i.id) && self.clear_of_recent(i, window))
             .collect();
         self.rng.shuffle(&mut pool);
-        pool.sort_by_key(|i| {
-            let s = self.seen.get(&i.id).copied().unwrap_or_default();
-            (s.known, std::cmp::Reverse(s.missed), s.last_step)
+        pool.sort_by(|a, b| {
+            let key = |i: &Item| {
+                let s = self.seen.get(&i.id).copied().unwrap_or_default();
+                (
+                    self.solid_facts.contains(&self.fact(i.id)),
+                    s.known,
+                    std::cmp::Reverse(s.missed),
+                    s.last_step,
+                )
+            };
+            key(a).cmp(&key(b)).then(
+                self.mastery_of(&a.draft)
+                    .partial_cmp(&self.mastery_of(&b.draft))
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
         });
         let chosen = pool.first().map(|i| (*i).clone())?;
         self.recycling = true;
@@ -327,7 +426,7 @@ impl Stream {
 
     /// Record an answer. A miss owes the learner a new, similar question; a
     /// rote miss is also asked again as it was, once.
-    pub fn record(&mut self, item: &Item, correct: bool) {
+    pub fn record(&mut self, item: &Item, correct: bool, signals: &crate::policy::Signals) {
         self.attempts.push(Attempt {
             item: item.id,
             correct,
@@ -338,13 +437,26 @@ impl Stream {
         let seen = self.seen.entry(item.id).or_default();
         seen.asked += 1;
         seen.last_step = self.step;
+        let solid = crate::policy::is_solid(correct, signals);
         if correct {
-            seen.known |= seen.asked == 1;
+            if seen.asked == 1 && solid {
+                seen.known = true;
+                let fact = self.fact_of.get(&item.id).copied().unwrap_or(item.id);
+                self.solid_facts.insert(fact);
+            }
             self.retry.retain(|(_, i)| i.id != item.id);
+            // A right answer that was slow gets a checking variant, further out.
+            if let Some(gap) = crate::policy::variant_gap(self.retry_gap, true, signals) {
+                self.variant_due.push((self.step + gap, item.clone()));
+            }
         } else {
             seen.missed += 1;
             let missed = seen.missed;
-            self.variant_due.push(self.step + self.retry_gap);
+            let fact = self.fact_of.get(&item.id).copied().unwrap_or(item.id);
+            self.solid_facts.remove(&fact);
+            if let Some(gap) = crate::policy::variant_gap(self.retry_gap, false, signals) {
+                self.variant_due.push((self.step + gap, item.clone()));
+            }
             self.retry.retain(|(_, i)| i.id != item.id);
             if is_rote(&item.draft) && missed <= MAX_RETRIES {
                 self.retry
@@ -481,7 +593,7 @@ mod tests {
         for &ok in answers {
             let it = s.next_question().unwrap();
             out.push(it.id);
-            s.record(&it, ok);
+            s.record(&it, ok, &Default::default());
         }
         out
     }
@@ -533,7 +645,7 @@ mod tests {
             fastrand::Rng::with_seed(1),
         );
         let a = s.next_question().unwrap();
-        s.record(&a, true);
+        s.record(&a, true, &Default::default());
         s.push_generated(vec![item(2, "capital of france")]);
         let b = s.next_question().unwrap();
         assert_ne!(b.id, 2, "same wording just asked");
@@ -544,7 +656,7 @@ mod tests {
         let mut s = stream(10, 2);
         let a = s.next_question().unwrap();
         assert_eq!(a.id, 1);
-        s.record(&a, false);
+        s.record(&a, false, &Default::default());
         let seq = ids(&mut s, &[true, true]);
         // The variant arrives from the model once the learner has carried on.
         s.push_generated(vec![item(100, "variant of q1")]);
@@ -605,7 +717,7 @@ mod tests {
     fn a_deleted_question_disappears_everywhere() {
         let mut s = stream(3, 1);
         let it = s.next_question().unwrap();
-        s.record(&it, false);
+        s.record(&it, false, &Default::default());
         s.exclude(1);
         let seq = ids(&mut s, &[true; 8]);
         assert!(
@@ -618,7 +730,7 @@ mod tests {
     fn a_new_question_may_reuse_the_id_of_one_that_was_deleted() {
         let mut s = Stream::new(vec![item(1, "old")], 4, fastrand::Rng::with_seed(1));
         let old = s.next_question().unwrap();
-        s.record(&old, false);
+        s.record(&old, false, &Default::default());
         s.exclude(1);
         assert!(s.next_question().is_none());
         s.push_generated(vec![item(1, "new")]);
@@ -642,15 +754,15 @@ mod tests {
         }
         // q1 wrong, q2 right, then q1 again (verbatim retry), q3 wrong, q4 right.
         let a = s.next_question().unwrap();
-        s.record(&a, false);
+        s.record(&a, false, &Default::default());
         let b = s.next_question().unwrap();
-        s.record(&b, true);
+        s.record(&b, true, &Default::default());
         let c = item(1, "q1");
-        s.record(&c, true);
+        s.record(&c, true, &Default::default());
         let d = item(3, "q3");
-        s.record(&d, false);
+        s.record(&d, false, &Default::default());
         let e = item(4, "q4");
-        s.record(&e, true);
+        s.record(&e, true, &Default::default());
         let imp = s.improvement();
         assert_eq!((imp.attempts, imp.correct, imp.items_seen), (5, 3, 4));
         assert_eq!(imp.first_try_correct, 2, "q2 and q4");
@@ -685,7 +797,7 @@ mod tests {
             } else {
                 weak += 1;
             }
-            s.record(&it, ok);
+            s.record(&it, ok, &Default::default());
         }
         assert!(weak > strong, "weak {weak} vs strong {strong}");
     }

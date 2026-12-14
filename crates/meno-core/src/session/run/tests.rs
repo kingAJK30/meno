@@ -30,6 +30,8 @@ struct FakeEnv {
     generation_works: bool,
     notes: Vec<(String, bool)>,
     baselines: HashMap<ItemId, Baseline>,
+    unclear: Vec<ItemId>,
+    followed: Vec<String>,
 }
 
 impl FakeEnv {
@@ -52,6 +54,8 @@ impl FakeEnv {
             generation_works: true,
             notes: vec![],
             baselines: HashMap::new(),
+            unclear: vec![],
+            followed: vec![],
         }
     }
 
@@ -99,6 +103,12 @@ impl RunEnv for FakeEnv {
     }
     fn notify(&mut self, text: String, error: bool) {
         self.notes.push((text, error));
+    }
+    fn unclear(&mut self, item: ItemId, _draft: &ItemDraft) {
+        self.unclear.push(item);
+    }
+    fn follow_up(&mut self, _ask: Ask, context: FollowUp) {
+        self.followed.push(context.question);
     }
 }
 
@@ -765,4 +775,84 @@ fn the_learners_own_mark_is_not_overruled_by_the_explainer() {
         Some(true),
         "explainer's call, mark was still open"
     );
+}
+
+#[test]
+fn an_unclear_question_is_not_recorded_is_reported_and_not_asked_again() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, WORDS, &mut env);
+    let first = run.item().unwrap().id;
+    typ(&mut run, &mut env, "zzz");
+    key(&mut run, &mut env, KeyCode::Enter);
+    key(&mut run, &mut env, KeyCode::Char('u'));
+    assert_eq!(env.unclear, vec![first]);
+    assert!(
+        env.reviews.is_empty(),
+        "the question's fault, not the learner's"
+    );
+    assert_ne!(run.item().map(|i| i.id), Some(first));
+}
+
+#[test]
+fn a_followup_is_asked_once_an_explanation_is_ready_and_one_at_a_time() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
+    typ(&mut run, &mut env, "nope");
+    key(&mut run, &mut env, KeyCode::Enter);
+    run.ask_followup("why not?", &mut env);
+    assert!(env.followed.is_empty(), "nothing to ask about yet");
+    run.on_explained(Ok("Because.".into()));
+    assert_eq!(
+        key(&mut run, &mut env, KeyCode::Char('f')),
+        Signal::Followup
+    );
+    run.ask_followup("why not?", &mut env);
+    run.ask_followup("and again?", &mut env);
+    assert_eq!(env.followed, vec!["why not?"]);
+    run.on_followup(Ok("Since it is so.".into()));
+    assert_eq!(
+        feedback(&run).followups[0].answer.as_deref(),
+        Some("Since it is so.")
+    );
+}
+
+#[test]
+fn a_close_answer_is_explained_while_it_is_judged_and_dropped_if_it_was_right() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, WORDS, &mut env);
+    typ(&mut run, &mut env, "the alpha of it");
+    key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(env.judged.len(), 1);
+    assert_eq!(env.explained.len(), 1, "not waiting for the judge first");
+    run.on_judged(Ok(Verdict::Correct), &mut env);
+    assert_eq!(feedback(&run).explanation, Explanation::Absent);
+}
+
+#[test]
+fn a_run_says_once_when_it_goes_back_over_old_questions() {
+    let mut env = FakeEnv::new();
+    let mut run = start(
+        RunKind::Endless,
+        "# Deck: D\n\nQ: q1?\nA: a1\n\nQ: q2?\nA: a2\n",
+        &mut env,
+    );
+    for _ in 0..4 {
+        answer_right(&mut run, &mut env);
+    }
+    let said = env
+        .notes
+        .iter()
+        .filter(|(t, _)| t.contains("going back over earlier"))
+        .count();
+    assert_eq!(said, 1, "{:?}", env.notes);
+}
+
+#[test]
+fn the_answer_is_recorded_with_how_long_it_took() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
+    answer_right(&mut run, &mut env);
+    let s = env.reviews[0].signals;
+    assert!(s.answer_ms.is_some() && s.feedback_ms.is_some());
+    assert!(!s.gave_up);
 }

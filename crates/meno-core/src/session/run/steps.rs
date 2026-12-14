@@ -8,6 +8,8 @@ use crate::schedule::{rating_from_answer, Rating};
 use crate::model::ItemDraft;
 use crate::store::ItemId;
 
+use std::time::Instant;
+
 use super::{Active, Explanation, Feedback, Mark, Phase, Run, RunEnv, Signal, Step};
 
 impl Run {
@@ -32,6 +34,8 @@ impl Run {
             return;
         };
         let draft = active.item.draft.clone();
+        self.timing.answered_at = Some(Instant::now());
+        self.timing.gave_up = given.is_blank();
         let mark = match grade_given(&draft, &given) {
             Verdict::Correct => Mark::Decided(true),
             Verdict::Incorrect => Mark::Decided(false),
@@ -47,9 +51,15 @@ impl Run {
             explanation: Explanation::Absent,
             source,
             auto_at: None,
+            followups: Vec::new(),
         });
         match mark {
-            Mark::Judging => env.judge(ask, &draft, answer),
+            Mark::Judging => {
+                env.judge(ask, &draft, answer);
+                // Start explaining at once: a close answer is usually wrong, and
+                // waiting for the judge first doubles the wait.
+                self.explain_while_judging(env);
+            }
             Mark::Decided(false) => self.maybe_explain(env),
             Mark::Decided(true) | Mark::Undecided => {}
         }
@@ -91,6 +101,10 @@ impl Run {
                 self.maybe_explain(env);
             }
             KeyCode::Char('e') => return self.edit_current(),
+            KeyCode::Char('u') => return self.mark_unclear(env),
+            KeyCode::Char('f') if matches!(fb.explanation, Explanation::Ready(_)) => {
+                return Signal::Followup
+            }
             KeyCode::Char('d') => return self.delete_current(env),
             KeyCode::Enter | KeyCode::Char(' ') if fb.verdict().is_some() => {
                 return self.advance_after_feedback(env)
@@ -179,5 +193,92 @@ impl Run {
             _ => return Signal::Continue,
         };
         self.record_answer(rating, rating != Rating::Again, None, env)
+    }
+}
+
+impl Run {
+    /// The question is unclear. It is not the learner's mistake, so nothing is
+    /// recorded; it is remembered, reworded in the background, and not asked
+    /// again in this session.
+    pub fn mark_unclear(&mut self, env: &mut dyn RunEnv) -> Signal {
+        let Some((id, draft)) = self.item().map(|i| (i.id, i.draft.clone())) else {
+            return Signal::Continue;
+        };
+        env.unclear(id, &draft);
+        self.questions.exclude(id);
+        env.notify(
+            "Marked unclear. It will be reworded, and won't count against you.".into(),
+            false,
+        );
+        self.top_up(env);
+        self.present_next(env)
+    }
+
+    /// Ask the model a question about the explanation of a wrong answer. Only
+    /// while an explanation is on screen; the reply arrives with `on_followup`.
+    pub fn ask_followup(&mut self, text: &str, env: &mut dyn RunEnv) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let ask = self.ask_question();
+        let Phase::Active(Active {
+            item,
+            step: Step::Feedback(fb),
+        }) = &mut self.phase
+        else {
+            return;
+        };
+        let Explanation::Ready(why) = &fb.explanation else {
+            return;
+        };
+        if fb.followups.last().is_some_and(|f| f.answer.is_none()) {
+            return; // one at a time
+        }
+        let context = super::FollowUp {
+            item: item.draft.clone(),
+            given: fb.given.describe(&item.draft),
+            explanation: why.clone(),
+            question: text.to_string(),
+        };
+        fb.followups.push(super::Followup {
+            question: text.to_string(),
+            answer: None,
+        });
+        self.timing.followed_up = true;
+        env.follow_up(ask, context);
+    }
+
+    /// The model answered the learner's question about an explanation.
+    pub fn on_followup(&mut self, reply: Result<String, String>) {
+        if let Some(fb) = self.feedback_mut() {
+            if let Some(f) = fb.followups.iter_mut().rev().find(|f| f.answer.is_none()) {
+                f.answer = Some(reply.unwrap_or_else(|e| format!("Couldn't answer that ({e}).")));
+            }
+        }
+    }
+}
+
+impl Run {
+    /// A close answer is being judged: write the explanation in the meantime.
+    pub(super) fn explain_while_judging(&mut self, env: &mut dyn RunEnv) {
+        let ask = self.ask_question();
+        let Phase::Active(Active {
+            item,
+            step: Step::Feedback(fb),
+        }) = &mut self.phase
+        else {
+            return;
+        };
+        if fb.mark != Mark::Judging || fb.explanation != Explanation::Absent {
+            return;
+        }
+        fb.explanation = Explanation::Pending;
+        let passage = fb
+            .source
+            .as_ref()
+            .map(|c| c.excerpt.clone())
+            .filter(|e| !e.is_empty());
+        env.explain(ask, &item.draft, fb.given.describe(&item.draft), passage);
     }
 }

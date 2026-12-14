@@ -35,10 +35,10 @@ impl Questions {
         }
     }
 
-    pub(super) fn record(&mut self, item: &Item, correct: bool) {
+    pub(super) fn record(&mut self, item: &Item, correct: bool, signals: &crate::policy::Signals) {
         match self {
             Questions::Fixed { answered, .. } => *answered += 1,
-            Questions::Stream(feed) => feed.record(item, correct),
+            Questions::Stream(feed) => feed.record(item, correct, signals),
         }
     }
 

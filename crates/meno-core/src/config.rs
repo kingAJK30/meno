@@ -242,6 +242,12 @@ pub struct GenerationConfig {
     /// per deck, not a setting.
     #[serde(skip)]
     pub types: Vec<QuestionType>,
+    /// Topic names the deck already uses, to be reused. Per request, not a setting.
+    #[serde(skip)]
+    pub concepts: Vec<String>,
+    /// The topic to write most of the questions about (the one the learner knows least).
+    #[serde(skip)]
+    pub focus: Option<String>,
 }
 
 /// How a deck's new questions are written: how hard, and of what kinds. Kept
@@ -324,6 +330,8 @@ impl Default for GenerationConfig {
             duplicate_threshold: 0.8,
             difficulty: Vec::new(),
             types: QuestionType::ALL.to_vec(),
+            concepts: Vec::new(),
+            focus: None,
         }
     }
 }

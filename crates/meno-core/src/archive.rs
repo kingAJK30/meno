@@ -555,6 +555,7 @@ mod tests {
                 rating: Rating::Good,
                 correct: true,
                 answer: Some("mitochondria".into()),
+                signals: Default::default(),
             },
             &sched,
             chrono::Utc::now(),

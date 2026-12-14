@@ -42,6 +42,16 @@ pub enum JobResult {
         ask: Ask,
         text: Result<String, String>,
     },
+    /// An unclear question, written again.
+    Reworded {
+        item: ItemId,
+        draft: Result<ItemDraft, String>,
+    },
+    /// The model's answer to a question about an explanation.
+    FollowedUp {
+        ask: Ask,
+        text: Result<String, String>,
+    },
     /// Note files read in the background, ready to be stored in `deck`.
     Extracted {
         deck: DeckId,
@@ -126,9 +136,17 @@ pub fn request_generation(
         .map(|i| i.draft)
         .collect();
     let groups = note_groups(store, deck, count).map_err(|e| e.to_string())?;
+    // Write about the topics the deck has, most of all the one known least.
+    let mut cfg = cfg.clone();
+    let topics = store.mastery(deck, chrono::Utc::now()).unwrap_or_default();
+    cfg.generation.concepts = topics.iter().map(|c| c.name.clone()).collect();
+    cfg.generation.focus = topics
+        .iter()
+        .find(|c| c.mastery < 0.6)
+        .map(|c| c.name.clone());
     jobs.generate(
         llm.clone(),
-        cfg,
+        &cfg,
         GenerateJob {
             deck,
             deck_name,
@@ -378,6 +396,26 @@ impl Jobs {
                 &item,
                 &given,
                 source.as_deref(),
+            )),
+        });
+    }
+
+    pub fn reword(&mut self, llm: Arc<dyn Llm>, item: ItemId, draft: ItemDraft) {
+        self.spawn(move || JobResult::Reworded {
+            item,
+            draft: flat(generate::reword_question(llm.as_ref(), &draft)),
+        });
+    }
+
+    pub fn follow_up(&mut self, llm: Arc<dyn Llm>, ask: Ask, c: super::run::FollowUp) {
+        self.spawn(move || JobResult::FollowedUp {
+            ask,
+            text: flat(generate::answer_followup(
+                llm.as_ref(),
+                &c.item,
+                &c.given,
+                &c.explanation,
+                &c.question,
             )),
         });
     }

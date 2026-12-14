@@ -107,6 +107,17 @@ fn draw_feedback(f: &mut Frame, area: Rect, d: &ItemDraft, fb: &Feedback, spin: 
         }
         Explanation::Absent => {}
     }
+    for q in &fb.followups {
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::styled("You asked: ", dim()),
+            Span::raw(tx(&q.question)),
+        ]));
+        lines.push(match &q.answer {
+            Some(a) => Line::from(tx(a)),
+            None => Line::from(format!("{spin} Thinking…")).style(dim()),
+        });
+    }
     if let Some(src) = &fb.source {
         lines.push(Line::from(""));
         lines.push(Line::from(vec![

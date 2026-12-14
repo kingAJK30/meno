@@ -28,6 +28,25 @@ impl App {
                     }
                 });
             }
+            JobResult::FollowedUp { ask, text } => {
+                self.with_run(|run, _| {
+                    if run.wants(&ask) {
+                        run.on_followup(text);
+                    }
+                });
+            }
+            JobResult::Reworded { item, draft } => {
+                match meno_core::session::settle::apply_reword(&mut self.store, item, draft) {
+                    Ok(Some(draft)) => {
+                        self.with_run(|run, _| run.item_edited(item, draft));
+                        self.set_status("The unclear question was reworded");
+                    }
+                    Ok(None) => {}
+                    Err(_) => self.set_status(
+                        "Couldn't reword the unclear question; it stays out of your sessions until you edit it",
+                    ),
+                }
+            }
             JobResult::Connection(result) => self.on_connection(result),
             JobResult::Crashed(_) => self.set_error(
                 "Something went wrong in the background, so that work was dropped. What you had is unchanged; try again.",
