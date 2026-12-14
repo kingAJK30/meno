@@ -591,9 +591,23 @@ pub fn judge_answer(llm: &dyn Llm, item: &ItemDraft, given: &str) -> Result<Verd
     })
 }
 
+/// What the explainer says when it finds the learner's answer was right after
+/// all. The run then marks the answer correct instead of showing an explanation.
+pub const EXPLAINER_AGREES: &str = "CORRECT";
+
+/// Whether an explainer reply says the answer was actually right.
+pub fn explainer_says_correct(reply: &str) -> bool {
+    let r = reply.trim().to_uppercase();
+    r.starts_with(EXPLAINER_AGREES) && !r.starts_with("CORRECTION")
+}
+
 /// Why the learner's answer was wrong, written for that answer. `source` is
 /// the passage of the learner's notes the question came from, when there is
 /// one, so the explanation agrees with what they are studying.
+///
+/// The reply is `CORRECT` alone when the answer was in fact right (it differs
+/// from the reference but means the same), so a wrong mark can be undone. An
+/// empty answer is never called right.
 pub fn explain_wrong(
     llm: &dyn Llm,
     item: &ItemDraft,
@@ -603,12 +617,19 @@ pub fn explain_wrong(
     let notes = source.map_or(String::new(), |s| {
         format!("\nThe learner's notes say:\n{s}\n\nBase the explanation on the notes where they cover it.\n")
     });
+    let gave_up = given.trim().is_empty();
+    let system = if gave_up {
+        "You are a concise tutor. The learner gave no answer. In at most two sentences, give the right answer and the idea behind it. Speak to the learner. No preamble, no restating the question."
+    } else {
+        "You are a concise tutor. First decide whether the learner's answer is actually right: it may be worded differently from the reference answer yet mean the same, or be another correct answer. If it is right, reply with the single word CORRECT and nothing else. Otherwise, in at most two sentences, say what is wrong with the learner's particular answer (the specific mistake or confusion it shows) and what the right idea is. Speak to the learner. No preamble, no restating the question."
+    };
+    let shown = if gave_up { "(no answer)" } else { given };
     let msgs = [
-        Message::system("You are a concise tutor. In at most two sentences, say what is wrong with the learner's particular answer (the specific mistake or confusion it shows) and what the right idea is. Speak to the learner. No preamble, no restating the question."),
+        Message::system(system),
         Message::user(format!(
             "{}\nLearner's answer: {}\n{notes}",
             describe(item),
-            given
+            shown
         )),
     ];
     llm.complete(&msgs)

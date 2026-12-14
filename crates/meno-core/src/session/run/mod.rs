@@ -201,10 +201,27 @@ impl Run {
     }
 
     /// The model explained a wrong answer.
+    ///
+    /// The explainer reads the answer too, and may find it was right after all
+    /// (worded differently from the reference). Then the mark is corrected, unless
+    /// the learner gave no answer or has already marked it themselves.
     pub fn on_explained(&mut self, text: Result<String, String>) {
         if let Some(fb) = self.feedback_mut() {
             if fb.explanation == Explanation::Pending {
-                fb.explanation = text.map_or(Explanation::Absent, Explanation::Ready);
+                let right = text
+                    .as_deref()
+                    .is_ok_and(crate::generate::explainer_says_correct);
+                if right && fb.mark == Mark::Decided(false) && !fb.given.is_blank() {
+                    fb.mark = Mark::Decided(true);
+                    fb.explanation = Explanation::Ready(
+                        "On a second look your answer is right: it means the same as the expected one."
+                            .into(),
+                    );
+                } else if right {
+                    fb.explanation = Explanation::Absent;
+                } else {
+                    fb.explanation = text.map_or(Explanation::Absent, Explanation::Ready);
+                }
             }
         }
     }

@@ -725,3 +725,44 @@ fn answer_right_endless(run: &mut Run, env: &mut FakeEnv) {
     run.on_tick(now, env);
     run.on_tick(now + Duration::from_secs(1), env);
 }
+
+#[test]
+fn an_explainer_that_finds_the_answer_right_corrects_the_mark() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
+    typ(&mut run, &mut env, "nope");
+    key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(feedback(&run).verdict(), Some(false));
+    run.on_explained(Ok("CORRECT".into()));
+    assert_eq!(feedback(&run).verdict(), Some(true));
+    assert!(matches!(feedback(&run).explanation, Explanation::Ready(_)));
+}
+
+#[test]
+fn giving_up_is_never_corrected_to_right() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
+    run.on_key(
+        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
+        &mut env,
+    );
+    assert_eq!(feedback(&run).verdict(), Some(false));
+    run.on_explained(Ok("CORRECT".into()));
+    assert_eq!(feedback(&run).verdict(), Some(false));
+}
+
+#[test]
+fn the_learners_own_mark_is_not_overruled_by_the_explainer() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
+    typ(&mut run, &mut env, "nope");
+    key(&mut run, &mut env, KeyCode::Enter);
+    key(&mut run, &mut env, KeyCode::Char('y'));
+    key(&mut run, &mut env, KeyCode::Char('n'));
+    run.on_explained(Ok("CORRECT".into()));
+    assert_eq!(
+        feedback(&run).verdict(),
+        Some(true),
+        "explainer's call, mark was still open"
+    );
+}
