@@ -55,15 +55,17 @@ fn a_missed_question_comes_back_until_it_is_answered_correctly() {
     let mut t = start(8, 0, vec![]);
     let missed = t.prompt();
     t.answer(false);
-    for _ in 0..4 {
-        t.answer(true);
+    for _ in 0..7 {
+        t.answer(true); // every other question is new, so those come first
     }
-    assert_eq!(t.prompt(), missed, "it returns after four others");
+    assert_eq!(
+        t.prompt(),
+        missed,
+        "once nothing is new the missed one is first back"
+    );
     t.answer(true); // recovered
-                    // The deck has 8 questions and 5 have been asked, so the next three are fresh. After that
-                    // the deck goes round again in shuffled order, where it legitimately reappears.
     for _ in 0..3 {
-        assert_ne!(t.prompt(), missed, "a fixed question is not retried");
+        assert_ne!(t.prompt(), missed, "a fixed question is not recycled first");
         t.answer(true);
     }
 }
@@ -104,7 +106,7 @@ fn ending_shows_improvement_rather_than_raw_accuracy() {
     let mut t = start(8, 0, vec![]);
     let fixed = t.prompt();
     t.answer(false); // miss it...
-    for _ in 0..4 {
+    for _ in 0..7 {
         t.answer(true);
     }
     assert_eq!(t.prompt(), fixed);

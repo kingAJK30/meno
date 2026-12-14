@@ -76,7 +76,8 @@ Everything else is a tuning knob and lives in the config file only (see the refe
 | `study.retention` | `0.9` | Target probability of recall at review time; higher means more frequent reviews |
 | `study.new_per_deck` | `10` | New cards introduced per flashcard session |
 | `study.interleave` | `true` | Mix decks in flashcard sessions |
-| `study.endless_auto_advance_ms` | `700` | Pause before a correct endless answer moves on; `0` waits for `Enter` |
+| `study.endless_auto_advance_ms` | `0` | Pause before a correct endless answer moves on; `0` waits for `Enter` |
+| `study.generate_in_endless` | `true` | Write new questions during an endless session; `false` studies only the deck as it is |
 
 ## Nix modules
 

@@ -375,6 +375,16 @@ fn style_rules(cfg: &GenerationConfig) -> String {
     out
 }
 
+/// Angles a batch can lean toward, so one fact is not asked the same way twice.
+const ANGLES: [&str; 6] = [
+    "what things are and how they are defined",
+    "causes and effects",
+    "comparisons and differences",
+    "applying an idea to a new situation",
+    "examples and cases",
+    "numbers, order and conditions",
+];
+
 fn generation_prompt(req: &GenRequest, cfg: &GenerationConfig, n: usize) -> Vec<Message> {
     let sample: Vec<String> = req.existing.iter().rev().take(25).map(describe).collect();
     let existing_rule = if cfg.difficulty.is_empty() {
@@ -406,8 +416,13 @@ fn generation_prompt(req: &GenRequest, cfg: &GenerationConfig, n: usize) -> Vec<
     }
     if !req.misses.is_empty() {
         let missed: Vec<String> = req.misses.iter().take(10).map(describe).collect();
-        user.push_str(&format!("\nThe learner just got these wrong. Write questions on the same topics that test DIFFERENT facts: causes, consequences, comparisons, examples or related terms. Never restate a missed question in other words.\n{}\n", missed.join("\n")));
+        user.push_str(&format!("\nThe learner just got these wrong. For each, write a NEW question that tests the SAME fact or idea in a very different way: other wording, another angle (an example, a cause, a comparison, an application) or another format, so it cannot be answered by remembering how the old one was phrased. Never copy or lightly reword a missed question.\n{}\n", missed.join("\n")));
     }
+    // Rotate the angle with each request so a deck does not fill with one kind of question.
+    user.push_str(&format!(
+        "\nThis time lean toward questions about {}.\n",
+        ANGLES[req.existing.len() % ANGLES.len()]
+    ));
     user.push_str(&style_rules(cfg));
     user.push_str(&format!("\nWrite {n} new questions. Mix question types where it fits. Every answer must be factually correct and unambiguous."));
     vec![

@@ -123,6 +123,9 @@ pub struct StudyConfig {
     /// Endless sessions: milliseconds before a correct answer moves on by
     /// itself. 0 waits for Enter.
     pub endless_auto_advance_ms: u64,
+    /// Endless sessions: write new questions as you go. Off studies only the
+    /// questions the deck already has.
+    pub generate_in_endless: bool,
 }
 
 impl Default for StudyConfig {
@@ -132,6 +135,7 @@ impl Default for StudyConfig {
             new_per_deck: 10,
             interleave: true,
             endless_auto_advance_ms: 0,
+            generate_in_endless: true,
         }
     }
 }

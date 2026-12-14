@@ -32,6 +32,8 @@ pub struct Feed {
     paused_until: usize,
     /// While waiting for questions: when to ask again.
     retry_at: Option<Instant>,
+    /// A miss is owed a new, similar question, so ask for one even if the buffer is full.
+    variant_owed: bool,
 }
 
 impl Feed {
@@ -42,6 +44,7 @@ impl Feed {
             generating: false,
             paused_until: 0,
             retry_at: None,
+            variant_owed: false,
         }
     }
 
@@ -76,6 +79,7 @@ impl Feed {
 
     pub(super) fn record(&mut self, item: &Item, correct: bool) {
         self.stream.record(item, correct);
+        self.variant_owed |= !correct;
     }
 
     /// Stop asking a question that was deleted.
@@ -94,13 +98,14 @@ impl Feed {
         let wanted = count > 0
             && !self.generating
             && self.stream.answered() >= self.paused_until
-            && self.stream.generated_ready() < BUFFER_LOW;
+            && (self.variant_owed || self.stream.generated_ready() < BUFFER_LOW);
         if wanted {
             self.request(ask, deck, count, env);
         }
     }
 
     fn request(&mut self, ask: Ask, deck: DeckId, count: usize, env: &mut dyn RunEnv) {
+        self.variant_owed = false;
         let misses: Vec<ItemDraft> = self.stream.recent_misses(8);
         self.generating = env.generate(ask, deck, misses, count);
     }
