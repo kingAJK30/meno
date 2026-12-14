@@ -229,3 +229,80 @@ fn text_with_no_array_yields_nothing() {
     assert_eq!(parse_candidates("I cannot do that."), (vec![], 0));
     assert_eq!(parse_candidates("["), (vec![], 0));
 }
+
+#[test]
+fn topics_and_repeat_choice_come_from_what_the_model_writes() {
+    let reply = r#"[
+        {"type":"short","question":"Capital of France?","answers":["Paris"],"rote":true,"concepts":["Geography"]},
+        {"type":"short","question":"Why did Rome fall?","answers":["Many causes"],"rote":false,"concepts":["Rome","Economy","Extra"]},
+        {"type":"short","question":"Plain?","answers":["yes"]}
+    ]"#;
+    let (items, skipped) = parse_candidates(reply);
+    assert_eq!(skipped, 0);
+    assert_eq!(items[0].tags, vec!["concept:Geography", crate::meta::EXACT]);
+    assert_eq!(
+        items[1].tags,
+        vec!["concept:Rome", "concept:Economy", crate::meta::REWORD],
+        "at most two topics"
+    );
+    assert!(
+        items[2].tags.is_empty(),
+        "a reply without them is still fine"
+    );
+}
+
+#[test]
+fn the_prompt_names_the_deck_topics_and_the_one_to_focus_on() {
+    let mut c = cfg();
+    c.concepts = vec!["Cells".into(), "Energy".into()];
+    c.focus = Some("Energy".into());
+    let req = GenRequest {
+        deck_name: "D",
+        existing: &[],
+        misses: &[],
+        count: 2,
+        notes: &[],
+    };
+    let p = generation_prompt(&req, &c, 2)[1].content.clone();
+    assert!(p.contains("Cells, Energy"), "{p}");
+    assert!(p.contains("knows the topic \"Energy\" least"), "{p}");
+}
+
+#[test]
+fn a_miss_asks_for_the_same_fact_in_a_different_way() {
+    let miss = short("Which organelle makes ATP?", "Mitochondria");
+    let req = GenRequest {
+        deck_name: "D",
+        existing: &[],
+        misses: &[miss],
+        count: 1,
+        notes: &[],
+    };
+    let p = generation_prompt(&req, &cfg(), 1)[1].content.clone();
+    assert!(
+        p.contains("SAME fact or idea in a very different way"),
+        "{p}"
+    );
+}
+
+#[test]
+fn an_explainer_reply_of_correct_is_taken_as_agreement_and_a_correction_is_not() {
+    assert!(explainer_says_correct("CORRECT"));
+    assert!(explainer_says_correct(" correct.\n"));
+    assert!(!explainer_says_correct("Correction: it is the nucleus."));
+    assert!(!explainer_says_correct("Not quite."));
+}
+
+#[test]
+fn an_unclear_question_is_reworded_keeping_its_tags() {
+    let mut old = short("Which one?", "Paris");
+    old.tags = vec!["concept:Geography".into()];
+    let llm = FakeLlm::ok([
+        r#"[{"type":"short","question":"Which city is the capital of France?","answers":["Paris"]}]"#,
+    ]);
+    let new = reword_question(&llm, &old).unwrap();
+    assert_eq!(new.prompt, "Which city is the capital of France?");
+    assert_eq!(new.tags, old.tags);
+    let none = FakeLlm::ok(["not json"]);
+    assert!(reword_question(&none, &old).is_err());
+}

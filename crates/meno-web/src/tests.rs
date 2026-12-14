@@ -1930,3 +1930,55 @@ async fn every_button_on_a_study_page_is_wired_to_something() {
     }
     assert!(checked >= 8, "the check looked at real buttons: {checked}");
 }
+
+#[tokio::test]
+async fn the_first_delete_press_says_to_click_delete_again_not_to_press_a_key() {
+    let app = app();
+    let deck = import(&app).await;
+    let (run, page) = endless_in_feedback(&app, &deck).await;
+    let n = enc(&stamp_of(&page));
+    let r = act(&app, &run, &format!("n={n}&act=delete")).await;
+    assert!(r.body.contains("Delete it again to confirm"), "{}", r.body);
+    assert!(
+        !r.body.contains("Press d"),
+        "the browser has no d key: {}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn an_unclear_question_is_marked_and_not_asked_again_in_the_session() {
+    let app = app();
+    let deck = import(&app).await;
+    let (run, page) = endless_in_feedback(&app, &deck).await;
+    assert!(page.contains("This is unclear"));
+    let before = run_page(&app, &run).await;
+    let r = act(
+        &app,
+        &run,
+        &format!("n={}&act=unclear", enc(&stamp_of(&page))),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let after = run_page(&app, &run).await;
+    assert_ne!(stamp_of(&before), stamp_of(&after), "it moved on");
+}
+
+#[tokio::test]
+async fn a_deck_can_be_set_to_study_only_what_it_has() {
+    let app = app();
+    let deck = import(&app).await;
+    let page = get(&app, &deck).await.body;
+    assert!(
+        page.contains("Study only the questions already here"),
+        "{page}"
+    );
+    post(&app, &format!("{deck}/generating"), "to=off").await;
+    let page = get(&app, &deck).await.body;
+    assert!(page.contains("Write new questions as I study"), "{page}");
+    post(&app, &format!("{deck}/generating"), "to=on").await;
+    assert!(get(&app, &deck)
+        .await
+        .body
+        .contains("Study only the questions already here"));
+}

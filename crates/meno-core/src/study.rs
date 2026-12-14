@@ -552,3 +552,91 @@ mod endless_pool_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod mastery_tests {
+    use super::*;
+    use crate::model::{ItemDraft, Kind};
+    use crate::policy::Signals;
+    use crate::store::Source;
+
+    fn tagged(prompt: &str, tag: &str) -> ItemDraft {
+        ItemDraft {
+            prompt: prompt.into(),
+            kind: Kind::Short {
+                answers: vec!["a".into()],
+            },
+            explanation: None,
+            tags: vec![tag.into()],
+        }
+    }
+
+    #[test]
+    fn answers_move_the_mastery_of_their_topic_and_a_repeat_barely_counts() {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = s.import_deck(&Default::default()).unwrap();
+        let a = s
+            .add_item(d, &tagged("Why a?", "concept:Alpha"), Source::Ai)
+            .unwrap();
+        let sched = Scheduler::new(0.9);
+        let now = Utc::now();
+        let input = |correct: bool| ReviewInput {
+            item: a,
+            session: None,
+            mode: Mode::Endless,
+            rating: if correct { Rating::Good } else { Rating::Again },
+            correct,
+            answer: None,
+            signals: Signals {
+                answer_ms: Some(3_000),
+                ..Default::default()
+            },
+        };
+        s.record_review(&input(true), &sched, now).unwrap();
+        let first = s.mastery(d, now).unwrap()[0].mastery;
+        assert!(first > 0.1, "{first}");
+        s.record_review(&input(true), &sched, now).unwrap();
+        let second = s.mastery(d, now).unwrap()[0].mastery;
+        assert!(
+            second - first < first,
+            "a repeat of the same question adds less than the first answer: {first} then {second}"
+        );
+        s.record_review(&input(false), &sched, now).unwrap();
+        assert!(s.mastery(d, now).unwrap()[0].mastery < second);
+    }
+
+    #[test]
+    fn how_long_an_answer_took_is_kept_with_the_review() {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = s.import_deck(&Default::default()).unwrap();
+        let a = s
+            .add_item(d, &tagged("Q?", "concept:Alpha"), Source::Ai)
+            .unwrap();
+        let input = ReviewInput {
+            item: a,
+            session: None,
+            mode: Mode::Endless,
+            rating: Rating::Good,
+            correct: true,
+            answer: None,
+            signals: Signals {
+                answer_ms: Some(1234),
+                feedback_ms: Some(777),
+                viewed_why: true,
+                followup: true,
+                ..Default::default()
+            },
+        };
+        s.record_review(&input, &Scheduler::new(0.9), Utc::now())
+            .unwrap();
+        let row: (i64, i64, i64, i64) = s
+            .conn()
+            .query_row(
+                "SELECT answer_ms, feedback_ms, viewed_why, followup FROM reviews",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (1234, 777, 1, 1));
+    }
+}

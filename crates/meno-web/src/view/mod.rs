@@ -630,7 +630,7 @@ pub fn edit_item(item: &Item, text: &str, run: Option<&str>, notice: Option<Noti
         None => (String::new(), format!("/decks/{}", item.deck_id)),
     };
     let b = format!(
-        r#"<h1>Edit question</h1><form method="post" action="/items/{id}/edit" class="card">{hidden}<textarea name="text" rows="10" required>{text}</textarea><div class="row"><button class="primary">Save</button><a class="btn" href="{back}">Cancel</a></div><p class="dim">Q: question, A: answer (one per line for several accepted answers), Why: explanation, Tags: a, b. Use {{{{blank}}}} in a C: line for fill-in, and * before the right option for multiple choice.</p></form>"#,
+        r#"<h1>Edit question</h1><form method="post" action="/items/{id}/edit" class="card">{hidden}<textarea name="text" rows="10" required>{text}</textarea><div class="row"><button class="primary">Save</button><a class="btn" href="{back}">Cancel</a></div><p class="dim">Q: question, A: answer (one per line for several accepted answers), Why: explanation, Tags: a, b (add repeat:exactly to ask it word for word again, or repeat:reworded to word it differently each time; concept:Name puts it under a topic). Use {{{{blank}}}} in a C: line for fill-in, and * before the right option for multiple choice.</p></form>"#,
         id = item.id,
         text = esc(text),
     );

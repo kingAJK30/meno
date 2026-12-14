@@ -802,3 +802,197 @@ mod tests {
         assert!(weak > strong, "weak {weak} vs strong {strong}");
     }
 }
+
+#[cfg(test)]
+mod adaptive_tests {
+    use super::*;
+    use crate::policy::Signals;
+
+    fn tagged(id: i64, q: &str, concept: &str) -> Item {
+        Item {
+            id,
+            deck_id: 1,
+            draft: ItemDraft {
+                prompt: q.into(),
+                kind: Kind::Short {
+                    answers: vec!["a".into()],
+                },
+                explanation: None,
+                tags: vec![format!("concept:{concept}")],
+            },
+        }
+    }
+
+    fn fast() -> Signals {
+        Signals {
+            answer_ms: Some(2_000),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_weakest_concept_is_asked_about_first() {
+        let pool = vec![
+            tagged(1, "q1 alpha", "Alpha"),
+            tagged(2, "q2 alpha", "Alpha"),
+            tagged(3, "q3 beta", "Beta"),
+        ];
+        let mut s = Stream::new(pool, 4, fastrand::Rng::with_seed(1));
+        let mastery = HashMap::from([("Alpha".to_string(), 0.9), ("Beta".to_string(), 0.1)]);
+        s.set_meta(&HashMap::new(), mastery);
+        assert_eq!(s.next_question().unwrap().id, 3);
+    }
+
+    #[test]
+    fn a_fact_answered_fast_and_right_is_left_while_other_facts_remain() {
+        let pool = vec![
+            tagged(1, "capital of france paris", "G"),
+            tagged(2, "boiling point of water", "G"),
+        ];
+        let mut s = Stream::new(pool, 4, fastrand::Rng::with_seed(1));
+        let a = s.next_question().unwrap();
+        s.record(&a, true, &fast());
+        // A variant of the solid fact arrives, alongside a question on a new fact.
+        s.push_generated(vec![
+            tagged(10, "capital of france is which city paris", "G"),
+            tagged(11, "who painted the mona lisa", "A"),
+        ]);
+        let order: Vec<i64> = (0..2)
+            .map(|_| {
+                let q = s.next_question().unwrap();
+                s.record(&q, true, &fast());
+                q.id
+            })
+            .collect();
+        assert!(!order.contains(&10), "its variant waits: {order:?}");
+    }
+
+    #[test]
+    fn a_slow_right_answer_gets_a_checking_variant_but_a_fast_one_does_not() {
+        let mut s = Stream::new(
+            (1..=12)
+                .map(|i| tagged(i, &format!("question number {i}"), "C"))
+                .collect(),
+            2,
+            fastrand::Rng::with_seed(2),
+        );
+        let slow = Signals {
+            answer_ms: Some(40_000),
+            ..Default::default()
+        };
+        let a = s.next_question().unwrap();
+        s.record(&a, true, &slow);
+        assert_eq!(s.variant_due.len(), 1);
+        let b = s.next_question().unwrap();
+        s.record(&b, true, &fast());
+        assert_eq!(s.variant_due.len(), 1, "a fast answer owes nothing");
+    }
+
+    #[test]
+    fn reading_about_a_miss_brings_its_variant_sooner_than_skipping_past_it() {
+        let gap = |sig: Signals| {
+            let mut s = Stream::new(
+                (1..=12)
+                    .map(|i| tagged(i, &format!("question number {i}"), "C"))
+                    .collect(),
+                4,
+                fastrand::Rng::with_seed(2),
+            );
+            let a = s.next_question().unwrap();
+            s.record(&a, false, &sig);
+            s.variant_due[0].0 - s.answered()
+        };
+        let read = Signals {
+            viewed_why: true,
+            feedback_ms: Some(9_000),
+            followup: true,
+            ..Default::default()
+        };
+        let skipped = Signals {
+            feedback_ms: Some(300),
+            ..Default::default()
+        };
+        assert!(gap(read) < gap(Signals::default()));
+        assert!(gap(skipped) > gap(Signals::default()));
+    }
+
+    #[test]
+    fn an_unclear_question_is_never_asked() {
+        let mut s = Stream::new(
+            vec![tagged(1, "unclear one", "C"), tagged(2, "fine one", "C")],
+            4,
+            fastrand::Rng::with_seed(1),
+        );
+        let metas = HashMap::from([(
+            1,
+            crate::meta::ItemMeta {
+                fact: 1,
+                unclear: true,
+            },
+        )]);
+        s.set_meta(&metas, HashMap::new());
+        for _ in 0..4 {
+            let q = s.next_question().unwrap();
+            assert_eq!(q.id, 2);
+            s.record(&q, true, &fast());
+        }
+    }
+
+    /// A simulated learner who forgets and sometimes guesses, over many answers
+    /// on a deck that keeps getting new variants of what is missed: the engine
+    /// should spend its questions on what is not known, rarely repeat wording,
+    /// and never ask the same thing back to back.
+    #[test]
+    fn simulated_learner_is_asked_mostly_new_wording_and_mostly_about_what_they_miss() {
+        let mut rng = fastrand::Rng::with_seed(11);
+        let concepts = ["A", "B", "C", "D"];
+        let pool: Vec<Item> = (1..=16)
+            .map(|i| {
+                tagged(
+                    i,
+                    &format!("seed question {i} about {}", concepts[(i % 4) as usize]),
+                    concepts[(i % 4) as usize],
+                )
+            })
+            .collect();
+        let mut s = Stream::new(pool, 3, fastrand::Rng::with_seed(5));
+        let mut known = [0.9f64, 0.8, 0.1, 0.1]; // C and D are weak
+        let mut next_id = 100;
+        let (mut asked_weak, mut asked_strong, mut repeats, mut last) = (0, 0, 0, 0);
+        let mut seen_prompts = HashSet::new();
+        for _ in 0..300 {
+            // The model keeps writing a few new questions on what was missed.
+            if s.generated_ready() < 2 {
+                let c = if rng.bool() { 2 } else { 3 };
+                for _ in 0..2 {
+                    next_id += 1;
+                    s.push_generated(vec![tagged(
+                        next_id,
+                        &format!("fresh wording {next_id} on {}", concepts[c]),
+                        concepts[c],
+                    )]);
+                }
+            }
+            let q = s.next_question().unwrap();
+            assert_ne!(q.id, last, "never back to back");
+            last = q.id;
+            if !seen_prompts.insert(q.draft.prompt.clone()) {
+                repeats += 1;
+            }
+            let c = concepts
+                .iter()
+                .position(|c| q.draft.tags[0].ends_with(c))
+                .unwrap();
+            if c >= 2 {
+                asked_weak += 1;
+            } else {
+                asked_strong += 1;
+            }
+            let ok = rng.f64() < known[c];
+            known[c] = (known[c] + if ok { 0.01 } else { 0.0 }).min(0.95);
+            s.record(&q, ok, &if ok { fast() } else { Signals::default() });
+        }
+        assert!(asked_weak > asked_strong, "{asked_weak} vs {asked_strong}");
+        assert!(repeats < 150, "wording repeated {repeats} times in 300");
+    }
+}

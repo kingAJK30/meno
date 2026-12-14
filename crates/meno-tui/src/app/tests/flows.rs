@@ -242,3 +242,53 @@ fn everything_but_the_model_features_works_with_the_server_down() {
         "the deck is unchanged"
     );
 }
+
+#[test]
+fn f_asks_about_the_explanation_and_the_reply_shows_under_it() {
+    let mut t = TestApp::new(
+        "# Deck: D\n\nQ: 2+2?\nA: 4\n",
+        quiet(),
+        vec!["Because 2+2 is 4.", "Since adding two twos makes four."],
+    );
+    start(&mut t);
+    t.type_str("5");
+    t.enter();
+    t.job();
+    t.key('f');
+    t.type_str("but why four?");
+    t.enter();
+    assert_eq!(t.feedback().followups.len(), 1);
+    t.job();
+    assert!(
+        t.text().contains("Since adding two twos makes four."),
+        "{}",
+        t.text()
+    );
+}
+
+#[test]
+fn u_marks_the_question_unclear_and_it_is_not_counted_against_you() {
+    let mut t = TestApp::new(
+        "# Deck: D\n\nQ: 2+2?\nA: 4\n\nQ: 3+3?\nA: 6\n",
+        quiet(),
+        vec!["[]"],
+    );
+    start(&mut t);
+    let first = t.prompt();
+    t.type_str("5");
+    t.enter();
+    t.key('u');
+    assert_ne!(t.prompt(), first);
+    assert_eq!(t.recorded(), 0);
+    assert!(t.app.store.metas(1).unwrap().values().any(|m| m.unclear));
+}
+
+#[test]
+fn t_switches_new_questions_off_for_one_deck() {
+    let mut t = TestApp::new("# Deck: D\n\nQ: 2+2?\nA: 4\n", quiet(), vec![]);
+    t.open_deck();
+    t.key('t');
+    assert_eq!(t.app.store.deck_generates(1).unwrap(), Some(false));
+    t.key('t');
+    assert_eq!(t.app.store.deck_generates(1).unwrap(), Some(true));
+}

@@ -4,6 +4,12 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## Unreleased
 
+### Added
+- **Mastery.** The model names the topics of the questions it writes; each answer moves how well you know those topics, counting new wording more than a repeat, a fast right answer more than a slow one, and "I don't know" worst. Deck screens and the stats show each topic with a bar, and new questions are written about the weakest first. See ADR 0015.
+- **This is unclear** (`u`, or the button): the question is reworded in the background and costs you nothing. **Ask about the explanation** (`f`, or the box) asks the model a follow-up about why you were wrong.
+- **New questions on or off per deck** (`t`, or the button on the deck page).
+- How long you take and whether you read the explanation are recorded with each answer and decide how soon a similar question returns. A deck keeps the fact each question tests, so variants are known as such.
+
 ### Fixed
 - `meno web` opens your browser by default (`--no-open` to stop it; `--open` is gone). The delete and "mark it yourself" messages no longer name keys that the browser version does not have. A PDF read by an image model goes straight into the notes list instead of waiting in the image review. The generate button is next to Study on the deck page, and a box of several chosen files lists their names.
 - A wrong mark can be corrected: the explainer now first decides whether the answer was in fact right (worded differently), and if so the answer is marked correct. Giving up is never marked correct.

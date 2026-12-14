@@ -624,7 +624,7 @@ pub fn judge_answer(llm: &dyn Llm, item: &ItemDraft, given: &str) -> Result<Verd
         Message::system("You grade a learner's answer. Accept answers that mean the same as the reference, ignoring wording and minor typos; reject wrong or missing key facts. Reply with exactly one word: CORRECT or INCORRECT."),
         Message::user(format!("{}\nLearner's answer: {}", describe(item), given)),
     ];
-    let reply = llm.complete(&msgs)?.to_uppercase();
+    let reply = llm.complete_quick(&msgs)?.to_uppercase();
     Ok(if reply.contains("INCORRECT") {
         Verdict::Incorrect
     } else if reply.contains("CORRECT") {
@@ -675,7 +675,7 @@ pub fn explain_wrong(
             shown
         )),
     ];
-    llm.complete(&msgs)
+    llm.complete_quick(&msgs)
 }
 
 #[cfg(test)]
@@ -807,5 +807,5 @@ pub fn answer_followup(
             question
         )),
     ];
-    llm.complete(&msgs)
+    llm.complete_quick(&msgs)
 }
