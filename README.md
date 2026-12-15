@@ -29,9 +29,10 @@ Enter next · e edit · d delete · ? more · Esc end   (a correct answer moves 
 - **Two ways to study, one memory.** Endless sessions and flashcards share one [FSRS](https://github.com/open-spaced-repetition/rs-fsrs) schedule.
 - **Endless mode.** Missed questions keep returning until you get them right, and new ones are generated in the background.
 - **Quality-checked generation.** Every generated question is verified by a second model pass and checked against duplicates before it joins your deck.
-- **Forgiving grading.** Typos are tolerated, close answers get a model verdict, and you can always overrule the mark.
+- **Forgiving grading.** Typos are tolerated, close answers get a model verdict (vague or partial answers do not pass), and you can always overrule the mark.
 - **Terminal or browser.** `meno` is the terminal app; `meno web` serves the same library and sessions on a local port, or self-hosted behind a token. See [Web mode](docs/usage.md#web-mode).
 - **Short-answer, cloze and multiple-choice** questions, with TeX math (`$\frac{1}{2}$` shows as ½ in the terminal and is typeset with KaTeX in the browser).
+- **Runs on a small local model.** The default, `qwen3.5:4b`, needs about 3 GB, so it works on a typical laptop without a graphics card; no cloud account or API key.
 - **Private and offline-capable.** No account, no telemetry. A deck, with its notes and your progress, is one `.meno` file you can back up or share; older text and CSV decks still import, and decks export to Anki.
 
 ## Install
@@ -57,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/kingAJK30/meno/main/install.sh | sh
 irm https://raw.githubusercontent.com/kingAJK30/meno/main/install.ps1 | iex
 ```
 
-The scripts download the build for your machine from the [latest release](https://github.com/kingAJK30/meno/releases/latest), check its SHA-256 checksum, and install into your own folder (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\meno` on Windows). They never ask for administrator rights,. Until the first stable release, add `--pre` (`sh -s -- --pre`) or set `MENO_PRE=1` to install the newest release candidate. To remove Meno, delete the program; `meno paths` shows where your decks are kept.
+The scripts download the build for your machine from the [latest release](https://github.com/kingAJK30/meno/releases/latest), check its SHA-256 checksum, and install into your own folder (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\meno` on Windows). They never ask for administrator rights. Until the first stable release, add `--pre` (`sh -s -- --pre`) or set `MENO_PRE=1` to install the newest release candidate. To remove Meno, delete the program; `meno paths` shows where your decks are kept.
 
 Prebuilt downloads (macOS Apple Silicon and Intel, Linux x86_64 and arm64, Windows x86_64) are on the [releases page](https://github.com/kingAJK30/meno/releases), each with its checksum.
 
@@ -70,7 +71,7 @@ cargo build --release
 ./target/release/meno
 ```
 
-**What else you need.** To write questions from your notes, an AI model: the easiest is [Ollama](https://ollama.com) (`ollama pull qwen3.5:4b`). To read scanned PDFs and photos, [Tesseract](https://github.com/tesseract-ocr/tesseract) (`brew install tesseract`, `sudo apt install tesseract-ocr`, or `winget install UB-Mannheim.TesseractOCR`). Without either you can still import a deck file and study it with flashcards.
+**What else you need.** To write questions from your notes, an AI model: the easiest is [Ollama](https://ollama.com) (`ollama pull qwen3.5:4b`). It is a small model (about 3 GB) that runs on most laptops, with or without a graphics card; `qwen3:8b` is a little better at rewording unclear questions if you have the memory. To read scanned PDFs and photos, [Tesseract](https://github.com/tesseract-ocr/tesseract) (`brew install tesseract`, `sudo apt install tesseract-ocr`, or `winget install UB-Mannheim.TesseractOCR`). Without either you can still import a deck file and study it with flashcards.
 
 Needs a Unicode terminal; on Windows use Windows Terminal. Linux, macOS and Windows 10/11 are supported. Home Manager and NixOS modules are described in [docs/configuration.md](docs/configuration.md#nix-modules).
 
@@ -127,7 +128,7 @@ Meno generates questions and judges close answers with any OpenAI-compatible ser
 ollama pull qwen3.5:4b
 ```
 
-The defaults already point at `http://localhost:11434/v1` with `qwen3.5:4b`. Press `s` in Meno to change them and `t` to test the connection. See [docs/configuration.md](docs/configuration.md) for API keys and every setting.
+The defaults already point at `http://localhost:11434/v1` with `qwen3.5:4b`. It is small enough for most machines and also reads images, so `llm.vision_model = "qwen3.5:4b"` lets one model do both; for a bit more quality when you have the memory, use `qwen3:8b` (`ollama pull qwen3:8b`). Press `s` in Meno to change them and `t` to test the connection. See [docs/configuration.md](docs/configuration.md) for API keys and every setting.
 
 ## Documentation
 
