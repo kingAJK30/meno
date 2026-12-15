@@ -7,9 +7,9 @@ use std::collections::HashSet;
 use serde::Deserialize;
 
 use crate::config::{Difficulty, GenerationConfig, QuestionType};
-use crate::grade::{normalise, Verdict};
+use crate::grade::normalise;
 use crate::llm::{Llm, LlmError, Message};
-use crate::model::{Choice, ItemDraft, Kind};
+use crate::model::{ItemDraft, Kind};
 
 /// Text used to compare items for duplication: the prompt plus the answers.
 fn item_text(item: &ItemDraft) -> String {
@@ -72,405 +72,13 @@ impl Known {
     }
 }
 
-// ---------------------------------------------------------------- parsing
+mod from_notes;
+mod parse;
+mod tutor;
 
-/// The slice of `s` from the first `open` to the last `close`, which skips
-/// prose and code fences around a JSON payload.
-fn extract(s: &str, open: char, close: char) -> Option<&str> {
-    let a = s.find(open)?;
-    let b = s.rfind(close)?;
-    (b > a).then(|| &s[a..=b])
-}
-
-#[derive(Deserialize)]
-struct WireItem {
-    #[serde(rename = "type", default)]
-    kind: String,
-    question: Option<String>,
-    text: Option<String>,
-    answers: Option<Vec<String>>,
-    options: Option<Vec<WireOption>>,
-    /// A fact to memorise (true) or an idea to understand (false).
-    #[serde(default)]
-    rote: Option<bool>,
-    /// The topics of the notes the question is about.
-    #[serde(default)]
-    concepts: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct WireOption {
-    text: String,
-    #[serde(default)]
-    correct: bool,
-}
-
-fn clean(s: &str) -> String {
-    s.trim().to_string()
-}
-
-/// Words a model writes inside a cloze's braces instead of the missing term.
-fn is_placeholder_blank(blank: &str) -> bool {
-    const PLACEHOLDERS: &[&str] = &[
-        "",
-        "answer",
-        "answers",
-        "blank",
-        "blanks",
-        "word",
-        "term",
-        "missing",
-        "missing word",
-        "missing term",
-        "fill in",
-        "fill in the blank",
-        "your answer",
-        "correct answer",
-        "the answer",
-    ];
-    PLACEHOLDERS.contains(&normalise(blank).as_str())
-}
-
-/// The tags a written question carries: its topics and how it may repeat.
-fn tags_of(w: &WireItem) -> Vec<String> {
-    let mut tags: Vec<String> = Vec::new();
-    for c in w.concepts.iter().take(2) {
-        let c = clean(c);
-        let tag = format!("{}{c}", crate::mastery::TAG);
-        if !c.is_empty() && c.chars().count() <= 40 && !tags.contains(&tag) {
-            tags.push(tag);
-        }
-    }
-    match w.rote {
-        Some(true) => tags.push(crate::meta::EXACT.into()),
-        Some(false) => tags.push(crate::meta::REWORD.into()),
-        None => {}
-    }
-    tags
-}
-
-fn wire_to_item(w: WireItem) -> Option<ItemDraft> {
-    let tags = tags_of(&w);
-    let (prompt, kind) = match w.kind.as_str() {
-        "short" => {
-            let mut answers: Vec<String> = Vec::new();
-            for a in w
-                .answers?
-                .iter()
-                .map(|a| clean(a))
-                .filter(|a| !a.is_empty())
-            {
-                if !answers.iter().any(|x| normalise(x) == normalise(&a)) {
-                    answers.push(a);
-                }
-            }
-            (
-                clean(&w.question?),
-                (!answers.is_empty()).then_some(Kind::Short { answers })?,
-            )
-        }
-        "cloze" => {
-            let text = clean(&w.text?);
-            if !(text.contains("{{") && text.contains("}}")) {
-                return None;
-            }
-            let probe = ItemDraft {
-                prompt: text.clone(),
-                kind: Kind::Cloze,
-                explanation: None,
-                tags: vec![],
-            };
-            // A blank that holds a placeholder instead of the missing term can
-            // never be answered correctly.
-            if probe.cloze_blanks().iter().any(|b| is_placeholder_blank(b)) {
-                return None;
-            }
-            (text, Kind::Cloze)
-        }
-        "choice" => {
-            let options: Vec<Choice> = w
-                .options?
-                .into_iter()
-                .map(|o| Choice {
-                    text: clean(&o.text),
-                    correct: o.correct,
-                })
-                .collect();
-            if options.len() < 2
-                || options.iter().filter(|o| o.correct).count() != 1
-                || options.iter().any(|o| o.text.is_empty())
-            {
-                return None;
-            }
-            (clean(&w.question?), Kind::Choice { options })
-        }
-        _ => return None,
-    };
-    (!prompt.is_empty()).then_some(ItemDraft {
-        prompt,
-        kind,
-        // Why an answer is wrong is written when it is wrong, from the learner's
-        // own answer, not stored with the question.
-        explanation: None,
-        // Tags are only used for what the study engine needs: the topic (for
-        // Mastery) and whether the question may be asked word for word again.
-        tags,
-    })
-}
-
-/// The `{...}` objects of `text`, found by matching braces outside strings.
-/// Used when a reply is not valid JSON as a whole (a missing comma, a stray
-/// brace, a reply cut off by the token limit): an object that is itself
-/// well-formed can still be read. Stray closing braces are ignored, and an
-/// object that never closes is dropped.
-fn objects(text: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let (mut depth, mut start) = (0usize, 0usize);
-    let (mut in_string, mut escaped) = (false, false);
-    for (i, c) in text.char_indices() {
-        if in_string {
-            match c {
-                _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match c {
-            '"' if depth > 0 => in_string = true,
-            '{' => {
-                if depth == 0 {
-                    start = i;
-                }
-                depth += 1;
-            }
-            '}' if depth > 0 => {
-                depth -= 1;
-                if depth == 0 {
-                    out.push(&text[start..=i]);
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// Whether a JSON key (`"name":`) starts at `chars[from..]`, after any whitespace.
-fn key_follows(chars: &[char], from: usize) -> bool {
-    let mut i = from;
-    while chars.get(i).is_some_and(|c| c.is_whitespace()) {
-        i += 1;
-    }
-    if chars.get(i) != Some(&'"') {
-        return false;
-    }
-    i += 1;
-    let mut escaped = false;
-    while let Some(&c) = chars.get(i) {
-        i += 1;
-        match c {
-            _ if escaped => escaped = false,
-            '\\' => escaped = true,
-            '"' => break,
-            _ => {}
-        }
-    }
-    while chars.get(i).is_some_and(|c| c.is_whitespace()) {
-        i += 1;
-    }
-    chars.get(i) == Some(&':')
-}
-
-/// Mend the slips small models make when they write one JSON object: an
-/// array that was never closed before the next key (`"options":[{..},"concepts":..`),
-/// an object closed too early with more keys after it, a closer of the wrong
-/// kind, and stray closers. Nothing is added at the very end, so an object
-/// cut off by the token limit stays broken and is dropped.
-fn mend(chunk: &str) -> String {
-    let chars: Vec<char> = chunk.chars().collect();
-    let mut out = String::with_capacity(chunk.len() + 8);
-    let mut stack: Vec<char> = Vec::new();
-    let (mut in_string, mut escaped) = (false, false);
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        i += 1;
-        if in_string {
-            out.push(c);
-            match c {
-                _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match c {
-            '"' => {
-                in_string = true;
-                out.push(c);
-            }
-            '{' | '[' => {
-                stack.push(c);
-                out.push(c);
-            }
-            ',' if stack.last() == Some(&'[') && key_follows(&chars, i) => {
-                // An array that holds a key next was never closed.
-                stack.pop();
-                out.push_str("],");
-            }
-            '}' | ']' => {
-                let want = if c == '}' { '{' } else { '[' };
-                if !stack.contains(&want) {
-                    continue; // a stray closer
-                }
-                while let Some(top) = stack.pop() {
-                    if top == want {
-                        break;
-                    }
-                    out.push(if top == '[' { ']' } else { '}' });
-                }
-                // An object closed early, with another key of it still to come.
-                let mut j = i;
-                while chars.get(j).is_some_and(|c| c.is_whitespace()) {
-                    j += 1;
-                }
-                if c == '}'
-                    && stack.is_empty()
-                    && chars.get(j) == Some(&',')
-                    && key_follows(&chars, j + 1)
-                {
-                    stack.push('{');
-                } else {
-                    out.push(c);
-                }
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-/// Where the entries of a reply start: each `{"type"` (or `["type"`, which
-/// small models write by mistake), the first key every entry has.
-fn entry_starts(reply: &str) -> Vec<usize> {
-    let mut starts = Vec::new();
-    for (p, _) in reply.match_indices("\"type\"") {
-        let before = reply[..p].trim_end();
-        let after = reply[p + 6..].trim_start();
-        if (before.ends_with('{') || before.ends_with('[')) && after.starts_with(':') {
-            starts.push(before.len() - 1);
-        }
-    }
-    starts
-}
-
-/// The first JSON value in `text`, ignoring whatever follows it.
-fn first_value(text: &str) -> Option<serde_json::Value> {
-    serde_json::Deserializer::from_str(text)
-        .into_iter::<serde_json::Value>()
-        .next()?
-        .ok()
-}
-
-/// Whether `text` stops inside a string or with a bracket still open: an entry
-/// cut off by the token limit, as opposed to one written wrongly.
-fn cut_off(text: &str) -> bool {
-    let (mut depth, mut in_string, mut escaped) = (0i32, false, false);
-    for c in text.chars() {
-        if in_string {
-            match c {
-                _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '"' => in_string = false,
-                _ => {}
-            }
-        } else {
-            match c {
-                '"' => in_string = true,
-                '{' | '[' => depth += 1,
-                '}' | ']' => depth -= 1,
-                _ => {}
-            }
-        }
-    }
-    in_string || depth > 0
-}
-
-/// Read a reply entry by entry, mending the slips in each. Returns the
-/// readable entries and how many could not be read at all. A last entry that
-/// was cut off is not counted: it is not an entry that was written wrongly.
-fn read_entries(reply: &str, starts: &[usize]) -> (Vec<serde_json::Value>, usize) {
-    let (mut ok, mut broken) = (Vec::new(), 0);
-    for (n, &start) in starts.iter().enumerate() {
-        let last = n + 1 == starts.len();
-        let end = starts.get(n + 1).copied().unwrap_or(reply.len());
-        let mut chunk = reply[start..end].to_string();
-        chunk.replace_range(0..1, "{");
-        match first_value(&mend(&chunk)).or_else(|| first_value(&chunk)) {
-            Some(v) => ok.push(v),
-            None if last && cut_off(&chunk) => {}
-            None => broken += 1,
-        }
-    }
-    (ok, broken)
-}
-
-/// Parse a model reply into items; entries that are malformed are skipped.
-/// The count of skipped entries is returned alongside.
-///
-/// A reply that is not valid JSON as a whole is not thrown away: the
-/// questions in it that are well-formed are kept, and the rest counted as
-/// skipped. Small models slip like this often enough to matter, and one
-/// missing comma used to cost the whole batch.
-fn parse_candidates(reply: &str) -> (Vec<ItemDraft>, usize) {
-    let Some(open) = reply.find('[') else {
-        return (vec![], 0);
-    };
-    let entries: Vec<serde_json::Value> = match extract(reply, '[', ']')
-        .and_then(|json| serde_json::from_str::<Vec<serde_json::Value>>(json).ok())
-    {
-        Some(all) => all,
-        None => {
-            // Broken as a whole: read it entry by entry, mending what can be mended.
-            let starts = entry_starts(&reply[open..]);
-            if !starts.is_empty() {
-                let starts: Vec<usize> = starts.iter().map(|s| s + open).collect();
-                let (ok, broken) = read_entries(reply, &starts);
-                let (items, skipped) = parse_values(ok);
-                return (items, skipped + broken);
-            }
-            // No entry names its type first: read it object by object.
-            let objs = objects(&reply[open + 1..]);
-            let total = objs.len();
-            let ok: Vec<serde_json::Value> = objs
-                .into_iter()
-                .filter_map(|o| serde_json::from_str(o).ok())
-                .collect();
-            let broken = total - ok.len();
-            let (items, skipped) = parse_values(ok);
-            return (items, skipped + broken);
-        }
-    };
-    parse_values(entries)
-}
-
-fn parse_values(raw: Vec<serde_json::Value>) -> (Vec<ItemDraft>, usize) {
-    let mut items = Vec::new();
-    let mut skipped = 0;
-    for v in raw {
-        match serde_json::from_value::<WireItem>(v)
-            .ok()
-            .and_then(wire_to_item)
-        {
-            Some(i) => items.push(i),
-            None => skipped += 1,
-        }
-    }
-    (items, skipped)
-}
+pub use from_notes::{generate_from_notes, Grouped, NoteGroup};
+use parse::{extract, parse_candidates};
+pub use tutor::{answer_followup, explain_right, explain_wrong, judge_answer, reword_question};
 
 // ------------------------------------------------------------- generation
 
@@ -485,6 +93,46 @@ pub struct GenRequest<'a> {
     /// Excerpts of the learner's own notes. When present, questions are written
     /// from them and from nothing else.
     pub notes: &'a [String],
+}
+
+impl GenRequest<'_> {
+    /// Whether an existing question is one the writer and the verifier must not
+    /// repeat. A missed question is the opposite: new questions are written
+    /// about it, so it is neither listed as one to avoid nor a duplicate that a
+    /// new question about the same fact can be refused for.
+    fn must_not_repeat(&self, item: &ItemDraft) -> bool {
+        !self.misses.contains(item)
+    }
+
+    /// What the notes are for in this request.
+    fn notes_scope(&self) -> &'static str {
+        if self.misses.is_empty() {
+            "Cover different parts of the notes."
+        } else {
+            "Stay with the facts the learner missed (listed below): use the notes only to write new questions about them."
+        }
+    }
+
+    /// The prompt's paragraph about what the learner just got wrong, if anything.
+    fn missed_paragraph(&self) -> Option<String> {
+        if self.misses.is_empty() {
+            return None;
+        }
+        let missed: Vec<String> = self.misses.iter().take(10).map(describe).collect();
+        Some(format!("\nThe learner just got these wrong. Every new question must test the SAME fact or idea as one of them, never a different fact from the notes. Ask it in a very different way: other wording, another angle (an example, a cause, a comparison, an application) or another format, so it cannot be answered by remembering how the old one was phrased. Never copy or lightly reword a missed question.\n{}\n", missed.join("\n")))
+    }
+
+    /// The angle to lean toward, rotated with each request so a deck does not
+    /// fill with one kind of question. None after a miss: those questions are
+    /// about the missed fact, from any angle.
+    fn angle_line(&self) -> Option<String> {
+        self.misses.is_empty().then(|| {
+            format!(
+                "\nThis time lean toward questions about {}.\n",
+                ANGLES[self.existing.len() % ANGLES.len()]
+            )
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -588,13 +236,11 @@ const ANGLES: [&str; 6] = [
 ];
 
 fn generation_prompt(req: &GenRequest, cfg: &GenerationConfig, n: usize) -> Vec<Message> {
-    // A missed question is listed below as one to write about again, so it is not
-    // also listed here as one not to repeat.
     let sample: Vec<String> = req
         .existing
         .iter()
         .rev()
-        .filter(|i| !req.misses.contains(i))
+        .filter(|i| req.must_not_repeat(i))
         .take(25)
         .map(describe)
         .collect();
@@ -622,26 +268,12 @@ fn generation_prompt(req: &GenRequest, cfg: &GenerationConfig, n: usize) -> Vec<
     if !req.notes.is_empty() {
         user.push_str(&format!(
             "\nThe learner's own notes. Write the questions from these notes: every question must be answerable from them, and {answer_rule}. Do not add facts from elsewhere. {}\n\n{}\n",
-            if req.misses.is_empty() {
-                "Cover different parts of the notes."
-            } else {
-                "Stay with the facts the learner missed (listed below): use the notes only to write new questions about them."
-            },
+            req.notes_scope(),
             notes_block(req.notes)
         ));
     }
-    if !req.misses.is_empty() {
-        let missed: Vec<String> = req.misses.iter().take(10).map(describe).collect();
-        user.push_str(&format!("\nThe learner just got these wrong. Every new question must test the SAME fact or idea as one of them, never a different fact from the notes. Ask it in a very different way: other wording, another angle (an example, a cause, a comparison, an application) or another format, so it cannot be answered by remembering how the old one was phrased. Never copy or lightly reword a missed question.\n{}\n", missed.join("\n")));
-    }
-    // Rotate the angle with each request so a deck does not fill with one kind of question.
-    // (Not after a miss: those questions are about the missed fact, from any angle.)
-    if req.misses.is_empty() {
-        user.push_str(&format!(
-            "\nThis time lean toward questions about {}.\n",
-            ANGLES[req.existing.len() % ANGLES.len()]
-        ));
-    }
+    user.push_str(&req.missed_paragraph().unwrap_or_default());
+    user.push_str(&req.angle_line().unwrap_or_default());
     if !cfg.concepts.is_empty() {
         user.push_str(&format!(
             "\nTopics this deck already uses (reuse these names where a question fits; add a new name only for a topic not listed): {}.\n",
@@ -795,7 +427,7 @@ pub fn generate(
         let neighbours: Vec<&ItemDraft> = known
             .nearest(&scores)
             .into_iter()
-            .filter(|n| !req.misses.contains(n))
+            .filter(|n| req.must_not_repeat(n))
             .collect();
         match verify(llm, &cand, &neighbours, req.notes, cfg.min_score)? {
             Review::Reject(reason) => report.rejected.push(Rejected { item: cand, reason }),
@@ -806,67 +438,6 @@ pub fn generate(
         }
     }
     Ok(report)
-}
-
-// ------------------------------------------------------- other LLM helpers
-
-/// How the judge decides. Small models are lenient with a vague answer unless
-/// told plainly what counts as one, so the rejections come with examples.
-const JUDGE_RULES: &str = "You grade a learner's answer against a reference answer. Accept it when it means the same as the reference: different wording, a synonym, an abbreviation, a symbol or formula, a number written another way, a description that clearly identifies exactly the same thing (for example 'the powerhouse of the cell' for mitochondria), or the right answer with extra correct detail. Ignore minor typos and spelling. Reject it when it is too vague or generic to show the learner knows the answer (for example 'a gas' for oxygen, 'something legal', 'it depends', 'a change'), when it only names a category or says it is important, when it gives only part of what the reference asks for (for example 'red' for 'red and blue'), or when it names or describes something else. First write one line starting KEY: the essential fact of the reference answer, in a few words. Then, on a new line, write VERDICT: CORRECT if the learner's answer states that fact, in any wording, or VERDICT: INCORRECT if it does not.";
-
-/// Ask the model whether a typed answer is acceptable. Used for answers the
-/// fuzzy grader called `Ambiguous`. Anything but a clear "correct" is `Incorrect`.
-pub fn judge_answer(llm: &dyn Llm, item: &ItemDraft, given: &str) -> Result<Verdict, LlmError> {
-    let msgs = [
-        Message::system(JUDGE_RULES),
-        Message::user(format!("{}\nLearner's answer: {}", describe(item), given)),
-    ];
-    let reply = llm.complete_quick(&msgs)?.to_uppercase();
-    // The sentence before the verdict may use either word; only the verdict counts.
-    let verdict = reply
-        .rfind("VERDICT")
-        .map_or(reply.as_str(), |i| &reply[i..]);
-    Ok(if verdict.contains("INCORRECT") {
-        Verdict::Incorrect
-    } else if verdict.contains("CORRECT") {
-        Verdict::Correct
-    } else {
-        Verdict::Incorrect
-    })
-}
-
-/// Why the learner's answer was wrong, written for that answer. `source` is
-/// the passage of the learner's notes the question came from, when there is
-/// one, so the explanation agrees with what they are studying.
-///
-/// Whether the answer was right is not decided here: the judge decides the
-/// mark (`judge_answer`), and this only explains a mark that is already wrong.
-/// An empty answer gets the right answer and the idea behind it.
-pub fn explain_wrong(
-    llm: &dyn Llm,
-    item: &ItemDraft,
-    given: &str,
-    source: Option<&str>,
-) -> Result<String, LlmError> {
-    let notes = source.map_or(String::new(), |s| {
-        format!("\nThe learner's notes say:\n{s}\n\nBase the explanation on the notes where they cover it.\n")
-    });
-    let gave_up = given.trim().is_empty();
-    let system = if gave_up {
-        "You are a concise tutor. The learner gave no answer. In at most two sentences, give the right answer and the idea behind it. Speak to the learner. No preamble, no restating the question."
-    } else {
-        "You are a concise tutor. The learner's answer is wrong. In at most two sentences, say what is wrong with the learner's particular answer (the specific mistake or confusion it shows) and what the right idea is. Speak to the learner. No preamble, no restating the question."
-    };
-    let shown = if gave_up { "(no answer)" } else { given };
-    let msgs = [
-        Message::system(system),
-        Message::user(format!(
-            "{}\nLearner's answer: {}\n{notes}",
-            describe(item),
-            shown
-        )),
-    ];
-    llm.complete_quick(&msgs)
 }
 
 #[cfg(test)]
@@ -881,145 +452,5 @@ mod semantic_dedupe_tests;
 #[cfg(test)]
 mod placeholder_blank_tests;
 
-// ------------------------------------------------------- generation from notes
-
-/// A few chunks of the learner's notes that one model call is written from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoteGroup {
-    pub chunks: Vec<String>,
-    /// The note all the chunks came from, when there is exactly one.
-    pub note: Option<crate::notes::NoteId>,
-}
-
-/// The result of writing questions from several groups of notes.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Grouped {
-    pub report: Report,
-    /// The source note of each accepted question, in the same order.
-    pub notes: Vec<Option<crate::notes::NoteId>>,
-}
-
-/// Write `count` questions, spreading them over the groups so that a large
-/// set of notes is covered rather than one corner of it. With no groups this
-/// is plain `generate`. A group that cannot reach the model ends the run, but
-/// questions already accepted are kept.
-pub fn generate_from_notes(
-    llm: &dyn Llm,
-    deck_name: &str,
-    existing: &[ItemDraft],
-    misses: &[ItemDraft],
-    count: usize,
-    groups: &[NoteGroup],
-    cfg: &GenerationConfig,
-) -> Result<Grouped, LlmError> {
-    let mut out = Grouped::default();
-    if groups.is_empty() {
-        let req = GenRequest {
-            deck_name,
-            existing,
-            misses,
-            count,
-            notes: &[],
-        };
-        out.report = generate(llm, &req, cfg)?;
-        out.notes = vec![None; out.report.accepted.len()];
-        return Ok(out);
-    }
-    let mut known: Vec<ItemDraft> = existing.to_vec();
-    for (i, group) in groups.iter().enumerate() {
-        let remaining = count.saturating_sub(out.report.accepted.len());
-        if remaining == 0 {
-            break;
-        }
-        let share = remaining.div_ceil(groups.len() - i);
-        let req = GenRequest {
-            deck_name,
-            existing: &known,
-            misses,
-            count: share,
-            notes: &group.chunks,
-        };
-        let report = match generate(llm, &req, cfg) {
-            Ok(r) => r,
-            Err(e) if out.report.accepted.is_empty() => return Err(e),
-            Err(_) => break,
-        };
-        known.extend(report.accepted.iter().cloned());
-        out.notes
-            .extend(std::iter::repeat_n(group.note, report.accepted.len()));
-        out.report.accepted.extend(report.accepted);
-        out.report.rejected.extend(report.rejected);
-        out.report.malformed += report.malformed;
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod notes_tests;
-
-// ------------------------------------------------------- unclear and follow-up
-
-/// Write an unclear question again, so it asks for the same thing plainly. The
-/// answer stays the same; the topics and repeat tags are kept.
-pub fn reword_question(llm: &dyn Llm, item: &ItemDraft) -> Result<ItemDraft, LlmError> {
-    let msgs = [
-        Message::system(format!(
-            "You rewrite a study question the learner found unclear. Keep the same fact and the same answer; make clear exactly what is being asked (say what kind of answer is wanted, remove ambiguity, one idea per question).\n{SCHEMA}\nReply with an array of exactly one element."
-        )),
-        Message::user(format!("The unclear question:\n{}", describe(item))),
-    ];
-    let reply = llm.complete(&msgs)?;
-    let (mut drafts, _) = parse_candidates(&reply);
-    let mut new = drafts
-        .drain(..)
-        .next()
-        .ok_or_else(|| LlmError::BadResponse("the model did not rewrite the question".into()))?;
-    // The same fact: keep what the study engine knows about it.
-    new.tags = item.tags.clone();
-    new.explanation = item.explanation.clone();
-    Ok(new)
-}
-
-/// Answer a learner's question about an explanation of their wrong answer.
-pub fn answer_followup(
-    llm: &dyn Llm,
-    item: &ItemDraft,
-    given: &str,
-    explanation: &str,
-    question: &str,
-) -> Result<String, LlmError> {
-    let msgs = [
-        Message::system("You are a concise tutor. The learner got a question wrong and was given an explanation; now they are asking about it. Answer their question directly in at most four sentences, using the question's reference answer as the truth. Speak to the learner."),
-        Message::user(format!(
-            "{}\nLearner's answer: {}\nExplanation they were given: {}\n\nThe learner asks: {}",
-            describe(item),
-            given,
-            explanation,
-            question
-        )),
-    ];
-    llm.complete_quick(&msgs)
-}
-
-/// Why the learner's answer was right: the idea behind it, in a line or two, so
-/// a right answer is understood and not only recalled. `source` is the passage
-/// of the notes the question came from, when there is one.
-pub fn explain_right(
-    llm: &dyn Llm,
-    item: &ItemDraft,
-    given: &str,
-    source: Option<&str>,
-) -> Result<String, LlmError> {
-    let notes = source.map_or(String::new(), |s| {
-        format!("\nThe learner's notes say:\n{s}\n\nBase the explanation on the notes where they cover it.\n")
-    });
-    let msgs = [
-        Message::system("You are a concise tutor. The learner answered correctly. In at most two sentences, say why the answer is right: the idea or reason behind it, so they understand it and do not only recall it. If their wording differed from the reference answer, you may note that it means the same. Speak to the learner. No preamble, no restating the question, and do not just repeat the answer."),
-        Message::user(format!(
-            "{}\nLearner's answer: {}\n{notes}",
-            describe(item),
-            given
-        )),
-    ];
-    llm.complete_quick(&msgs)
-}
