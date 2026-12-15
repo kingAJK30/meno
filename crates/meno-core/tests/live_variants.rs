@@ -6,9 +6,8 @@
 use std::time::Instant;
 
 use meno_core::config::{GenerationConfig, LlmConfig};
-use meno_core::generate::{
-    explain_wrong, explainer_says_correct, generate, similarity, GenRequest,
-};
+use meno_core::generate::{explain_wrong, generate, judge_answer, similarity, GenRequest};
+use meno_core::grade::Verdict;
 use meno_core::llm::{Llm, Message, OpenAiClient};
 use meno_core::model::{ItemDraft, Kind};
 
@@ -64,11 +63,10 @@ fn why_wrong_is_faster_without_thinking() {
     assert!(quick_s <= slow_s + 1.0);
 }
 
-/// Does the explainer agree with a right answer worded differently, and never
-/// with a wrong one?
+/// Does the judge accept a right answer worded differently, and never a wrong one?
 #[test]
 #[ignore]
-fn the_explainer_corrects_right_answers_and_not_wrong_ones() {
+fn the_judge_accepts_right_answers_and_not_wrong_ones() {
     let llm = client();
     let item = question(
         "What is the final electron acceptor in the electron transport chain?",
@@ -76,8 +74,7 @@ fn the_explainer_corrects_right_answers_and_not_wrong_ones() {
     );
     let right = ["O2", "molecular oxygen", "oxygen gas", "it is oxygen"];
     let wrong = ["nitrogen", "glucose", "water", "ATP"];
-    let agrees =
-        |a: &str| explainer_says_correct(&explain_wrong(&llm, &item, a, Some(NOTES)).unwrap());
+    let agrees = |a: &str| judge_answer(&llm, &item, a).unwrap() == Verdict::Correct;
     let right_ok = right.iter().filter(|a| agrees(a)).count();
     let wrong_ok = wrong.iter().filter(|a| agrees(a)).count();
     println!("right answers recognised: {right_ok}/{}", right.len());

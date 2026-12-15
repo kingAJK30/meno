@@ -520,7 +520,7 @@ impl Inner {
                 }
                 JobResult::Explained { ask, correct, text } => {
                     if let Some(id) = self.asker(&ask) {
-                        self.with_run(&id, |run, env| run.on_explained(text, correct, env));
+                        self.with_run(&id, |run, _| run.on_explained(text, correct));
                     }
                 }
                 JobResult::FollowedUp { ask, text } => {

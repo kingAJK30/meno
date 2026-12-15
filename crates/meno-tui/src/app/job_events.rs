@@ -22,9 +22,9 @@ impl App {
                 });
             }
             JobResult::Explained { ask, correct, text } => {
-                self.with_run(|run, env| {
+                self.with_run(|run, _| {
                     if run.wants(&ask) {
-                        run.on_explained(text, correct, env);
+                        run.on_explained(text, correct);
                     }
                 });
             }

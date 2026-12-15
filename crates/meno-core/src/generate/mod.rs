@@ -835,27 +835,13 @@ pub fn judge_answer(llm: &dyn Llm, item: &ItemDraft, given: &str) -> Result<Verd
     })
 }
 
-/// What the explainer says when it finds the learner's answer was right after
-/// all. The run then marks the answer correct instead of showing an explanation.
-pub const EXPLAINER_AGREES: &str = "CORRECT";
-
-/// Whether an explainer reply says the answer was actually right.
-pub fn explainer_says_correct(reply: &str) -> bool {
-    let r = reply
-        .trim_start_matches(|c: char| {
-            matches!(c, '*' | '_' | '`' | '"' | '\'' | '#' | '>') || c.is_whitespace()
-        })
-        .to_uppercase();
-    r.starts_with(EXPLAINER_AGREES) && !r.starts_with("CORRECTION")
-}
-
 /// Why the learner's answer was wrong, written for that answer. `source` is
 /// the passage of the learner's notes the question came from, when there is
 /// one, so the explanation agrees with what they are studying.
 ///
-/// The reply is `CORRECT` alone when the answer was in fact right (it differs
-/// from the reference but means the same), so a wrong mark can be undone. An
-/// empty answer is never called right.
+/// Whether the answer was right is not decided here: the judge decides the
+/// mark (`judge_answer`), and this only explains a mark that is already wrong.
+/// An empty answer gets the right answer and the idea behind it.
 pub fn explain_wrong(
     llm: &dyn Llm,
     item: &ItemDraft,
@@ -866,14 +852,6 @@ pub fn explain_wrong(
         format!("\nThe learner's notes say:\n{s}\n\nBase the explanation on the notes where they cover it.\n")
     });
     let gave_up = given.trim().is_empty();
-    // Whether the answer was right after all is not left to the tutor's own
-    // wording. A model asked to decide and explain in one reply either waves
-    // wrong answers through or writes "Your answer is correct..." in place of
-    // the one word the run looks for. The judge decides; a tutor that is told
-    // the answer is wrong explains it.
-    if !gave_up && judge_answer(llm, item, given)? == Verdict::Correct {
-        return Ok(EXPLAINER_AGREES.to_string());
-    }
     let system = if gave_up {
         "You are a concise tutor. The learner gave no answer. In at most two sentences, give the right answer and the idea behind it. Speak to the learner. No preamble, no restating the question."
     } else {

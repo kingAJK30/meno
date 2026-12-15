@@ -22,10 +22,7 @@ fn a_wrong_mark_can_be_overridden_and_the_model_explains_the_mistake() {
     let mut t = TestApp::new(
         DECK,
         quiet(),
-        vec![
-            "INCORRECT",
-            "Ribosomes build proteins; the mitochondrion makes ATP.",
-        ],
+        vec!["Ribosomes build proteins; the mitochondrion makes ATP."],
     );
     start(&mut t);
     t.type_str("ribosome");
@@ -128,7 +125,7 @@ fn a_wrong_answer_asks_the_model_what_went_wrong() {
     let mut t = TestApp::new(
         "# Deck: D\n\nQ: 2+2?\nA: 4\n",
         quiet(),
-        vec!["INCORRECT", "Because 2+2 is 4."],
+        vec!["Because 2+2 is 4."],
     );
     start(&mut t);
     t.type_str("5");

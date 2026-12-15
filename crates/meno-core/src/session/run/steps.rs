@@ -78,13 +78,8 @@ impl Run {
     /// already written or on its way. A mark that changed makes the old
     /// explanation (for the other verdict) useless, so it is dropped.
     pub(super) fn maybe_explain(&mut self, env: &mut dyn RunEnv) {
-        let ask = self.ask_question();
         let explain_correct = env.settings().explain_correct;
-        let Phase::Active(Active {
-            item,
-            step: Step::Feedback(fb),
-        }) = &mut self.phase
-        else {
+        let Some(fb) = self.feedback_mut() else {
             return;
         };
         let Mark::Decided(right) = fb.mark else {
@@ -99,6 +94,30 @@ impl Run {
         if fb.explanation != Explanation::Absent {
             return;
         }
+        self.ask_explanation(right, env);
+    }
+
+    /// The learner or the judge settles the mark; the explanation that fits it
+    /// is asked for.
+    pub(super) fn decide(&mut self, right: bool, env: &mut dyn RunEnv) {
+        let Some(fb) = self.feedback_mut() else {
+            return;
+        };
+        fb.mark = Mark::Decided(right);
+        self.maybe_explain(env);
+    }
+
+    /// Ask the model for the explanation of the shown answer as `right` or wrong,
+    /// marking it as on its way.
+    fn ask_explanation(&mut self, right: bool, env: &mut dyn RunEnv) {
+        let ask = self.ask_question();
+        let Phase::Active(Active {
+            item,
+            step: Step::Feedback(fb),
+        }) = &mut self.phase
+        else {
+            return;
+        };
         fb.explanation = Explanation::Pending;
         fb.why_for = Some(right);
         let passage = fb
@@ -123,14 +142,8 @@ impl Run {
             return Signal::Continue;
         };
         match key.code {
-            KeyCode::Char('y') => {
-                fb.mark = Mark::Decided(true);
-                self.maybe_explain(env);
-            }
-            KeyCode::Char('n') => {
-                fb.mark = Mark::Decided(false);
-                self.maybe_explain(env);
-            }
+            KeyCode::Char('y') => self.decide(true, env),
+            KeyCode::Char('n') => self.decide(false, env),
             KeyCode::Char('e') => return self.edit_current(),
             KeyCode::Char('u') => return self.mark_unclear(env),
             KeyCode::Char('f') if matches!(fb.explanation, Explanation::Ready(_)) => {
@@ -294,30 +307,11 @@ impl Run {
 impl Run {
     /// A close answer is being judged: write the explanation in the meantime.
     pub(super) fn explain_while_judging(&mut self, env: &mut dyn RunEnv) {
-        let ask = self.ask_question();
-        let Phase::Active(Active {
-            item,
-            step: Step::Feedback(fb),
-        }) = &mut self.phase
-        else {
+        let Some(fb) = self.feedback_mut() else {
             return;
         };
-        if fb.mark != Mark::Judging || fb.explanation != Explanation::Absent {
-            return;
+        if fb.mark == Mark::Judging && fb.explanation == Explanation::Absent {
+            self.ask_explanation(false, env);
         }
-        fb.explanation = Explanation::Pending;
-        fb.why_for = Some(false);
-        let passage = fb
-            .source
-            .as_ref()
-            .map(|c| c.excerpt.clone())
-            .filter(|e| !e.is_empty());
-        env.explain(
-            ask,
-            &item.draft,
-            fb.given.describe(&item.draft),
-            passage,
-            false,
-        );
     }
 }

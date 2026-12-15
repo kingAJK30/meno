@@ -46,3 +46,7 @@ Measured on 12 hand-labelled answers (`live_variants::the_second_look_accepts_pa
 ## Archives
 
 A `.meno` file carries each question's fact (as the position of the question that began it), its unclear mark, the deck's generation switch and, with progress, the review signals and each concept's mastery. All are optional fields, so older files import unchanged and an older Meno ignores them.
+
+## Update, 2026-12-14: the explainer no longer judges
+
+The explainer used to decide, in the same reply that explained, whether a wrong answer was right after all, and answered with the word `CORRECT` if so (the "Explainer as second judge" result above). With the second look (the judge) in place this was a second, independent verdict on every wrong answer, and a small model either waved wrong answers through or wrote "Your answer is correct…" instead of the one word. `explain_wrong` now only explains a mark that is already wrong; the judge alone corrects a mark. With `study.second_look` off, a wrong typed answer stays wrong until the learner presses `y`.

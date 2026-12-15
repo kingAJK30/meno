@@ -1,4 +1,5 @@
 use super::*;
+use crate::grade::Verdict;
 use crate::llm::FakeLlm;
 
 fn short(q: &str, a: &str) -> ItemDraft {
@@ -287,14 +288,6 @@ fn a_miss_asks_for_the_same_fact_in_a_different_way() {
 }
 
 #[test]
-fn an_explainer_reply_of_correct_is_taken_as_agreement_and_a_correction_is_not() {
-    assert!(explainer_says_correct("CORRECT"));
-    assert!(explainer_says_correct(" correct.\n"));
-    assert!(!explainer_says_correct("Correction: it is the nucleus."));
-    assert!(!explainer_says_correct("Not quite."));
-}
-
-#[test]
 fn an_unclear_question_is_reworded_keeping_its_tags() {
     let mut old = short("Which one?", "Paris");
     old.tags = vec!["concept:Geography".into()];
@@ -361,31 +354,24 @@ fn the_judge_is_told_to_reject_vague_and_partial_answers() {
 }
 
 #[test]
-fn the_explainer_lets_the_judge_decide_and_never_explains_a_right_answer() {
+fn the_explainer_only_explains_it_is_told_the_answer_is_wrong_and_never_judges() {
     let it = short("What gas is released?", "Oxygen");
-    // Judged right: the explainer's reply is the agreement, with no second call.
-    let llm = FakeLlm::ok(["CORRECT"]);
-    let reply = explain_wrong(&llm, &it, "O2", None).unwrap();
-    assert!(explainer_says_correct(&reply));
-    assert_eq!(llm.seen.lock().unwrap().len(), 1);
-    // Judged wrong: the tutor is told so, and explains.
-    let llm = FakeLlm::ok(["INCORRECT", "That is carbon dioxide; oxygen is released."]);
+    let llm = FakeLlm::ok(["That is carbon dioxide; oxygen is released."]);
     let reply = explain_wrong(&llm, &it, "carbon dioxide", None).unwrap();
-    assert!(!explainer_says_correct(&reply));
+    assert_eq!(reply, "That is carbon dioxide; oxygen is released.");
     let seen = llm.seen.lock().unwrap();
-    assert!(seen[1][0].content.contains("answer is wrong"));
-    // No answer at all is never judged.
-    let llm = FakeLlm::ok(["Oxygen."]);
-    explain_wrong(&llm, &it, "  ", None).unwrap();
-    assert_eq!(llm.seen.lock().unwrap().len(), 1);
+    assert_eq!(seen.len(), 1, "one call: the mark was decided by the judge");
+    assert!(seen[0][0].content.contains("answer is wrong"));
 }
 
 #[test]
-fn the_word_correct_is_found_through_markdown_and_quotes() {
-    assert!(explainer_says_correct("**CORRECT**"));
-    assert!(explainer_says_correct("\"Correct.\""));
-    assert!(explainer_says_correct("`correct`"));
-    assert!(!explainer_says_correct("**Correction:** the nucleus."));
+fn no_answer_at_all_gets_the_right_answer_explained() {
+    let it = short("What gas is released?", "Oxygen");
+    let llm = FakeLlm::ok(["Oxygen, released when water is split."]);
+    explain_wrong(&llm, &it, "  ", None).unwrap();
+    let seen = llm.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0][0].content.contains("gave no answer"));
 }
 
 #[test]

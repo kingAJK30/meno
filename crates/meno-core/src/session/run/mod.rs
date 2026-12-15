@@ -216,19 +216,14 @@ impl Run {
         }
         match verdict {
             Ok(Verdict::Correct) => {
-                fb.mark = Mark::Decided(true);
                 // It was right: an explanation of what was wrong (written
                 // meanwhile) no longer fits, so say why it is right instead.
-                self.maybe_explain(env);
+                self.decide(true, env);
             }
-            Ok(Verdict::Incorrect | Verdict::Ambiguous) => {
-                fb.mark = Mark::Decided(false);
-                self.maybe_explain(env);
-            }
+            Ok(Verdict::Incorrect | Verdict::Ambiguous) => self.decide(false, env),
             Err(_) if fb.second_look => {
                 // Only a second look at a plain miss: without the model it is a miss.
-                fb.mark = Mark::Decided(false);
-                self.maybe_explain(env);
+                self.decide(false, env);
             }
             Err(e) => {
                 fb.mark = Mark::Undecided;
@@ -245,35 +240,14 @@ impl Run {
     /// The model explained why an answer was right (`correct`) or wrong. A reply
     /// for the other verdict, or for a mark that has since changed, is dropped.
     ///
-    /// The wrong-answer explainer reads the answer too, and may find it was right
-    /// after all (worded differently from the reference). Then the mark is
-    /// corrected and the reason it is right is asked for, unless the learner gave
-    /// no answer or has already marked it themselves.
-    pub fn on_explained(
-        &mut self,
-        text: Result<String, String>,
-        correct: bool,
-        env: &mut dyn RunEnv,
-    ) {
+    pub fn on_explained(&mut self, text: Result<String, String>, correct: bool) {
         let Some(fb) = self.feedback_mut() else {
             return;
         };
         if fb.explanation != Explanation::Pending || fb.why_for != Some(correct) {
             return;
         }
-        let agrees = !correct
-            && text
-                .as_deref()
-                .is_ok_and(crate::generate::explainer_says_correct);
-        if agrees && fb.mark == Mark::Decided(false) && !fb.given.is_blank() {
-            fb.mark = Mark::Decided(true);
-            self.maybe_explain(env);
-        } else if agrees {
-            fb.explanation = Explanation::Absent;
-            fb.why_for = None;
-        } else {
-            fb.explanation = text.map_or(Explanation::Absent, Explanation::Ready);
-        }
+        fb.explanation = text.map_or(Explanation::Absent, Explanation::Ready);
     }
 
     /// The model wrote these questions for an endless run.
