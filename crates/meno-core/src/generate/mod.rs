@@ -257,6 +257,167 @@ fn objects(text: &str) -> Vec<&str> {
     out
 }
 
+/// Whether a JSON key (`"name":`) starts at `chars[from..]`, after any whitespace.
+fn key_follows(chars: &[char], from: usize) -> bool {
+    let mut i = from;
+    while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+        i += 1;
+    }
+    if chars.get(i) != Some(&'"') {
+        return false;
+    }
+    i += 1;
+    let mut escaped = false;
+    while let Some(&c) = chars.get(i) {
+        i += 1;
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => break,
+            _ => {}
+        }
+    }
+    while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+        i += 1;
+    }
+    chars.get(i) == Some(&':')
+}
+
+/// Mend the slips small models make when they write one JSON object: an
+/// array that was never closed before the next key (`"options":[{..},"concepts":..`),
+/// an object closed too early with more keys after it, a closer of the wrong
+/// kind, and stray closers. Nothing is added at the very end, so an object
+/// cut off by the token limit stays broken and is dropped.
+fn mend(chunk: &str) -> String {
+    let chars: Vec<char> = chunk.chars().collect();
+    let mut out = String::with_capacity(chunk.len() + 8);
+    let mut stack: Vec<char> = Vec::new();
+    let (mut in_string, mut escaped) = (false, false);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        if in_string {
+            out.push(c);
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                out.push(c);
+            }
+            '{' | '[' => {
+                stack.push(c);
+                out.push(c);
+            }
+            ',' if stack.last() == Some(&'[') && key_follows(&chars, i) => {
+                // An array that holds a key next was never closed.
+                stack.pop();
+                out.push_str("],");
+            }
+            '}' | ']' => {
+                let want = if c == '}' { '{' } else { '[' };
+                if !stack.contains(&want) {
+                    continue; // a stray closer
+                }
+                while let Some(top) = stack.pop() {
+                    if top == want {
+                        break;
+                    }
+                    out.push(if top == '[' { ']' } else { '}' });
+                }
+                // An object closed early, with another key of it still to come.
+                let mut j = i;
+                while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                    j += 1;
+                }
+                if c == '}'
+                    && stack.is_empty()
+                    && chars.get(j) == Some(&',')
+                    && key_follows(&chars, j + 1)
+                {
+                    stack.push('{');
+                } else {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Where the entries of a reply start: each `{"type"` (or `["type"`, which
+/// small models write by mistake), the first key every entry has.
+fn entry_starts(reply: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    for (p, _) in reply.match_indices("\"type\"") {
+        let before = reply[..p].trim_end();
+        let after = reply[p + 6..].trim_start();
+        if (before.ends_with('{') || before.ends_with('[')) && after.starts_with(':') {
+            starts.push(before.len() - 1);
+        }
+    }
+    starts
+}
+
+/// The first JSON value in `text`, ignoring whatever follows it.
+fn first_value(text: &str) -> Option<serde_json::Value> {
+    serde_json::Deserializer::from_str(text)
+        .into_iter::<serde_json::Value>()
+        .next()?
+        .ok()
+}
+
+/// Whether `text` stops inside a string or with a bracket still open: an entry
+/// cut off by the token limit, as opposed to one written wrongly.
+fn cut_off(text: &str) -> bool {
+    let (mut depth, mut in_string, mut escaped) = (0i32, false, false);
+    for c in text.chars() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+        } else {
+            match c {
+                '"' => in_string = true,
+                '{' | '[' => depth += 1,
+                '}' | ']' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    in_string || depth > 0
+}
+
+/// Read a reply entry by entry, mending the slips in each. Returns the
+/// readable entries and how many could not be read at all. A last entry that
+/// was cut off is not counted: it is not an entry that was written wrongly.
+fn read_entries(reply: &str, starts: &[usize]) -> (Vec<serde_json::Value>, usize) {
+    let (mut ok, mut broken) = (Vec::new(), 0);
+    for (n, &start) in starts.iter().enumerate() {
+        let last = n + 1 == starts.len();
+        let end = starts.get(n + 1).copied().unwrap_or(reply.len());
+        let mut chunk = reply[start..end].to_string();
+        chunk.replace_range(0..1, "{");
+        match first_value(&mend(&chunk)).or_else(|| first_value(&chunk)) {
+            Some(v) => ok.push(v),
+            None if last && cut_off(&chunk) => {}
+            None => broken += 1,
+        }
+    }
+    (ok, broken)
+}
+
 /// Parse a model reply into items; entries that are malformed are skipped.
 /// The count of skipped entries is returned alongside.
 ///
@@ -273,7 +434,15 @@ fn parse_candidates(reply: &str) -> (Vec<ItemDraft>, usize) {
     {
         Some(all) => all,
         None => {
-            // Broken as a whole: read it object by object.
+            // Broken as a whole: read it entry by entry, mending what can be mended.
+            let starts = entry_starts(&reply[open..]);
+            if !starts.is_empty() {
+                let starts: Vec<usize> = starts.iter().map(|s| s + open).collect();
+                let (ok, broken) = read_entries(reply, &starts);
+                let (items, skipped) = parse_values(ok);
+                return (items, skipped + broken);
+            }
+            // No entry names its type first: read it object by object.
             let objs = objects(&reply[open + 1..]);
             let total = objs.len();
             let ok: Vec<serde_json::Value> = objs
@@ -340,7 +509,8 @@ Exactly one option is correct in a choice question.
 In a cloze, put the real missing term inside the double braces (as {{Everest}} above), never a placeholder such as "answer" or "blank".
 A cloze is one sentence (two at most), taken or adapted from the notes, never a whole paragraph.
 Write mathematics as TeX between dollar signs, for example $x^2 + 1$ or $\frac{a}{b}$.
-Every element also has "rote": true when the question is a fact to memorise (a term, name, date, number or formula) and false when it asks why or how, or to apply, compare or explain; and "concepts": one or two short topic names (two to four words) from the notes, for example "concepts":["Cell respiration"]."#;
+Every element also has "rote": true when the question is a fact to memorise (a term, name, date, number or formula) and false when it asks why or how, or to apply, compare or explain; and "concepts": one or two short topic names (two to four words) from the notes, for example "concepts":["Cell respiration"]. Never leave out "rote" or "concepts".
+Every element is one complete JSON object that starts with {"type":..., and every [ and { you open is closed."#;
 
 fn describe(item: &ItemDraft) -> String {
     match item.kind {
@@ -418,7 +588,16 @@ const ANGLES: [&str; 6] = [
 ];
 
 fn generation_prompt(req: &GenRequest, cfg: &GenerationConfig, n: usize) -> Vec<Message> {
-    let sample: Vec<String> = req.existing.iter().rev().take(25).map(describe).collect();
+    // A missed question is listed below as one to write about again, so it is not
+    // also listed here as one not to repeat.
+    let sample: Vec<String> = req
+        .existing
+        .iter()
+        .rev()
+        .filter(|i| !req.misses.contains(i))
+        .take(25)
+        .map(describe)
+        .collect();
     let existing_rule = if cfg.difficulty.is_empty() {
         "do not repeat them; match their level and style"
     } else {
@@ -442,19 +621,27 @@ fn generation_prompt(req: &GenRequest, cfg: &GenerationConfig, n: usize) -> Vec<
     };
     if !req.notes.is_empty() {
         user.push_str(&format!(
-            "\nThe learner's own notes. Write the questions from these notes: every question must be answerable from them, and {answer_rule}. Do not add facts from elsewhere. Cover different parts of the notes.\n\n{}\n",
+            "\nThe learner's own notes. Write the questions from these notes: every question must be answerable from them, and {answer_rule}. Do not add facts from elsewhere. {}\n\n{}\n",
+            if req.misses.is_empty() {
+                "Cover different parts of the notes."
+            } else {
+                "Stay with the facts the learner missed (listed below): use the notes only to write new questions about them."
+            },
             notes_block(req.notes)
         ));
     }
     if !req.misses.is_empty() {
         let missed: Vec<String> = req.misses.iter().take(10).map(describe).collect();
-        user.push_str(&format!("\nThe learner just got these wrong. For each, write a NEW question that tests the SAME fact or idea in a very different way: other wording, another angle (an example, a cause, a comparison, an application) or another format, so it cannot be answered by remembering how the old one was phrased. Never copy or lightly reword a missed question.\n{}\n", missed.join("\n")));
+        user.push_str(&format!("\nThe learner just got these wrong. Every new question must test the SAME fact or idea as one of them, never a different fact from the notes. Ask it in a very different way: other wording, another angle (an example, a cause, a comparison, an application) or another format, so it cannot be answered by remembering how the old one was phrased. Never copy or lightly reword a missed question.\n{}\n", missed.join("\n")));
     }
     // Rotate the angle with each request so a deck does not fill with one kind of question.
-    user.push_str(&format!(
-        "\nThis time lean toward questions about {}.\n",
-        ANGLES[req.existing.len() % ANGLES.len()]
-    ));
+    // (Not after a miss: those questions are about the missed fact, from any angle.)
+    if req.misses.is_empty() {
+        user.push_str(&format!(
+            "\nThis time lean toward questions about {}.\n",
+            ANGLES[req.existing.len() % ANGLES.len()]
+        ));
+    }
     if !cfg.concepts.is_empty() {
         user.push_str(&format!(
             "\nTopics this deck already uses (reuse these names where a question fits; add a new name only for a topic not listed): {}.\n",
@@ -527,14 +714,14 @@ fn verify(
     };
     let msgs = [
         Message::system(
-            "You are a strict reviewer of study questions. Score the question from 1 to 5 on: \
+            "You are a strict reviewer of study questions. Score the question on three things, each from 1 (worst) to 5 (best), so a good question scores 5 on all three: \
              correct (the stated answer is factually right), clear (unambiguous wording), \
              answerable (a learner can answer from the question alone, and exactly one answer fits). \
              Also set duplicate to true if it tests the same fact or idea as ANY existing question \
              listed, even when worded differently or in another format (cloze vs short answer). \
              For a cloze, the text inside {{double braces}} is the answer: score correct 1 if it is a \
              placeholder such as \"answer\" or \"blank\" instead of the actual missing term. \
-             Reply with ONLY JSON: {\"correct\":n,\"clear\":n,\"answerable\":n,\"duplicate\":false,\"reason\":\"short\"}",
+             Reply with ONLY JSON, for example for a good question that repeats nothing: {\"correct\":5,\"clear\":5,\"answerable\":5,\"duplicate\":false,\"reason\":\"short\"}",
         ),
         Message::user(format!("{source}Existing questions:\n{existing}\n\nQuestion to review:\n{}", describe(item))),
     ];
@@ -603,7 +790,13 @@ pub fn generate(
             });
             continue;
         }
-        let neighbours = known.nearest(&scores);
+        // A new question about a missed fact is wanted, so the missed question is not
+        // one the verifier may call it a duplicate of (an exact copy was refused above).
+        let neighbours: Vec<&ItemDraft> = known
+            .nearest(&scores)
+            .into_iter()
+            .filter(|n| !req.misses.contains(n))
+            .collect();
         match verify(llm, &cand, &neighbours, req.notes, cfg.min_score)? {
             Review::Reject(reason) => report.rejected.push(Rejected { item: cand, reason }),
             Review::Pass => {
@@ -617,17 +810,25 @@ pub fn generate(
 
 // ------------------------------------------------------- other LLM helpers
 
+/// How the judge decides. Small models are lenient with a vague answer unless
+/// told plainly what counts as one, so the rejections come with examples.
+const JUDGE_RULES: &str = "You grade a learner's answer against a reference answer. Accept it when it means the same as the reference: different wording, a synonym, an abbreviation, a symbol or formula, a number written another way, a description that clearly identifies exactly the same thing (for example 'the powerhouse of the cell' for mitochondria), or the right answer with extra correct detail. Ignore minor typos and spelling. Reject it when it is too vague or generic to show the learner knows the answer (for example 'a gas' for oxygen, 'something legal', 'it depends', 'a change'), when it only names a category or says it is important, when it gives only part of what the reference asks for (for example 'red' for 'red and blue'), or when it names or describes something else. First write one line starting KEY: the essential fact of the reference answer, in a few words. Then, on a new line, write VERDICT: CORRECT if the learner's answer states that fact, in any wording, or VERDICT: INCORRECT if it does not.";
+
 /// Ask the model whether a typed answer is acceptable. Used for answers the
 /// fuzzy grader called `Ambiguous`. Anything but a clear "correct" is `Incorrect`.
 pub fn judge_answer(llm: &dyn Llm, item: &ItemDraft, given: &str) -> Result<Verdict, LlmError> {
     let msgs = [
-        Message::system("You grade a learner's answer. Accept an answer that means the same as the reference: different wording, a synonym, a symbol or formula, or a description that clearly identifies the same thing as the reference (for example 'the powerhouse of the cell' for mitochondria). Ignore minor typos. Reject an answer that names or describes something else, is too vague to tell, or leaves out a key fact. Reply with exactly one word: CORRECT or INCORRECT."),
+        Message::system(JUDGE_RULES),
         Message::user(format!("{}\nLearner's answer: {}", describe(item), given)),
     ];
     let reply = llm.complete_quick(&msgs)?.to_uppercase();
-    Ok(if reply.contains("INCORRECT") {
+    // The sentence before the verdict may use either word; only the verdict counts.
+    let verdict = reply
+        .rfind("VERDICT")
+        .map_or(reply.as_str(), |i| &reply[i..]);
+    Ok(if verdict.contains("INCORRECT") {
         Verdict::Incorrect
-    } else if reply.contains("CORRECT") {
+    } else if verdict.contains("CORRECT") {
         Verdict::Correct
     } else {
         Verdict::Incorrect
@@ -640,7 +841,11 @@ pub const EXPLAINER_AGREES: &str = "CORRECT";
 
 /// Whether an explainer reply says the answer was actually right.
 pub fn explainer_says_correct(reply: &str) -> bool {
-    let r = reply.trim().to_uppercase();
+    let r = reply
+        .trim_start_matches(|c: char| {
+            matches!(c, '*' | '_' | '`' | '"' | '\'' | '#' | '>') || c.is_whitespace()
+        })
+        .to_uppercase();
     r.starts_with(EXPLAINER_AGREES) && !r.starts_with("CORRECTION")
 }
 
@@ -661,10 +866,18 @@ pub fn explain_wrong(
         format!("\nThe learner's notes say:\n{s}\n\nBase the explanation on the notes where they cover it.\n")
     });
     let gave_up = given.trim().is_empty();
+    // Whether the answer was right after all is not left to the tutor's own
+    // wording. A model asked to decide and explain in one reply either waves
+    // wrong answers through or writes "Your answer is correct..." in place of
+    // the one word the run looks for. The judge decides; a tutor that is told
+    // the answer is wrong explains it.
+    if !gave_up && judge_answer(llm, item, given)? == Verdict::Correct {
+        return Ok(EXPLAINER_AGREES.to_string());
+    }
     let system = if gave_up {
         "You are a concise tutor. The learner gave no answer. In at most two sentences, give the right answer and the idea behind it. Speak to the learner. No preamble, no restating the question."
     } else {
-        "You are a concise tutor. First decide whether the learner's answer is actually right: it may be worded differently from the reference answer yet mean the same, or be another correct answer. If it is right, reply with the single word CORRECT and nothing else. Otherwise, in at most two sentences, say what is wrong with the learner's particular answer (the specific mistake or confusion it shows) and what the right idea is. Speak to the learner. No preamble, no restating the question."
+        "You are a concise tutor. The learner's answer is wrong. In at most two sentences, say what is wrong with the learner's particular answer (the specific mistake or confusion it shows) and what the right idea is. Speak to the learner. No preamble, no restating the question."
     };
     let shown = if gave_up { "(no answer)" } else { given };
     let msgs = [

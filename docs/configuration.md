@@ -7,10 +7,10 @@ Settings live in `~/.config/meno/config.toml` (`meno paths` prints the real loca
 The model is used for three things: writing new questions (and checking them), judging close answers, and explaining wrong ones. Anything that speaks the OpenAI chat API works. For [Ollama](https://ollama.com):
 
 ```sh
-ollama pull qwen3:8b
+ollama pull qwen3.5:4b
 ```
 
-Meno's defaults already point at `http://localhost:11434/v1` with `qwen3:8b`, which is the model it has been developed and tested against. Open the settings screen (`s`), adjust the server URL and model, and press `t` to test the connection; it lists the models the server offers.
+Meno's defaults already point at `http://localhost:11434/v1` with `qwen3.5:4b`, a small model (about 3 GB, runs on most laptops, also on CPU only). It was checked against the larger `qwen3:8b` on 422 hand-labelled answers and generated questions: the two judge answers equally well, and `qwen3:8b` is a little better at rewording unclear questions and at tagging, so choose it if you have the memory (`ollama pull qwen3:8b`). Open the settings screen (`s`), adjust the server URL and model, and press `t` to test the connection; it lists the models the server offers.
 
 - **Reasoning models** can spend their whole token budget thinking and return nothing. Meno sends `reasoning_effort: "none"` by default, which Ollama honours (and which makes calls several times faster). If your server rejects that field, set `llm.reasoning_effort` to an empty string.
 - **API keys.** For a hosted endpoint, put the key in an environment variable and name it in `llm.api_key_env` (default `MENO_API_KEY`). A literal `llm.api_key` also works but is stored in the config file.
@@ -24,6 +24,8 @@ A deck made from notes needs the model to write its questions, so connect one fi
 ### Vision model
 
 A **vision model** reads what OCR cannot: photos, diagrams, handwriting, and badly scanned pages. The usual text models cannot read pictures. Set `llm.vision_model` to a model your server offers that accepts images (with Ollama, for instance, `ollama pull llava` or another multimodal model). It uses the same `llm.base_url` and API key as the main model. Scanned PDFs use the same model, one call per page (see [Using Meno](usage.md#making-a-deck-from-your-notes)). Vision requests get at least 8,192 reply tokens and a 10-minute timeout whatever the main model uses, because a page of text is a long reply and vision models are slow; an empty reply is retried once. Pictures are shrunk to 1,800 pixels on the long side and rotated upright before they are sent, and up to three files are read at the same time; a server that handles one request at a time simply queues them. A file that is not really an image is refused before the model is asked. If `vision_model` is empty, adding an image fails with a message naming the setting; there is no fallback to OCR and nothing is sent anywhere else. The text the model reads is shown to you to keep or drop before it is saved.
+
+`qwen3.5:4b` also reads images, so setting `llm.vision_model = "qwen3.5:4b"` needs no second model (it read a 22-page scan in about two minutes at 98% word recall, against about twelve for `qwen3-vl:8b`).
 
 For speed with Ollama: choose an **Instruct** vision model (for example `ollama pull qwen3-vl:8b-instruct`) rather than the default `qwen3-vl:8b`, which is a *thinking* model that spends tokens reasoning before it answers; and know that Ollama serves one request at a time unless you start it with `OLLAMA_NUM_PARALLEL` above 1, which is why `llm.vision_parallel` defaults to 1. Raise both together if you have the memory.
 
@@ -55,7 +57,7 @@ Everything else is a tuning knob and lives in the config file only (see the refe
 | Key | Default | Meaning |
 |---|---|---|
 | `llm.base_url` | `http://localhost:11434/v1` | OpenAI-compatible base URL |
-| `llm.model` | `qwen3:8b` | Model id as the server lists it |
+| `llm.model` | `qwen3.5:4b` | Model id as the server lists it |
 | `llm.vision_model` | empty | Vision model for reading images added as notes; empty means images cannot be added |
 | `llm.vision_parallel` | `1` | Vision requests at once; raise only if the server runs requests in parallel (`OLLAMA_NUM_PARALLEL`) |
 | `ocr.command` | `tesseract` | The Tesseract program; empty turns OCR off |
@@ -96,7 +98,7 @@ The flake exposes `packages`, a dev shell, an overlay (`overlays.default`), and 
   programs.meno = {
     enable = true;
     settings = {
-      llm = { base_url = "http://localhost:11434/v1"; model = "qwen3:8b"; };
+      llm = { base_url = "http://localhost:11434/v1"; model = "qwen3.5:4b"; };
       generation.count = 5;
     };
   };
@@ -115,7 +117,7 @@ services.meno-web = {
   address = "0.0.0.0";                          # anything but loopback needs a token
   environmentFile = "/run/secrets/meno-web";    # a file containing MENO_WEB_TOKEN=...
   openFirewall = false;                         # put a TLS proxy in front instead
-  settings.llm = { base_url = "http://localhost:11434/v1"; model = "qwen3:8b"; };
+  settings.llm = { base_url = "http://localhost:11434/v1"; model = "qwen3.5:4b"; };
 };
 ```
 

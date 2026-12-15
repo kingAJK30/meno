@@ -75,7 +75,10 @@ fn d_asks_twice_then_deletes_the_question_and_moves_on() {
 
 #[test]
 fn the_why_stored_with_a_question_is_never_shown_the_model_explains_instead() {
-    let mut t = after_a_wrong_answer(vec!["You named the protein factory, not the power plant."]);
+    let mut t = after_a_wrong_answer(vec![
+        "INCORRECT",
+        "You named the protein factory, not the power plant.",
+    ]);
     assert!(
         !t.text().contains("Stored words"),
         "the stored Why stays hidden: {}",

@@ -70,7 +70,7 @@ cargo build --release
 ./target/release/meno
 ```
 
-**What else you need.** To write questions from your notes, an AI model: the easiest is [Ollama](https://ollama.com) (`ollama pull qwen3:8b`). To read scanned PDFs and photos, [Tesseract](https://github.com/tesseract-ocr/tesseract) (`brew install tesseract`, `sudo apt install tesseract-ocr`, or `winget install UB-Mannheim.TesseractOCR`). Without either you can still import a deck file and study it with flashcards.
+**What else you need.** To write questions from your notes, an AI model: the easiest is [Ollama](https://ollama.com) (`ollama pull qwen3.5:4b`). To read scanned PDFs and photos, [Tesseract](https://github.com/tesseract-ocr/tesseract) (`brew install tesseract`, `sudo apt install tesseract-ocr`, or `winget install UB-Mannheim.TesseractOCR`). Without either you can still import a deck file and study it with flashcards.
 
 Needs a Unicode terminal; on Windows use Windows Terminal. Linux, macOS and Windows 10/11 are supported. Home Manager and NixOS modules are described in [docs/configuration.md](docs/configuration.md#nix-modules).
 
@@ -124,10 +124,10 @@ More examples are in [`examples/`](examples), including a sample notes file. The
 Meno generates questions and judges close answers with any OpenAI-compatible server. With [Ollama](https://ollama.com):
 
 ```sh
-ollama pull qwen3:8b
+ollama pull qwen3.5:4b
 ```
 
-The defaults already point at `http://localhost:11434/v1` with `qwen3:8b`. Press `s` in Meno to change them and `t` to test the connection. See [docs/configuration.md](docs/configuration.md) for API keys and every setting.
+The defaults already point at `http://localhost:11434/v1` with `qwen3.5:4b`. Press `s` in Meno to change them and `t` to test the connection. See [docs/configuration.md](docs/configuration.md) for API keys and every setting.
 
 ## Documentation
 

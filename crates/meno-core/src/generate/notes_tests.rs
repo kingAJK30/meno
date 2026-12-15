@@ -226,7 +226,7 @@ fn the_schema_no_longer_asks_for_a_stored_explanation() {
 
 #[test]
 fn the_explainer_is_given_the_learners_answer_and_the_notes_passage() {
-    let llm = FakeLlm::ok(["You mixed them up."]);
+    let llm = FakeLlm::ok(["INCORRECT", "You mixed them up."]);
     let item = ItemDraft {
         prompt: "What makes ATP?".into(),
         kind: Kind::Short {
@@ -237,7 +237,7 @@ fn the_explainer_is_given_the_learners_answer_and_the_notes_passage() {
     };
     let text = explain_wrong(&llm, &item, "ribosome", Some("Mitochondria make ATP.")).unwrap();
     assert_eq!(text, "You mixed them up.");
-    let user = llm.seen.lock().unwrap()[0][1].content.clone();
+    let user = llm.seen.lock().unwrap()[1][1].content.clone();
     assert!(user.contains("Learner's answer: ribosome"), "{user}");
     assert!(user.contains("Mitochondria make ATP."), "{user}");
 }

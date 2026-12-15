@@ -258,8 +258,8 @@ if [ -z "$no_deps" ]; then
     say "Tesseract reads scanned PDFs and photos."
     if ask "Install Tesseract now?"; then install_tesseract || say "Tesseract did not install; see https://tesseract-ocr.github.io"; fi
   fi
-  if have ollama && ! ollama list 2>/dev/null | grep -q "qwen3:8b" && ask "Download the default AI model, qwen3:8b (about 5 GB)?"; then
-    ollama pull qwen3:8b || say "The model did not download; run: ollama pull qwen3:8b"
+  if have ollama && ! ollama list 2>/dev/null | grep -q "qwen3.5:4b" && ask "Download the default AI model, qwen3.5:4b (about 3 GB)?"; then
+    ollama pull qwen3.5:4b || say "The model did not download; run: ollama pull qwen3.5:4b"
   fi
 fi
 
@@ -270,7 +270,7 @@ say "  meno web      the same in your browser"
 say ""
 if ! have ollama; then
   say "To write questions from your notes Meno needs an AI model. The easiest is Ollama:"
-  say "  https://ollama.com   then:  ollama pull qwen3:8b"
+  say "  https://ollama.com   then:  ollama pull qwen3.5:4b"
   say "Without one you can still import a deck file and study it with flashcards."
 fi
 if ! have tesseract; then

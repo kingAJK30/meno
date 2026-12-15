@@ -171,8 +171,8 @@ if (-not $NoDeps) {
         if (Ask-Yes 'Install Tesseract now?') { [void](Install-With-Winget 'UB-Mannheim.TesseractOCR' 'Tesseract') }
     }
     $ollamaExe = if (Have 'ollama') { 'ollama' } elseif (Test-Path "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe") { "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" } else { $null }
-    if ($ollamaExe -and -not ((& $ollamaExe list 2>$null) -match 'qwen3:8b')) {
-        if (Ask-Yes 'Download the default AI model, qwen3:8b (about 5 GB)?') { & $ollamaExe pull qwen3:8b }
+    if ($ollamaExe -and -not ((& $ollamaExe list 2>$null) -match 'qwen3.5:4b')) {
+        if (Ask-Yes 'Download the default AI model, qwen3.5:4b (about 3 GB)?') { & $ollamaExe pull qwen3.5:4b }
     }
     Write-Host 'Programs just installed may need a new terminal window before Meno can find them.'
 }
@@ -183,7 +183,7 @@ Write-Host '  meno          open the app (press ? for the keys)'
 Write-Host '  meno web      the same in your browser'
 Write-Host ''
 Write-Host 'To write questions from your notes Meno needs an AI model. The easiest is Ollama:'
-Write-Host '  https://ollama.com   then:  ollama pull qwen3:8b'
+Write-Host '  https://ollama.com   then:  ollama pull qwen3.5:4b'
 Write-Host 'Without one you can still import a deck file and study it with flashcards.'
 Write-Host 'To read scanned PDFs and photos it also needs Tesseract:'
 Write-Host '  winget install UB-Mannheim.TesseractOCR'

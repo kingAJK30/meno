@@ -44,7 +44,7 @@ impl Default for LlmConfig {
     fn default() -> Self {
         Self {
             base_url: "http://localhost:11434/v1".into(),
-            model: "qwen3:8b".into(),
+            model: "qwen3.5:4b".into(),
             vision_model: String::new(),
             vision_parallel: 1,
             api_key_env: "MENO_API_KEY".into(),
