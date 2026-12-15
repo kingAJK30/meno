@@ -40,6 +40,18 @@ pub enum JobResult {
     },
     Explained {
         ask: Ask,
+        /// Whether it explains why the answer was right.
+        correct: bool,
+        text: Result<String, String>,
+    },
+    /// An unclear question, written again.
+    Reworded {
+        item: ItemId,
+        draft: Result<ItemDraft, String>,
+    },
+    /// The model's answer to a question about an explanation.
+    FollowedUp {
+        ask: Ask,
         text: Result<String, String>,
     },
     /// Note files read in the background, ready to be stored in `deck`.
@@ -126,9 +138,17 @@ pub fn request_generation(
         .map(|i| i.draft)
         .collect();
     let groups = note_groups(store, deck, count).map_err(|e| e.to_string())?;
+    // Write about the topics the deck has, most of all the one known least.
+    let mut cfg = cfg.clone();
+    let topics = store.mastery(deck, chrono::Utc::now()).unwrap_or_default();
+    cfg.generation.concepts = topics.iter().map(|c| c.name.clone()).collect();
+    cfg.generation.focus = topics
+        .iter()
+        .find(|c| c.mastery < 0.6)
+        .map(|c| c.name.clone());
     jobs.generate(
         llm.clone(),
-        cfg,
+        &cfg,
         GenerateJob {
             deck,
             deck_name,
@@ -370,14 +390,35 @@ impl Jobs {
         item: ItemDraft,
         given: String,
         source: Option<String>,
+        correct: bool,
     ) {
         self.spawn(move || JobResult::Explained {
             ask,
-            text: flat(generate::explain_wrong(
+            correct,
+            text: flat(if correct {
+                generate::explain_right(llm.as_ref(), &item, &given, source.as_deref())
+            } else {
+                generate::explain_wrong(llm.as_ref(), &item, &given, source.as_deref())
+            }),
+        });
+    }
+
+    pub fn reword(&mut self, llm: Arc<dyn Llm>, item: ItemId, draft: ItemDraft) {
+        self.spawn(move || JobResult::Reworded {
+            item,
+            draft: flat(generate::reword_question(llm.as_ref(), &draft)),
+        });
+    }
+
+    pub fn follow_up(&mut self, llm: Arc<dyn Llm>, ask: Ask, c: super::run::FollowUp) {
+        self.spawn(move || JobResult::FollowedUp {
+            ask,
+            text: flat(generate::answer_followup(
                 llm.as_ref(),
-                &item,
-                &given,
-                source.as_deref(),
+                &c.item,
+                &c.given,
+                &c.explanation,
+                &c.question,
             )),
         });
     }
@@ -410,7 +451,7 @@ mod tests {
         let llm: Arc<dyn Llm> = Arc::new(FakeLlm::ok(["CORRECT", "because"]));
         assert_eq!(jobs.pending(), 0);
         jobs.judge(llm.clone(), Ask::Session(1), draft(), "a".into());
-        jobs.explain(llm, Ask::Session(1), draft(), "a".into(), None);
+        jobs.explain(llm, Ask::Session(1), draft(), "a".into(), None, false);
         jobs.test_connection(LlmConfig {
             base_url: "http://127.0.0.1:1/v1".into(),
             timeout_secs: 1,

@@ -149,6 +149,11 @@ pub fn field<'a>(f: &'a Fields, name: &str) -> &'a str {
         .map_or("", |(_, v)| v.as_str())
 }
 
+/// Actions the run takes as calls rather than as keys.
+pub(crate) fn handled_directly(act: &str) -> bool {
+    matches!(act, "unclear" | "followup")
+}
+
 /// The keys a posted action stands for, or none if it does not fit where the
 /// run is. The web front-end drives the same run model as the terminal.
 pub(crate) fn keys_for(run: &Run, act: &str, f: &Fields) -> Vec<KeyEvent> {
@@ -398,6 +403,18 @@ impl Inner {
                 if stale && act != "end" {
                     return Some(Outcome::Stay);
                 }
+                if handled_directly(&act) {
+                    let text = field(fields, "q").to_string();
+                    let signal = self.with_run(id, move |run, env| {
+                        if act == "unclear" {
+                            run.mark_unclear(env)
+                        } else {
+                            run.ask_followup(&text, env);
+                            Signal::Continue
+                        }
+                    })?;
+                    return Some(self.settle(id, signal));
+                }
                 keys_for(run, &act, fields)
             }
             Session::Done(_) => return Some(Outcome::Results),
@@ -425,6 +442,8 @@ impl Inner {
         match signal {
             Signal::Continue => Outcome::Stay,
             Signal::Edit(item) => Outcome::Edit(item),
+            // The page has its own box for the question.
+            Signal::Followup => Outcome::Stay,
             // The page asked the learner before sending "end".
             Signal::Finish | Signal::ConfirmEnd => self.finish_run(id),
             Signal::Leave => {
@@ -499,9 +518,30 @@ impl Inner {
                         self.with_run(&id, |run, env| run.on_judged(verdict, env));
                     }
                 }
-                JobResult::Explained { ask, text } => {
+                JobResult::Explained { ask, correct, text } => {
                     if let Some(id) = self.asker(&ask) {
-                        self.with_run(&id, |run, _| run.on_explained(text));
+                        self.with_run(&id, |run, _| run.on_explained(text, correct));
+                    }
+                }
+                JobResult::FollowedUp { ask, text } => {
+                    if let Some(id) = self.asker(&ask) {
+                        self.with_run(&id, |run, _| run.on_followup(text));
+                    }
+                }
+                JobResult::Reworded { item, draft } => {
+                    match meno_core::session::settle::apply_reword(&mut self.store, item, draft) {
+                        Ok(Some(draft)) => {
+                            let ids: Vec<String> = self.sessions.keys().cloned().collect();
+                            for id in ids {
+                                let d = draft.clone();
+                                self.with_run(&id, |run, _| run.item_edited(item, d));
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(_) => self.notify(
+                            "Couldn't reword the unclear question; it stays out of your sessions until you edit it",
+                            true,
+                        ),
                     }
                 }
                 JobResult::Connection(result) => self.on_connection(result),
@@ -562,6 +602,7 @@ impl Inner {
                     Step::Feedback(fb) => {
                         if fb.mark == Mark::Judging
                             || fb.explanation == meno_core::session::run::Explanation::Pending
+                            || fb.followups.last().is_some_and(|f| f.answer.is_none())
                         {
                             Some(1000)
                         } else if run.kind == RunKind::Endless

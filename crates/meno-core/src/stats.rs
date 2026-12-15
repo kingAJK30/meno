@@ -21,9 +21,16 @@ pub struct DeckStats {
     pub mature: usize,
     pub reviews: usize,
     pub correct: usize,
+    /// How well each concept of the deck is known, weakest first (see `mastery`).
+    pub concepts: Vec<crate::mastery::ConceptMastery>,
 }
 
 impl DeckStats {
+    /// Mastery of the deck as a whole, 0 to 1; `None` when it has no concepts yet.
+    pub fn mastery(&self) -> Option<f64> {
+        (!self.concepts.is_empty()).then(|| crate::mastery::overall(&self.concepts))
+    }
+
     pub fn accuracy(&self) -> Option<f64> {
         (self.reviews > 0).then(|| self.correct as f64 / self.reviews as f64)
     }
@@ -99,6 +106,7 @@ impl Store {
                 mature: mature as usize,
                 reviews: reviews as usize,
                 correct: correct.unwrap_or(0) as usize,
+                concepts: self.mastery(d.id, now)?,
             });
         }
 
@@ -222,6 +230,7 @@ mod tests {
             rating,
             correct: rating != Rating::Again,
             answer: None,
+            signals: Default::default(),
         };
         s.record_review(&input, &Scheduler::default(), at).unwrap();
     }

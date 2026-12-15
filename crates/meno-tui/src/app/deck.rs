@@ -36,6 +36,10 @@ pub struct DeckView {
     pub focus: Pane,
     /// How this deck's new questions are written.
     pub style: meno_core::config::Style,
+    /// How well each concept is known, weakest first.
+    pub mastery: Vec<meno_core::mastery::ConceptMastery>,
+    /// Whether new questions are written while studying this deck.
+    pub generates: bool,
 }
 
 /// What a key does on the deck screen.
@@ -59,6 +63,7 @@ enum Act {
     DeleteDeck,
     Help,
     Style,
+    Generating,
 }
 
 /// Keys of the questions half. Footers show only the few keys a person reaches
@@ -95,6 +100,12 @@ const NOTES: &[Binding<Act>] = &[
 const COMMON: &[Binding<Act>] = &[
     bind!([KeyCode::Char('n')], "n", "study", Act::Study),
     bind!([KeyCode::Char('m')], "m", "style", Act::Style),
+    bind!(
+        [KeyCode::Char('t')],
+        "",
+        "new questions on/off",
+        Act::Generating
+    ),
     bind!([KeyCode::Char('a')], "a", "add notes", Act::AddNotes),
     bind!([KeyCode::Char('f')], "", "flashcards", Act::Cards),
     bind!([KeyCode::Char('g')], "", "write questions", Act::More),
@@ -174,6 +185,11 @@ impl App {
             note_sel,
             focus,
             style: self.store.deck_style(id)?,
+            mastery: self.store.mastery(id, chrono::Utc::now())?,
+            generates: self
+                .store
+                .deck_generates(id)?
+                .unwrap_or(self.cfg.study.generate_in_endless),
         });
         Ok(())
     }
@@ -255,6 +271,7 @@ impl App {
             }
             Act::Study => self.start_endless(deck_id),
             Act::Style => self.open_style(deck_id),
+            Act::Generating => self.toggle_generating(deck_id),
             Act::Cards => self.start_cards(Some(vec![deck_id])),
             Act::More => self.modal = Some(Modal::Menu(Menu::write(deck_id))),
             Act::Export => self.modal = Some(Modal::Menu(Menu::export(deck_id))),
@@ -381,5 +398,25 @@ impl App {
             )),
             Err(e) => self.set_error(e),
         }
+    }
+}
+
+impl App {
+    /// `t`: write new questions while studying this deck, or study only the
+    /// questions it already has.
+    fn toggle_generating(&mut self, deck: DeckId) {
+        let now = match self.store.deck_generates(deck) {
+            Ok(v) => !v.unwrap_or(self.cfg.study.generate_in_endless),
+            Err(e) => return self.set_error(e.to_string()),
+        };
+        if let Err(e) = self.store.set_deck_generates(deck, Some(now)) {
+            return self.set_error(e.to_string());
+        }
+        self.set_status(if now {
+            "New questions will be written as you study"
+        } else {
+            "Studying only the questions already in the deck"
+        });
+        self.refresh_current();
     }
 }

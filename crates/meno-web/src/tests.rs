@@ -25,6 +25,9 @@ fn app_with_llm(
     mut cfg: Config,
     llm: Arc<dyn meno_core::llm::Llm>,
 ) -> (Router, Shared) {
+    // One model call at a time keeps scripted replies in order.
+    cfg.study.second_look = false;
+    cfg.study.explain_correct = false;
     // No real Tesseract in these tests; one a test names itself is kept.
     if cfg.ocr.command == Config::default().ocr.command {
         cfg.ocr.command = String::new();
@@ -1142,7 +1145,7 @@ async fn the_write_control_adds_or_replaces_and_asks_before_replacing() {
     let page = get(&app, &format!("/decks/{id}")).await.body;
     assert!(
         page.contains(&format!(r#"action="/decks/{id}/write""#))
-            && page.contains(">Write questions</button>"),
+            && page.contains(">Generate questions</button>"),
         "{page}"
     );
     assert!(
@@ -1165,7 +1168,7 @@ async fn the_write_control_adds_or_replaces_and_asks_before_replacing() {
     assert!(get(&app, &format!("/decks/{id}?tab=notes"))
         .await
         .body
-        .contains(">Write questions</button>"));
+        .contains(">Generate questions</button>"));
 }
 
 #[tokio::test]
@@ -1354,8 +1357,10 @@ async fn a_question_is_edited_from_the_session_and_you_come_back_to_it() {
     let deck = import(&app).await;
     let (run, page) = endless_in_feedback(&app, &deck).await;
     assert!(page.contains(r#"value="edit""#) && page.contains(r#"value="delete""#));
-    assert!(page.contains("Why wrong"), "the explanation slot is there");
-    assert!(!page.contains(">Why<"), "the old label is gone");
+    assert!(
+        page.contains("<dt>Why</dt>"),
+        "the explanation slot is there"
+    );
     let r = act(&app, &run, &format!("n={}&act=edit", enc(&stamp_of(&page)))).await;
     let to = r.hx_redirect.expect("a redirect to the editor");
     assert!(
@@ -1900,7 +1905,10 @@ async fn check_buttons(shared: &Shared, run: &str, html: &str, what: &str) -> us
                 _ => 0,
             })
             .await;
-        assert!(keys > 0, "{what}: there is a {a:?} button the run ignores");
+        assert!(
+            keys > 0 || crate::state::handled_directly(a),
+            "{what}: there is a {a:?} button the run ignores"
+        );
     }
     acts.len()
 }
@@ -1926,4 +1934,56 @@ async fn every_button_on_a_study_page_is_wired_to_something() {
         checked += check_buttons(&shared, &run, &next.body, &format!("{mode}, second step")).await;
     }
     assert!(checked >= 8, "the check looked at real buttons: {checked}");
+}
+
+#[tokio::test]
+async fn the_first_delete_press_says_to_click_delete_again_not_to_press_a_key() {
+    let app = app();
+    let deck = import(&app).await;
+    let (run, page) = endless_in_feedback(&app, &deck).await;
+    let n = enc(&stamp_of(&page));
+    let r = act(&app, &run, &format!("n={n}&act=delete")).await;
+    assert!(r.body.contains("Delete it again to confirm"), "{}", r.body);
+    assert!(
+        !r.body.contains("Press d"),
+        "the browser has no d key: {}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn an_unclear_question_is_marked_and_not_asked_again_in_the_session() {
+    let app = app();
+    let deck = import(&app).await;
+    let (run, page) = endless_in_feedback(&app, &deck).await;
+    assert!(page.contains("This is unclear"));
+    let before = run_page(&app, &run).await;
+    let r = act(
+        &app,
+        &run,
+        &format!("n={}&act=unclear", enc(&stamp_of(&page))),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let after = run_page(&app, &run).await;
+    assert_ne!(stamp_of(&before), stamp_of(&after), "it moved on");
+}
+
+#[tokio::test]
+async fn a_deck_can_be_set_to_study_only_what_it_has() {
+    let app = app();
+    let deck = import(&app).await;
+    let page = get(&app, &deck).await.body;
+    assert!(
+        page.contains("Study only the questions already here"),
+        "{page}"
+    );
+    post(&app, &format!("{deck}/generating"), "to=off").await;
+    let page = get(&app, &deck).await.body;
+    assert!(page.contains("Write new questions as I study"), "{page}");
+    post(&app, &format!("{deck}/generating"), "to=on").await;
+    assert!(get(&app, &deck)
+        .await
+        .body
+        .contains("Study only the questions already here"));
 }

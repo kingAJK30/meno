@@ -45,8 +45,8 @@ Shows the questions that are due, then new ones (default 10 per deck per session
 - Your questions come first (due, then new, then the rest), mixed with generated ones as they arrive. When you have been through everything, the deck goes round again.
 - A question you miss returns after four others, up to three more times, until you get it right.
 - New questions are written in the background, aimed at your recent misses, and kept ahead of you. If the model is unavailable you carry on with your own questions.
-- A correct answer moves on by itself after a short pause. A wrong answer waits so you can read what went wrong.
-- **When you are wrong**, the model reads *your* answer and says what the mistake was ("Why wrong"), using the passage of your notes the question came from. Nothing written in advance is shown, so the explanation answers what you actually said.
+- A correct answer waits for `Enter` like a wrong one (set `study.endless_auto_advance_ms` for a pause that moves on by itself).
+- **Why.** After every answer the model says why: when you are wrong it reads *your* answer and says what the mistake was, and when you are right it says the idea behind the answer ("Why"; `study.explain_correct = false` skips the right-answer ones), using the passage of your notes the question came from. Nothing written in advance is shown, so the explanation answers what you actually said.
 - **Source.** A question written from your notes shows the note it came from and the sentence in it that matches best, so you can check a doubtful question against your own material.
 - **Fix it on the spot.** `e` edits the question you just saw and `d` deletes it (press twice). Nothing is recorded for a question you delete.
 - **Choose what is written, per deck.** On the deck screen, before you start (`m` in the terminal; the *New questions* box on the deck page in `meno web`), tick how hard the new questions should be (easy recalls a fact, medium asks why, hard applies and compares; tick several to mix them, or none to match the deck) and which kinds to write (short answer, fill in the blank, multiple choice). Each deck keeps its own choice, it travels in the `.meno` file, and it steers every batch of new questions for that deck, including the ones written while you study. Questions already in the deck are not changed. To change it, leave the session and set it again.
@@ -58,9 +58,9 @@ Shows the questions that are due, then new ones (default 10 per deck per session
 | Where | Keys |
 |---|---|
 | Library | `Enter` study (Endless) · `o` open the deck · `N` new deck (from notes, or from a deck file) · `F` flashcards for every deck · `S` stats · `s` settings · `D` delete deck · `?` help · `q` quit |
-| Deck | `n` study · `m` question style (how hard, which kinds) · `a` add notes · `Enter` edit the selected question · `+` add a question (in the editor `Ctrl-S` saves, `Esc` cancels; same format as a deck file) · `d` delete a question · `f` flashcards · `g` write questions (add more, or replace them all) · `e` export (a backup, a copy to share, or for Anki) · `Tab` switch between questions and notes · in the notes half `d` delete note · `D` delete deck · `?` help · `Esc` back |
+| Deck | `n` study · `m` question style (how hard, which kinds) · `a` add notes · `Enter` edit the selected question · `+` add a question (in the editor `Ctrl-S` saves, `Esc` cancels; same format as a deck file) · `d` delete a question · `f` flashcards · `g` write questions (add more, or replace them all) · `t` new questions on or off for this deck · `e` export (a backup, a copy to share, or for Anki) · `Tab` switch between questions and notes · in the notes half `d` delete note · `D` delete deck · `?` help · `Esc` back |
 | Flashcards | `Space` reveal · `1` Again · `2` Hard · `3` Good · `4` Easy · `e` edit · `d` delete (press twice) · `?` help |
-| Endless | `Enter` submit · `Ctrl-G` I don't know · then `Enter` next · `y`/`n` overrule the mark · `e` edit the question (`Ctrl-S` saves) · `d` delete it (press twice) · `?` help · `Esc` end and see your score |
+| Endless | `Enter` submit · `Ctrl-G` I don't know · then `Enter` next · `y`/`n` overrule the mark · `e` edit the question (`Ctrl-S` saves) · `d` delete it (press twice) · `u` the question is unclear · `f` ask about the explanation · `?` help · `Esc` end and see your score |
 | File picker | `↑↓` move · `Enter` open or choose · `Ctrl-D` add the whole folder (notes only) · `←` or `Backspace` parent folder · type to filter · `Tab` show all files · `Ctrl-H` hidden files · `~` home · `Esc` cancel |
 | Settings | `↑↓` select (sections are grouped) · `Enter` change a setting (it takes effect and is saved at once) · OCR languages: `↑↓` move · `Space` tick · `Enter` done · `t` test connection · `Esc` back |
 
@@ -116,11 +116,11 @@ meno paths                    print the config and database locations
 `meno web` serves the same library, scheduling and study modes in a browser. It uses the same database and config as the terminal app, so reviews made in either show up in both.
 
 ```text
-meno web [--bind ADDR] [--open] [--config FILE] [--db FILE] [--token TOKEN]
+meno web [--bind ADDR] [--no-open] [--config FILE] [--db FILE] [--token TOKEN]
 
-meno web                          serve on http://127.0.0.1:7878
+meno web                          serve and open http://127.0.0.1:7878
 meno web --bind 127.0.0.1:9000    another port
-meno web --open                   also open the page in your browser
+meno web --no-open                do not open the page in your browser
 ```
 
 The pages mirror the terminal screens: the library (make a deck from notes, import a `.meno` file or paste deck text), a deck (study it, add, edit or delete questions, add or delete notes, write questions, export), the flashcard and endless sessions, results, stats and settings. The look follows the terminal app: monospace, boxed panels and bracketed buttons, with keys `1`–`4` for choices and ratings and `g`, `s`, `,` for Library, Stats and Settings. Pages are plain HTML that works without JavaScript apart from live updates (a model's verdict arriving, endless auto-advance) and typeset math, which use bundled copies of htmx and [KaTeX](https://katex.org), so nothing is loaded from the internet. Without JavaScript, math shows as its TeX source.

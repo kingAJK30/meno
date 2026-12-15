@@ -358,8 +358,13 @@ fn a_first_run_with_nothing_set_up_and_no_model_still_gets_you_studying() {
     t.key('n');
     t.type_str("ribosome");
     t.enter();
-    assert_eq!(t.verdict(), Some(false));
-    t.job(); // the explanation fails
+    for _ in 0..4 {
+        if t.verdict().is_some() {
+            break;
+        }
+        t.job(); // the second look and the explanation both fail
+    }
+    assert_eq!(t.verdict(), Some(false), "an obvious miss stays a miss");
     let screen = t.text();
     assert!(
         screen.contains("Incorrect") && screen.contains("Mitochondria"),

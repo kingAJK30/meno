@@ -32,7 +32,14 @@ pub(super) fn draw(f: &mut Frame, area: Rect, dv: &DeckView) {
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
     draw_questions(f, left, dv);
-    draw_notes(f, right, dv);
+    if dv.mastery.is_empty() {
+        draw_notes(f, right, dv);
+    } else {
+        let [notes, mastery] =
+            Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(right);
+        draw_notes(f, notes, dv);
+        draw_mastery(f, mastery, dv);
+    }
 }
 
 fn draw_questions(f: &mut Frame, area: Rect, dv: &DeckView) {
@@ -157,5 +164,44 @@ fn draw_notes(f: &mut Frame, area: Rect, dv: &DeckView) {
             .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
         area,
         &mut state,
+    );
+}
+
+/// A bar for a mastery between 0 and 1, eight cells wide.
+pub(super) fn mastery_bar(m: f64) -> String {
+    let filled = (m.clamp(0.0, 1.0) * 8.0).round() as usize;
+    format!("{}{}", "█".repeat(filled), "░".repeat(8 - filled))
+}
+
+/// How well each concept of the deck is known, weakest first.
+fn draw_mastery(f: &mut Frame, area: Rect, dv: &DeckView) {
+    let overall = meno_core::mastery::overall(&dv.mastery);
+    let width = (area.width as usize).saturating_sub(16).max(8);
+    let lines: Vec<Line> = dv
+        .mastery
+        .iter()
+        .map(|c| {
+            Line::from(vec![
+                Span::styled(mastery_bar(c.mastery), accent()),
+                Span::raw(format!(
+                    " {:>3.0}% {}",
+                    c.mastery * 100.0,
+                    first_line(&c.name, width)
+                )),
+            ])
+        })
+        .collect();
+    let gen = if dv.generates {
+        ""
+    } else {
+        " · studying the deck as it is"
+    };
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::new()
+                .borders(Borders::ALL)
+                .title(format!(" Mastery {:.0}%{gen} ", overall * 100.0)),
+        ),
+        area,
     );
 }

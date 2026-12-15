@@ -6,7 +6,7 @@
 #     #   MENO_WEB_TOKEN=some-long-random-string
 #     address = "0.0.0.0";
 #     environmentFile = "/run/secrets/meno-web";
-#     settings.llm = { base_url = "http://localhost:11434/v1"; model = "qwen3:8b"; };
+#     settings.llm = { base_url = "http://localhost:11434/v1"; model = "qwen3.5:4b"; };
 #   };
 #
 # The library lives in /var/lib/meno-web. Put a TLS-terminating reverse proxy

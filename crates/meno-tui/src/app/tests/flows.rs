@@ -32,7 +32,7 @@ fn a_wrong_mark_can_be_overridden_and_the_model_explains_the_mistake() {
     let text = t.text();
     assert!(
         text.contains("Incorrect")
-            && text.contains("Why wrong")
+            && text.contains("Why")
             && text.contains("Ribosomes build proteins"),
         "{text}"
     );
@@ -47,7 +47,7 @@ fn a_wrong_mark_can_be_overridden_and_the_model_explains_the_mistake() {
 
 #[test]
 fn a_close_call_is_judged_by_the_model() {
-    let mut t = TestApp::new(DECK, quiet(), vec!["CORRECT"]);
+    let mut t = TestApp::new(DECK, quiet(), vec!["CORRECT", "CORRECT"]);
     start(&mut t);
     t.type_str("the mitochondria of the cell");
     t.enter();
@@ -55,6 +55,7 @@ fn a_close_call_is_judged_by_the_model() {
     assert!(t.text().contains("Checking with the model"));
     t.enter(); // cannot advance while undecided
     assert_eq!(t.recorded(), 0);
+    t.job(); // the judge and the explainer both reply
     t.job();
     assert_eq!(t.verdict(), Some(true));
 }
@@ -65,6 +66,7 @@ fn an_unreachable_judge_falls_back_to_marking_it_yourself() {
     start(&mut t);
     t.type_str("the mitochondria of the cell");
     t.enter();
+    t.job(); // the judge and the explainer both fail
     t.job();
     assert!(t.status_is_error());
     assert_eq!(t.feedback().mark, Mark::Undecided);
@@ -129,7 +131,7 @@ fn a_wrong_answer_asks_the_model_what_went_wrong() {
     t.type_str("5");
     t.enter();
     assert_eq!(t.feedback().explanation, Explanation::Pending);
-    assert!(t.text().contains("Working out what went wrong"));
+    assert!(t.text().contains("Working out why"));
     t.job();
     assert_eq!(
         t.feedback().explanation,
@@ -241,4 +243,90 @@ fn everything_but_the_model_features_works_with_the_server_down() {
         1,
         "the deck is unchanged"
     );
+}
+
+#[test]
+fn f_asks_about_the_explanation_and_the_reply_shows_under_it() {
+    let mut t = TestApp::new(
+        "# Deck: D\n\nQ: 2+2?\nA: 4\n",
+        quiet(),
+        vec!["Because 2+2 is 4.", "Since adding two twos makes four."],
+    );
+    start(&mut t);
+    t.type_str("5");
+    t.enter();
+    t.job();
+    t.key('f');
+    t.type_str("but why four?");
+    t.enter();
+    assert_eq!(t.feedback().followups.len(), 1);
+    t.job();
+    assert!(
+        t.text().contains("Since adding two twos makes four."),
+        "{}",
+        t.text()
+    );
+}
+
+#[test]
+fn u_marks_the_question_unclear_and_it_is_not_counted_against_you() {
+    let mut t = TestApp::new(
+        "# Deck: D\n\nQ: 2+2?\nA: 4\n\nQ: 3+3?\nA: 6\n",
+        quiet(),
+        vec!["[]"],
+    );
+    start(&mut t);
+    let first = t.prompt();
+    t.type_str("5");
+    t.enter();
+    t.key('u');
+    assert_ne!(t.prompt(), first);
+    assert_eq!(t.recorded(), 0);
+    assert!(t.app.store.metas(1).unwrap().values().any(|m| m.unclear));
+}
+
+#[test]
+fn t_switches_new_questions_off_for_one_deck() {
+    let mut t = TestApp::new("# Deck: D\n\nQ: 2+2?\nA: 4\n", quiet(), vec![]);
+    t.open_deck();
+    t.key('t');
+    assert_eq!(t.app.store.deck_generates(1).unwrap(), Some(false));
+    t.key('t');
+    assert_eq!(t.app.store.deck_generates(1).unwrap(), Some(true));
+}
+
+#[test]
+fn a_plain_miss_is_checked_by_the_model_when_second_look_is_on() {
+    let mut cfg = quiet();
+    cfg.study.second_look = true;
+    let mut t = TestApp::new(
+        "# Deck: D\n\nQ: Capital of France?\nA: Paris\n",
+        cfg,
+        vec!["CORRECT", "CORRECT"],
+    );
+    start(&mut t);
+    t.type_str("the french capital");
+    t.enter();
+    assert_eq!(t.feedback().mark, Mark::Judging);
+    t.job(); // the judge and the explainer both look
+    t.job();
+    assert_eq!(t.verdict(), Some(true), "right, only worded differently");
+}
+
+#[test]
+fn a_right_answer_gets_a_why_too() {
+    let mut cfg = quiet();
+    cfg.study.explain_correct = true;
+    let mut t = TestApp::new(
+        "# Deck: D\n\nQ: What organelle makes ATP?\nA: Mitochondria\n",
+        cfg,
+        vec!["Because oxidative phosphorylation happens on its inner membrane."],
+    );
+    start(&mut t);
+    t.type_str("Mitochondria");
+    t.enter();
+    assert_eq!(t.verdict(), Some(true));
+    assert!(t.text().contains("Working out why"), "{}", t.text());
+    t.job();
+    assert!(t.text().contains("Why: Because oxidative"), "{}", t.text());
 }

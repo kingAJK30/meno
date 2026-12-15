@@ -92,3 +92,21 @@ document.addEventListener('submit', function (e) {
   }
   poll(false);
 })();
+
+// A file box with several files says only "3 files": list their names too.
+document.addEventListener('change', function (e) {
+  var input = e.target;
+  if (!input || input.type !== 'file' || !input.multiple) return;
+  var list = input.form && input.form.querySelector('ul.chosen');
+  if (!list) {
+    list = document.createElement('ul');
+    list.className = 'chosen dim';
+    input.parentNode.insertAdjacentElement('afterend', list);
+  }
+  list.textContent = '';
+  Array.prototype.forEach.call(input.files, function (f) {
+    var li = document.createElement('li');
+    li.textContent = f.name;
+    list.appendChild(li);
+  });
+});

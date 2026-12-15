@@ -71,3 +71,4 @@ footer.hints{position:fixed;left:0;right:0;bottom:0;margin:0;padding:.35rem 1.25
 .tex:not(.tex-done){font-family:inherit}
 .tabs{display:flex;border-bottom:1px solid var(--line);margin:1.4rem 0 .9rem}.tab{padding:.35rem 1.1rem;color:var(--dim);text-decoration:none;border:1px solid transparent;border-bottom:none;margin-bottom:-1px}.tab:hover{color:var(--fg)}.tab.on{color:var(--accent);border-color:var(--line);background:var(--bg);font-weight:700}
 button:disabled{opacity:.5;cursor:not-allowed}
+.meter{display:inline-block;width:8rem;height:.6rem;border:1px solid var(--line);border-radius:3px;vertical-align:middle;color:var(--accent);overflow:hidden}

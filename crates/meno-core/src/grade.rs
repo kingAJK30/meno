@@ -222,6 +222,15 @@ pub enum Given {
 }
 
 impl Given {
+    /// Nothing was entered (the learner gave up).
+    pub fn is_blank(&self) -> bool {
+        match self {
+            Given::Text(t) => t.trim().is_empty(),
+            Given::Blanks(b) => b.iter().all(|s| s.trim().is_empty()),
+            Given::Choice(_) => false,
+        }
+    }
+
     /// The answer in words, for the model and for review history. A
     /// multiple-choice pick is described by its option's text.
     pub fn describe(&self, item: &crate::model::ItemDraft) -> String {

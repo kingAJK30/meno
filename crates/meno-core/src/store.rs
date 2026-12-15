@@ -136,6 +136,23 @@ const MIGRATIONS: &[&str] = &[
     // Flagging a question is gone (edit or delete it instead). Questions that
     // were flagged come back into use; the column stays, unused.
     "UPDATE items SET flagged = 0;",
+    // Facts and variants, unclear questions, a per-deck switch for generation,
+    // how each answer went, and mastery per concept of a deck.
+    "ALTER TABLE items ADD COLUMN fact_id INTEGER;
+    ALTER TABLE items ADD COLUMN unclear INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE decks ADD COLUMN generate INTEGER;
+    ALTER TABLE reviews ADD COLUMN answer_ms INTEGER;
+    ALTER TABLE reviews ADD COLUMN feedback_ms INTEGER;
+    ALTER TABLE reviews ADD COLUMN viewed_why INTEGER;
+    ALTER TABLE reviews ADD COLUMN followup INTEGER;
+    CREATE TABLE concept_state (
+        deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        mastery REAL NOT NULL,
+        evidence INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (deck_id, name)
+    );",
 ];
 
 pub struct Store {
@@ -740,8 +757,12 @@ mod deck_lookup_tests {
             s.conn()
                 .execute("UPDATE items SET flagged = 1 WHERE id = ?1", [id])
                 .unwrap();
-            let last = MIGRATIONS.len() as i64 - 1;
-            s.conn().pragma_update(None, "user_version", last).unwrap();
+            // The upgrade step that unflags runs again, as it would on upgrade.
+            let unflag = MIGRATIONS
+                .iter()
+                .find(|m| m.starts_with("UPDATE items SET flagged"))
+                .unwrap();
+            s.conn().execute_batch(unflag).unwrap();
         }
         let s = Store::open(&path).unwrap();
         let flagged: i64 = s
@@ -1049,6 +1070,7 @@ mod failure_tests {
             rating: Rating::Good,
             correct: true,
             answer: None,
+            signals: Default::default(),
         };
         // Some reviews may squeeze into a page that is already there; keep going
         // until one cannot.

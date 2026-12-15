@@ -78,6 +78,7 @@ fn answer_form(run: &Run, d: &ItemDraft) -> String {
         if endless {
             s.push_str(r#"<button name="act" value="giveup">I don't know</button>"#);
         }
+        s.push_str(r#"<button class="link" name="act" value="unclear" formnovalidate title="The question itself is confusing">This is unclear</button>"#);
         s.push_str("</div>");
     }
     s.push_str("</form>");
@@ -99,9 +100,11 @@ fn feedback_html(run: &Run, d: &ItemDraft, fb: &Feedback) -> String {
     );
     match &fb.explanation {
         Explanation::Ready(why) => {
-            let _ = write!(s, "<dt>Why wrong</dt><dd>{}</dd>", tx(why));
+            let _ = write!(s, "<dt>Why</dt><dd>{}</dd>", tx(why));
         }
-        Explanation::Pending => s.push_str(r#"<dt>Why wrong</dt><dd class="dim"><span class="spin">⠿</span> Working out what went wrong…</dd>"#),
+        Explanation::Pending => s.push_str(
+            r#"<dt>Why</dt><dd class="dim"><span class="spin">⠿</span> Working out why…</dd>"#,
+        ),
         Explanation::Absent => {}
     }
     if let Some(src) = &fb.source {
@@ -112,10 +115,11 @@ fn feedback_html(run: &Run, d: &ItemDraft, fb: &Feedback) -> String {
         s.push_str("</dd>");
     }
     s.push_str("</dl>");
+    let _ = write!(s, "{}", followup_html(&n, fb));
     let next = fb.verdict().is_some();
     let _ = write!(
         s,
-        r#"<form method="post" action="" data-run><input type="hidden" name="n" value="{n}"><div class="row">{}<button name="act" value="right">I was right</button><button name="act" value="wrong">I was wrong</button><button name="act" value="edit">Edit</button><button class="danger" name="act" value="delete" title="Press twice to delete">Delete</button></div></form>"#,
+        r#"<form method="post" action="" data-run><input type="hidden" name="n" value="{n}"><div class="row">{}<button name="act" value="right">I was right</button><button name="act" value="wrong">I was wrong</button><button name="act" value="edit">Edit</button><button name="act" value="unclear" title="The question itself is confusing">This is unclear</button><button class="danger" name="act" value="delete" title="Click Delete twice to delete">Delete</button></div></form>"#,
         if next {
             r#"<button class="primary" name="act" value="next" autofocus>Next</button>"#
         } else {
@@ -225,4 +229,30 @@ pub fn run_page(
         true,
         &run_fragment(id, run, cfg, poll_ms, notice),
     )
+}
+
+/// Questions asked about the explanation, with the replies, and the box to ask another.
+fn followup_html(n: &impl std::fmt::Display, fb: &Feedback) -> String {
+    let mut s = String::new();
+    for f in &fb.followups {
+        let _ = write!(
+            s,
+            r#"<p class="dim"><b>You asked:</b> {}</p>"#,
+            tx(&f.question)
+        );
+        match &f.answer {
+            Some(a) => {
+                let _ = write!(s, "<p>{}</p>", tx(a));
+            }
+            None => s.push_str(r#"<p class="dim"><span class="spin">⠿</span> Thinking…</p>"#),
+        }
+    }
+    let waiting = fb.followups.last().is_some_and(|f| f.answer.is_none());
+    if matches!(fb.explanation, Explanation::Ready(_)) && !waiting {
+        let _ = write!(
+            s,
+            r#"<form method="post" action="" data-run class="row"><input type="hidden" name="n" value="{n}"><input type="text" name="q" placeholder="Ask about this (optional)" autocomplete="off" style="flex:1" aria-label="Ask about the explanation"><button name="act" value="followup">Ask</button></form>"#
+        );
+    }
+    s
 }

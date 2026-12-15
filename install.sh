@@ -5,13 +5,16 @@
 #
 # It downloads the build for this machine from the GitHub release, checks its
 # SHA-256 checksum, and puts `meno` in ~/.local/bin (the terminal app; `meno web`
-# is the browser version). Nothing else on the machine is touched, and it never
-# asks for sudo.
+# is the browser version). Afterwards it offers to install Ollama (the AI model
+# server) and Tesseract (for scanned PDFs and photos) if they are missing; each
+# is a question you answer, and sudo is used only for one you accept.
 #
 # Options (or the environment variable in brackets):
 #   --version vX.Y.Z   install that release                       [MENO_VERSION]
 #   --pre              the newest release even if it is a pre-release
 #   --dir DIR          where to put the program (default ~/.local/bin) [MENO_INSTALL_DIR]
+#   --yes              install Ollama and Tesseract without asking    [MENO_YES]
+#   --no-deps          do not offer to install Ollama and Tesseract   [MENO_NO_DEPS]
 #   --help
 #
 # To remove Meno: delete the program, and (if you want your decks gone too)
@@ -27,6 +30,8 @@ API_URL="${MENO_API_URL:-https://api.github.com/repos/$REPO/releases}"
 version="${MENO_VERSION:-}"
 dir="${MENO_INSTALL_DIR:-$HOME/.local/bin}"
 pre=0
+yes="${MENO_YES:-}"
+no_deps="${MENO_NO_DEPS:-}"
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
@@ -41,10 +46,12 @@ Options (pass them after `sh -s --` when piping):
   --version vX.Y.Z   install that release                    (env MENO_VERSION)
   --pre              the newest release, even if it is a pre-release
   --dir DIR          where to put the program, default ~/.local/bin (env MENO_INSTALL_DIR)
+  --yes              install Ollama and Tesseract if missing, without asking
+  --no-deps          do not offer to install Ollama and Tesseract
   --help             this text
 
-It checks the download against the release's SHA-256 checksums and never asks
-for sudo. To remove Meno, delete the program it installed; "meno paths"
+It checks the download against the release's SHA-256 checksums. It asks before
+installing anything else, and uses sudo only for what you accept. To remove Meno, delete the program it installed; "meno paths"
 shows where your decks and settings are kept.
 HELP
 }
@@ -53,6 +60,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --version) [ $# -ge 2 ] || fail "--version needs a value"; version="$2"; shift 2 ;;
     --pre) pre=1; shift ;;
+    --yes|-y) yes=1; shift ;;
+    --no-deps) no_deps=1; shift ;;
     --dir) [ $# -ge 2 ] || fail "--dir needs a value"; dir="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) fail "unknown option: $1 (try --help)" ;;
@@ -203,17 +212,72 @@ case ":$PATH:" in
     ;;
 esac
 
+# --- Ollama and Tesseract -----------------------------------------------------
+
+# Ask a yes/no question. The script itself may be piped in, so ask on the
+# terminal; with no terminal the answer is no unless --yes was given.
+ask() {
+  [ -n "$yes" ] && return 0
+  [ -r /dev/tty ] || return 1
+  printf '%s [Y/n] ' "$1" > /dev/tty
+  read -r reply < /dev/tty || return 1
+  case "$reply" in n|N|no|No) return 1 ;; *) return 0 ;; esac
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+install_ollama() {
+  if [ "$(uname -s)" = "Darwin" ] && have brew; then
+    brew install ollama
+  else
+    say "Running Ollama's own installer (https://ollama.com/install.sh)..."
+    curl -fsSL https://ollama.com/install.sh | sh
+  fi
+}
+
+install_tesseract() {
+  if have brew; then brew install tesseract
+  elif have apt-get; then sudo apt-get install -y tesseract-ocr
+  elif have dnf; then sudo dnf install -y tesseract
+  elif have pacman; then sudo pacman -S --noconfirm tesseract
+  else return 1
+  fi
+}
+
+need_ollama=0; need_tesseract=0
+if [ -z "$no_deps" ]; then
+  have ollama || need_ollama=1
+  have tesseract || need_tesseract=1
+  if [ $need_ollama = 1 ]; then
+    say ""
+    say "Ollama runs the AI model that writes your questions."
+    if ask "Install Ollama now?"; then install_ollama || say "Ollama did not install; see https://ollama.com"; fi
+  fi
+  if [ $need_tesseract = 1 ]; then
+    say ""
+    say "Tesseract reads scanned PDFs and photos."
+    if ask "Install Tesseract now?"; then install_tesseract || say "Tesseract did not install; see https://tesseract-ocr.github.io"; fi
+  fi
+  if have ollama && ! ollama list 2>/dev/null | grep -q "qwen3.5:4b" && ask "Download the default AI model, qwen3.5:4b (about 3 GB)?"; then
+    ollama pull qwen3.5:4b || say "The model did not download; run: ollama pull qwen3.5:4b"
+  fi
+fi
+
 say ""
 say "Next:"
 say "  meno          open the app (press ? for the keys)"
 say "  meno web      the same in your browser"
 say ""
-say "To write questions from your notes Meno needs an AI model. The easiest is Ollama:"
-say "  https://ollama.com   then:  ollama pull qwen3:8b"
-say "Without one you can still import a deck file and study it with flashcards."
-say "To read scanned PDFs and photos it also needs Tesseract:"
-if [ "$(uname -s)" = "Darwin" ]; then
-  say "  brew install tesseract"
-else
-  say "  sudo apt install tesseract-ocr     (or your system's equivalent)"
+if ! have ollama; then
+  say "To write questions from your notes Meno needs an AI model. The easiest is Ollama:"
+  say "  https://ollama.com   then:  ollama pull qwen3.5:4b"
+  say "Without one you can still import a deck file and study it with flashcards."
+fi
+if ! have tesseract; then
+  say "To read scanned PDFs and photos it also needs Tesseract:"
+  if [ "$(uname -s)" = "Darwin" ]; then
+    say "  brew install tesseract"
+  else
+    say "  sudo apt install tesseract-ocr     (or your system's equivalent)"
+  fi
 fi

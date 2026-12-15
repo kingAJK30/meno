@@ -44,7 +44,7 @@ impl Default for LlmConfig {
     fn default() -> Self {
         Self {
             base_url: "http://localhost:11434/v1".into(),
-            model: "qwen3:8b".into(),
+            model: "qwen3.5:4b".into(),
             vision_model: String::new(),
             vision_parallel: 1,
             api_key_env: "MENO_API_KEY".into(),
@@ -123,6 +123,14 @@ pub struct StudyConfig {
     /// Endless sessions: milliseconds before a correct answer moves on by
     /// itself. 0 waits for Enter.
     pub endless_auto_advance_ms: u64,
+    /// Endless sessions: write new questions as you go. Off studies only the
+    /// questions the deck already has.
+    pub generate_in_endless: bool,
+    /// Put a typed answer the fuzzy grader calls wrong to the model too, in case
+    /// it only differs in wording. Costs one model call per wrong answer.
+    pub second_look: bool,
+    /// Also write why a right answer is right (one model call per answer).
+    pub explain_correct: bool,
 }
 
 impl Default for StudyConfig {
@@ -131,7 +139,10 @@ impl Default for StudyConfig {
             retention: 0.9,
             new_per_deck: 10,
             interleave: true,
-            endless_auto_advance_ms: 700,
+            endless_auto_advance_ms: 0,
+            generate_in_endless: true,
+            second_look: true,
+            explain_correct: true,
         }
     }
 }
@@ -238,6 +249,12 @@ pub struct GenerationConfig {
     /// per deck, not a setting.
     #[serde(skip)]
     pub types: Vec<QuestionType>,
+    /// Topic names the deck already uses, to be reused. Per request, not a setting.
+    #[serde(skip)]
+    pub concepts: Vec<String>,
+    /// The topic to write most of the questions about (the one the learner knows least).
+    #[serde(skip)]
+    pub focus: Option<String>,
 }
 
 /// How a deck's new questions are written: how hard, and of what kinds. Kept
@@ -320,6 +337,8 @@ impl Default for GenerationConfig {
             duplicate_threshold: 0.8,
             difficulty: Vec::new(),
             types: QuestionType::ALL.to_vec(),
+            concepts: Vec::new(),
+            focus: None,
         }
     }
 }

@@ -126,6 +126,8 @@ fn insert(
 ) -> (Vec<Item>, Option<String>) {
     let mut added = Vec::new();
     let mut failed = None;
+    let before = store.items(deck).unwrap_or_default();
+    let metas = store.metas(deck).unwrap_or_default();
     for (i, draft) in accepted.iter().enumerate() {
         let note = notes.get(i).copied().flatten();
         let stored = store.add_item(deck, draft, Source::Ai).and_then(|id| {
@@ -138,7 +140,24 @@ fn insert(
             Err(e) => failed = failed.or_else(|| Some(crate::friendly::save_problem(&e))),
         }
     }
+    // Note which fact each new question tests, so variants are known as such.
+    let _ = store.link_variants(&added, &before, &metas);
     (added, failed)
+}
+
+/// An unclear question came back reworded: save it in place (its study history
+/// stays, since the answer is the same) and clear the unclear mark. When the
+/// model could not reword it the mark stays, so the question is not asked again
+/// until the learner looks at it.
+pub fn apply_reword(
+    store: &mut Store,
+    item: crate::store::ItemId,
+    draft: Result<crate::model::ItemDraft, String>,
+) -> Result<Option<crate::model::ItemDraft>, String> {
+    let draft = draft?;
+    store.update_item(item, &draft).map_err(|e| e.to_string())?;
+    store.set_unclear(item, false).map_err(|e| e.to_string())?;
+    Ok(Some(draft))
 }
 
 #[cfg(test)]

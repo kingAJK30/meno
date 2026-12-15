@@ -61,6 +61,13 @@ impl Message {
 /// Anything that can answer a chat prompt.
 pub trait Llm: Send + Sync {
     fn complete(&self, messages: &[Message]) -> Result<String, LlmError>;
+
+    /// A short reply, wanted fast (a verdict, an explanation of a line or two):
+    /// no thinking, and a small cap on the length. A model that cannot be told
+    /// this answers as usual.
+    fn complete_quick(&self, messages: &[Message]) -> Result<String, LlmError> {
+        self.complete(messages)
+    }
 }
 
 pub struct OpenAiClient {
@@ -137,6 +144,25 @@ impl OpenAiClient {
 
 impl Llm for OpenAiClient {
     fn complete(&self, messages: &[Message]) -> Result<String, LlmError> {
+        self.send(messages, self.cfg.max_tokens, &self.cfg.reasoning_effort)
+    }
+
+    fn complete_quick(&self, messages: &[Message]) -> Result<String, LlmError> {
+        // Thinking is what makes a short answer slow; ask for none.
+        self.send(messages, self.cfg.max_tokens.min(QUICK_TOKENS), "none")
+    }
+}
+
+/// The most a quick reply may run to.
+const QUICK_TOKENS: u32 = 300;
+
+impl OpenAiClient {
+    fn send(
+        &self,
+        messages: &[Message],
+        max_tokens: u32,
+        effort: &str,
+    ) -> Result<String, LlmError> {
         let url = format!(
             "{}/chat/completions",
             self.cfg.base_url.trim_end_matches('/')
@@ -144,7 +170,7 @@ impl Llm for OpenAiClient {
         let body = serde_json::json!({
             "model": self.cfg.model,
             "temperature": self.cfg.temperature,
-            "max_tokens": self.cfg.max_tokens,
+            "max_tokens": max_tokens,
             "stream": false,
             "messages": messages.iter().map(|m| serde_json::json!({
                 "role": match m.role { Role::System => "system", Role::User => "user" },
@@ -152,8 +178,8 @@ impl Llm for OpenAiClient {
             })).collect::<Vec<_>>(),
         });
         let mut body = body;
-        if !self.cfg.reasoning_effort.is_empty() {
-            body["reasoning_effort"] = self.cfg.reasoning_effort.clone().into();
+        if !effort.is_empty() {
+            body["reasoning_effort"] = effort.into();
         }
         let mut req = self.agent.post(&url);
         if let Some(k) = self.cfg.resolved_api_key() {

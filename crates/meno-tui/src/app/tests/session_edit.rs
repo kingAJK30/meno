@@ -83,7 +83,7 @@ fn the_why_stored_with_a_question_is_never_shown_the_model_explains_instead() {
     );
     t.job();
     let text = t.text();
-    assert!(text.contains("Why wrong"), "{text}");
+    assert!(text.contains("Why"), "{text}");
     assert!(text.contains("protein factory"), "{text}");
 }
 

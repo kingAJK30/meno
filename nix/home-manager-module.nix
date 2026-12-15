@@ -3,7 +3,7 @@
 #   programs.meno = {
 #     enable = true;
 #     settings = {
-#       llm = { base_url = "http://localhost:11434/v1"; model = "qwen3:8b"; };
+#       llm = { base_url = "http://localhost:11434/v1"; model = "qwen3.5:4b"; };
 #       generation.count = 5;
 #     };
 #   };
@@ -32,7 +32,7 @@ in
       default = { };
       example = lib.literalExpression ''
         {
-          llm = { base_url = "http://localhost:11434/v1"; model = "qwen3:8b"; };
+          llm = { base_url = "http://localhost:11434/v1"; model = "qwen3.5:4b"; };
           study.retention = 0.9;
           generation.count = 5;
         }

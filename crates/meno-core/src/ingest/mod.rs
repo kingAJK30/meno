@@ -4,7 +4,6 @@
 //! Only the extracted text is kept; the original file is not copied. Images
 //! go through a vision model, because a text model cannot read them.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -204,207 +203,13 @@ fn walk(dir: &Path, out: &mut Gathered) -> std::io::Result<()> {
     Ok(())
 }
 
-// ------------------------------------------------------------- extractors
+mod chunking;
+mod extractors;
 
-fn zip_archive(
-    bytes: &[u8],
-) -> std::result::Result<zip::ZipArchive<std::io::Cursor<&[u8]>>, String> {
-    zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not a valid file: {e}"))
-}
-
-/// How much text may be unpacked from one zip-based file (a Word file, an
-/// EPUB) in all. Each entry is also held to this, so a small file that unpacks
-/// to gigabytes is refused instead of filling memory.
-const MAX_UNPACKED_BYTES: u64 = 200 * 1024 * 1024;
-
-fn zip_entry_text(
-    zip: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
-    name: &str,
-    budget: &mut u64,
-) -> std::result::Result<String, String> {
-    let mut file = zip.by_name(name).map_err(|e| format!("{name}: {e}"))?;
-    let mut buf = Vec::new();
-    let allowed = (*budget).min(MAX_FILE_BYTES);
-    file.by_ref()
-        .take(allowed + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("{name}: {e}"))?;
-    if buf.len() as u64 > allowed {
-        return Err("the file unpacks to far more text than Meno will read".into());
-    }
-    *budget -= buf.len() as u64;
-    Ok(String::from_utf8_lossy(&buf).into_owned())
-}
-
-fn docx_text(bytes: &[u8]) -> std::result::Result<String, String> {
-    let mut zip = zip_archive(bytes)?;
-    let mut budget = MAX_UNPACKED_BYTES;
-    let xml = zip_entry_text(&mut zip, "word/document.xml", &mut budget)?;
-    Ok(docx_xml_to_text(&xml))
-}
-
-/// The text of a Word document body: the contents of `<w:t>` runs, with a
-/// line break at the end of each paragraph and at each `<w:br/>` or `<w:tab/>`.
-fn docx_xml_to_text(xml: &str) -> String {
-    let mut out = String::new();
-    let mut rest = xml;
-    while let Some(open) = rest.find('<') {
-        let Some(close) = rest[open..].find('>') else {
-            break;
-        };
-        let tag = &rest[open + 1..open + close];
-        let after = &rest[open + close + 1..];
-        let name = tag.split_whitespace().next().unwrap_or("");
-        match name {
-            "w:t" if !tag.ends_with('/') => {
-                let end = after.find('<').unwrap_or(after.len());
-                out.push_str(&decode_entities(&after[..end]));
-                rest = &after[end..];
-                continue;
-            }
-            "/w:p" | "w:br/" | "w:br" => out.push('\n'),
-            "w:tab/" | "w:tab" => out.push('\t'),
-            _ => {}
-        }
-        rest = after;
-    }
-    out
-}
-
-fn epub_text(bytes: &[u8]) -> std::result::Result<String, String> {
-    let mut zip = zip_archive(bytes)?;
-    let mut pages: Vec<String> = (0..zip.len())
-        .filter_map(|i| Some(zip.name_for_index(i)?.ok()?.into_owned()))
-        .filter(|n| {
-            let n = n.to_ascii_lowercase();
-            n.ends_with(".xhtml") || n.ends_with(".html") || n.ends_with(".htm")
-        })
-        .collect();
-    // Reading order is in the package file, but file names are numbered in practice.
-    pages.sort();
-    let mut out = String::new();
-    let mut budget = MAX_UNPACKED_BYTES;
-    for name in pages {
-        let html = zip_entry_text(&mut zip, &name, &mut budget)?;
-        out.push_str(&html_to_text(&html));
-        out.push_str("\n\n");
-    }
-    Ok(out)
-}
-
-/// Tags that end a line of text.
-const BLOCK_TAGS: &[&str] = &[
-    "p",
-    "div",
-    "br",
-    "li",
-    "ul",
-    "ol",
-    "tr",
-    "table",
-    "section",
-    "article",
-    "header",
-    "footer",
-    "blockquote",
-    "pre",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "hr",
-    "dt",
-    "dd",
-    "figcaption",
-];
-
-/// The visible text of an HTML page: tags dropped, scripts and styles removed,
-/// block elements turned into line breaks, entities decoded.
-pub fn html_to_text(html: &str) -> String {
-    let mut out = String::new();
-    let mut rest = html;
-    while let Some(open) = rest.find('<') {
-        out.push_str(&decode_entities(&rest[..open]));
-        let tail = &rest[open..];
-        if let Some(comment) = tail.strip_prefix("<!--") {
-            rest = comment.find("-->").map_or("", |e| &comment[e + 3..]);
-            continue;
-        }
-        let Some(close) = tail.find('>') else {
-            rest = "";
-            break;
-        };
-        let tag = &tail[1..close];
-        let after = &tail[close + 1..];
-        let name = tag
-            .trim_start_matches('/')
-            .split(|c: char| c.is_whitespace() || c == '/')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !tag.starts_with('/') && (name == "script" || name == "style") {
-            let end_tag = format!("</{name}");
-            let lower = after.to_ascii_lowercase();
-            rest = match lower.find(&end_tag) {
-                Some(e) => after[e..].find('>').map_or("", |g| &after[e + g + 1..]),
-                None => "",
-            };
-            continue;
-        }
-        if BLOCK_TAGS.contains(&name.as_str()) {
-            out.push('\n');
-        }
-        rest = after;
-    }
-    out.push_str(&decode_entities(rest));
-    out
-}
-
-fn decode_entities(s: &str) -> String {
-    if !s.contains('&') {
-        return s.to_string();
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let tail = &rest[amp + 1..];
-        let decoded = tail.find(';').filter(|&e| e <= 8).and_then(|semi| {
-            let ch = match &tail[..semi] {
-                "amp" => '&',
-                "lt" => '<',
-                "gt" => '>',
-                "quot" => '"',
-                "apos" => '\'',
-                "nbsp" => ' ',
-                num if num.starts_with('#') => {
-                    let digits = &num[1..];
-                    let code = match digits.strip_prefix(['x', 'X']) {
-                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                        None => digits.parse().ok()?,
-                    };
-                    char::from_u32(code)?
-                }
-                _ => return None,
-            };
-            Some((ch, semi))
-        });
-        match decoded {
-            Some((ch, semi)) => {
-                out.push(ch);
-                rest = &tail[semi + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = tail;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
+pub use chunking::chunk;
+pub(crate) use chunking::tidy;
+pub use extractors::html_to_text;
+use extractors::{docx_text, epub_text};
 
 /// The longest side, in pixels, an image keeps when sent to the vision model.
 /// Vision models shrink anything larger themselves, so the extra pixels only
@@ -584,86 +389,6 @@ impl Drop for Slot<'_> {
         *self.0.busy.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
         self.0.free.notify_one();
     }
-}
-
-// ---------------------------------------------------------------- chunking
-
-/// Normalise extracted text: trim each line, collapse runs of blank lines to
-/// one, and strip the line-ending and control noise extractors leave behind.
-pub(crate) fn tidy(text: &str) -> String {
-    let mut out = String::new();
-    let mut blank = true;
-    for line in text.replace('\r', "").split('\n') {
-        let line: String = line
-            .chars()
-            .filter(|c| !c.is_control() || *c == '\t')
-            .collect();
-        let line = line.trim();
-        if line.is_empty() {
-            if !blank {
-                out.push('\n');
-            }
-            blank = true;
-        } else {
-            out.push_str(line);
-            out.push('\n');
-            blank = false;
-        }
-    }
-    out.trim().to_string()
-}
-
-/// Split text into chunks of about `CHUNK_TARGET` characters, breaking between
-/// paragraphs where it can and inside one only when a paragraph is too long.
-pub fn chunk(text: &str) -> Vec<String> {
-    let mut chunks = Vec::new();
-    let mut current = String::new();
-    let flush = |current: &mut String, chunks: &mut Vec<String>| {
-        let t = current.trim();
-        if !t.is_empty() {
-            chunks.push(t.to_string());
-        }
-        current.clear();
-    };
-    for para in text.split("\n\n") {
-        for piece in split_long(para.trim(), CHUNK_TARGET * 2) {
-            if !current.is_empty() && current.chars().count() + piece.chars().count() > CHUNK_TARGET
-            {
-                flush(&mut current, &mut chunks);
-            }
-            if !current.is_empty() {
-                current.push_str("\n\n");
-            }
-            current.push_str(&piece);
-        }
-    }
-    flush(&mut current, &mut chunks);
-    chunks
-}
-
-/// Cut a too-long paragraph at sentence ends (or at whitespace, or anywhere).
-fn split_long(para: &str, max: usize) -> Vec<String> {
-    if para.chars().count() <= max {
-        return vec![para.to_string()];
-    }
-    let mut out = Vec::new();
-    let mut rest = para;
-    while rest.chars().count() > max {
-        let limit = rest.char_indices().nth(max).map_or(rest.len(), |(i, _)| i);
-        let head = &rest[..limit];
-        let cut = head
-            .rfind(['.', '!', '?'])
-            .map(|i| i + 1)
-            .filter(|&i| i > limit / 2)
-            .or_else(|| head.rfind(char::is_whitespace).filter(|&i| i > limit / 2))
-            .unwrap_or(limit);
-        out.push(rest[..cut].trim().to_string());
-        rest = rest[cut..].trim_start();
-    }
-    if !rest.is_empty() {
-        out.push(rest.to_string());
-    }
-    out
 }
 
 #[cfg(test)]
@@ -967,7 +692,13 @@ pub fn store_batch(
     for item in batch {
         match item {
             Err(e) => out.failed.push(e),
-            Ok(note) if note.from_image => {
+            // Only a picture is held for checking. A PDF read by a model goes straight
+            // into the notes (it can run to hundreds of pages, and a note that is
+            // not in the list looks lost); its warning says a model read it.
+            Ok(note)
+                if note.from_image
+                    && matches!(format_of(&note.filename), Some(Format::Image(_))) =>
+            {
                 if let Some(w) = &note.warning {
                     out.warnings.push(format!("{}: {w}", note.filename));
                 }

@@ -59,6 +59,17 @@ struct Manifest {
     deck: DeckInfo,
     notes: Vec<NoteEntry>,
     items: Vec<ItemEntry>,
+    /// How well each concept is known (with progress only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mastery: Vec<MasteryEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct MasteryEntry {
+    name: String,
+    mastery: f64,
+    evidence: i64,
+    updated_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,6 +80,10 @@ struct DeckInfo {
     /// the default.
     #[serde(default, skip_serializing_if = "crate::config::Style::is_default")]
     style: crate::config::Style,
+    /// Whether new questions are written while studying this deck; absent
+    /// follows the setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generate: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,6 +109,13 @@ struct ItemEntry {
     flagged: bool,
     /// The `id` of the note it was written from, if any.
     note: Option<i64>,
+    /// The position (in `items`) of the question that began the fact this one
+    /// tests, when it is a variant of an earlier question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fact: Option<usize>,
+    /// The learner called it unclear and it has not been reworded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unclear: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     memory: Option<Memory>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -121,6 +143,15 @@ struct Review {
     answer: Option<String>,
     confidence: Option<i64>,
     reviewed_at: i64,
+    /// How the answer went (see `policy::Signals`); absent in older archives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    feedback_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    viewed_why: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    followup: Option<bool>,
 }
 
 /// What to put in an exported archive.
@@ -219,13 +250,14 @@ pub fn export(store: &Store, deck: DeckId, opts: ExportOptions) -> Result<Vec<u8
     let mut items = Vec::new();
     {
         let mut stmt = conn.prepare(
-            "SELECT id, prompt, kind, explanation, tags, source, note_id
+            "SELECT id, prompt, kind, explanation, tags, source, note_id, fact_id, unclear
              FROM items WHERE deck_id = ?1 ORDER BY position, id",
         )?;
-        let rows: Vec<(i64, ItemEntry)> = stmt
+        let rows: Vec<(i64, Option<i64>, ItemEntry)> = stmt
             .query_map([deck], |r| {
                 Ok((
                     r.get(0)?,
+                    r.get::<_, Option<i64>>(7)?,
                     ItemEntry {
                         prompt: r.get(1)?,
                         kind: serde_json::from_str(&r.get::<_, String>(2)?)
@@ -236,13 +268,24 @@ pub fn export(store: &Store, deck: DeckId, opts: ExportOptions) -> Result<Vec<u8
                         source: r.get(5)?,
                         flagged: false,
                         note: r.get(6)?,
+                        fact: None,
+                        unclear: r.get::<_, i64>(8)? != 0,
                         memory: None,
                         reviews: Vec::new(),
                     },
                 ))
             })?
             .collect::<std::result::Result<_, _>>()?;
-        for (id, mut entry) in rows {
+        let index: std::collections::HashMap<i64, usize> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _, _))| (*id, i))
+            .collect();
+        for (at, (id, fact, mut entry)) in rows.into_iter().enumerate() {
+            // A variant names the question that began its fact, by position.
+            entry.fact = fact
+                .and_then(|f| index.get(&f).copied())
+                .filter(|first| *first != at);
             if opts.progress {
                 entry.memory = memory_of(conn, id)?;
                 entry.reviews = reviews_of(conn, id)?;
@@ -261,9 +304,15 @@ pub fn export(store: &Store, deck: DeckId, opts: ExportOptions) -> Result<Vec<u8
             name: summary.name,
             tags: summary.tags,
             style: store.deck_style(deck)?,
+            generate: store.deck_generates(deck)?,
         },
         notes: notes.iter().map(|(n, _)| n.clone()).collect(),
         items,
+        mastery: if opts.progress {
+            mastery_of(conn, deck)?
+        } else {
+            Vec::new()
+        },
     };
 
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -280,6 +329,21 @@ pub fn export(store: &Store, deck: DeckId, opts: ExportOptions) -> Result<Vec<u8
         zip.write_all(text.as_bytes()).map_err(io)?;
     }
     Ok(zip.finish().map_err(w)?.into_inner())
+}
+
+fn mastery_of(conn: &rusqlite::Connection, deck: i64) -> Result<Vec<MasteryEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT name, mastery, evidence, updated_at FROM concept_state WHERE deck_id = ?1 ORDER BY name",
+    )?;
+    let rows = stmt.query_map([deck], |r| {
+        Ok(MasteryEntry {
+            name: r.get(0)?,
+            mastery: r.get(1)?,
+            evidence: r.get(2)?,
+            updated_at: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
 fn memory_of(conn: &rusqlite::Connection, item: i64) -> Result<Option<Memory>> {
@@ -308,7 +372,7 @@ fn memory_of(conn: &rusqlite::Connection, item: i64) -> Result<Option<Memory>> {
 
 fn reviews_of(conn: &rusqlite::Connection, item: i64) -> Result<Vec<Review>> {
     let mut stmt = conn.prepare(
-        "SELECT mode, rating, correct, answer, confidence, reviewed_at
+        "SELECT mode, rating, correct, answer, confidence, reviewed_at, answer_ms, feedback_ms, viewed_why, followup
          FROM reviews WHERE item_id = ?1 ORDER BY reviewed_at, id",
     )?;
     let rows = stmt.query_map([item], |r| {
@@ -319,6 +383,10 @@ fn reviews_of(conn: &rusqlite::Connection, item: i64) -> Result<Vec<Review>> {
             answer: r.get(3)?,
             confidence: r.get(4)?,
             reviewed_at: r.get(5)?,
+            answer_ms: r.get(6)?,
+            feedback_ms: r.get(7)?,
+            viewed_why: r.get(8)?,
+            followup: r.get(9)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -443,6 +511,12 @@ pub fn import(store: &mut Store, archive: &Archive, clash: OnClash) -> Result<De
             ],
         )?;
     }
+    if let Some(on) = m.deck.generate {
+        tx.execute(
+            "UPDATE decks SET generate = ?1 WHERE id = ?2",
+            params![on as i64, deck],
+        )?;
+    }
 
     let mut note_ids = std::collections::HashMap::new();
     for ((_, text), entry) in archive.notes.iter().zip(&m.notes) {
@@ -460,6 +534,7 @@ pub fn import(store: &mut Store, archive: &Archive, clash: OnClash) -> Result<De
         note_ids.insert(entry.id, id);
     }
 
+    let mut item_ids: Vec<i64> = Vec::with_capacity(m.items.len());
     for (pos, entry) in m.items.iter().enumerate() {
         let draft = ItemDraft {
             prompt: entry.prompt.clone(),
@@ -468,6 +543,17 @@ pub fn import(store: &mut Store, archive: &Archive, clash: OnClash) -> Result<De
             tags: entry.tags.clone(),
         };
         let id = insert_item(&tx, deck, pos as i64, &draft, source_of(&entry.source))?;
+        item_ids.push(id);
+        // A variant joins the fact of an earlier question; anything else is its own.
+        if let Some(first) = entry.fact.filter(|f| *f < pos) {
+            tx.execute(
+                "UPDATE items SET fact_id = ?1 WHERE id = ?2",
+                params![item_ids[first], id],
+            )?;
+        }
+        if entry.unclear {
+            tx.execute("UPDATE items SET unclear = 1 WHERE id = ?1", [id])?;
+        }
         if let Some(note) = entry.note.and_then(|n| note_ids.get(&n)) {
             tx.execute(
                 "UPDATE items SET note_id = ?1 WHERE id = ?2",
@@ -494,11 +580,29 @@ pub fn import(store: &mut Store, archive: &Archive, clash: OnClash) -> Result<De
         }
         for r in &entry.reviews {
             tx.execute(
-                "INSERT INTO reviews (item_id, session_id, mode, rating, correct, answer, confidence, reviewed_at)
-                 VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![id, r.mode, r.rating, r.correct, r.answer, r.confidence, r.reviewed_at],
+                "INSERT INTO reviews (item_id, session_id, mode, rating, correct, answer, confidence, reviewed_at, answer_ms, feedback_ms, viewed_why, followup)
+                 VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    r.mode,
+                    r.rating,
+                    r.correct,
+                    r.answer,
+                    r.confidence,
+                    r.reviewed_at,
+                    r.answer_ms,
+                    r.feedback_ms,
+                    r.viewed_why,
+                    r.followup
+                ],
             )?;
         }
+    }
+    for c in &m.mastery {
+        tx.execute(
+            "INSERT OR REPLACE INTO concept_state (deck_id, name, mastery, evidence, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![deck, c.name, c.mastery.clamp(0.0, 1.0), c.evidence, c.updated_at],
+        )?;
     }
     tx.commit()?;
     Ok(deck)
@@ -555,6 +659,7 @@ mod tests {
                 rating: Rating::Good,
                 correct: true,
                 answer: Some("mitochondria".into()),
+                signals: Default::default(),
             },
             &sched,
             chrono::Utc::now(),
@@ -588,6 +693,61 @@ mod tests {
         let mut again = Store::open_in_memory().unwrap();
         let id = import(&mut again, &archive, OnClash::New).unwrap();
         assert!(again.deck_style(id).unwrap().is_default());
+    }
+
+    #[test]
+    fn facts_unclear_marks_the_deck_switch_and_mastery_travel_with_a_deck() {
+        let (s, d) = deck_with_everything();
+        let ids: Vec<i64> = s.items(d).unwrap().iter().map(|i| i.id).collect();
+        s.set_fact(ids[1], ids[0]).unwrap();
+        s.set_unclear(ids[2], true).unwrap();
+        s.set_deck_generates(d, Some(false)).unwrap();
+        let tagged = ItemDraft {
+            prompt: "Why?".into(),
+            kind: Kind::Cloze,
+            explanation: None,
+            tags: vec!["concept:Energy".into()],
+        };
+        s.apply_to_mastery(
+            d,
+            &tagged,
+            true,
+            false,
+            &Default::default(),
+            chrono::Utc::now(),
+        )
+        .unwrap();
+
+        let with = export(&s, d, ExportOptions::default()).unwrap();
+        let mut other = Store::open_in_memory().unwrap();
+        let id = import(&mut other, &read(&with).unwrap(), OnClash::New).unwrap();
+        let new_ids: Vec<i64> = other.items(id).unwrap().iter().map(|i| i.id).collect();
+        let metas = other.metas(id).unwrap();
+        assert_eq!(
+            metas[&new_ids[1]].fact, new_ids[0],
+            "a variant keeps its fact"
+        );
+        assert_eq!(metas[&new_ids[0]].fact, new_ids[0]);
+        assert!(metas[&new_ids[2]].unclear);
+        assert_eq!(other.deck_generates(id).unwrap(), Some(false));
+        assert_eq!(
+            other.mastery(id, chrono::Utc::now()).unwrap()[0].name,
+            "Energy"
+        );
+
+        let shared = export(&s, d, ExportOptions { progress: false }).unwrap();
+        let mut third = Store::open_in_memory().unwrap();
+        let id = import(&mut third, &read(&shared).unwrap(), OnClash::New).unwrap();
+        let ids: Vec<i64> = third.items(id).unwrap().iter().map(|i| i.id).collect();
+        assert_eq!(
+            third.metas(id).unwrap()[&ids[1]].fact,
+            ids[0],
+            "facts are not progress"
+        );
+        assert!(
+            third.mastery(id, chrono::Utc::now()).unwrap().is_empty(),
+            "mastery is progress, so it stays home"
+        );
     }
 
     #[test]

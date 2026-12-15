@@ -243,6 +243,10 @@ pub struct DeckPage<'a> {
     pub style: &'a Style,
     /// Show the Notes tab instead of the Questions tab.
     pub notes_tab: bool,
+    /// How well each concept is known, weakest first.
+    pub mastery: &'a [meno_core::mastery::ConceptMastery],
+    /// Whether new questions are written while studying this deck.
+    pub generates: bool,
 }
 
 pub fn deck(page: DeckPage, notice: Option<Notice>) -> String {
@@ -254,18 +258,23 @@ pub fn deck(page: DeckPage, notice: Option<Notice>) -> String {
         plan,
         style,
         notes_tab,
+        mastery,
+        generates,
     } = page;
     let id = deck.id;
     let write = write_form(id, plan);
     let export = export_form(id);
     let study = study_button(id, false);
     let style_form = style_form(id, style);
+    let mastery_block = deck_mastery(mastery);
+    let generating = generating_form(id, generates);
     let mut b = format!(
         r#"<h1>{}</h1><p class="dim">{} questions · {} new · {} due</p>
-<div class="row">{study}</div>
+<div class="row">{study}{write}</div>
+{mastery_block}{generating}
 {style_form}
 <details><summary class="dim">More options</summary><form method="post" action="/decks/{id}/study" class="row"><button name="mode" value="cards">Flashcards</button></form>
-<div class="row">{write}{export}
+<div class="row">{export}
 <form class="inline" method="post" action="/decks/{id}/delete" data-confirm="Delete this deck and its history?"><button class="danger">Delete deck</button></form></div></details>"#,
         esc(&deck.name),
         progress.total,
@@ -322,7 +331,7 @@ fn write_form(id: i64, plan: &Regeneration) -> String {
     if plan.notes > 0 {
         s.push_str(r#"<option value="replace">Replace them all from my notes</option>"#);
     }
-    s.push_str(r#"</select> <button>Write questions</button></form>"#);
+    s.push_str(r#"</select> <button>Generate questions</button></form>"#);
     s
 }
 
@@ -502,6 +511,7 @@ pub fn stats(st: &Stats, notice: Option<Notice>) -> String {
         );
     }
     b.push_str("</table>");
+    b.push_str(&mastery_html(st));
     if !st.by_type.is_empty() {
         b.push_str(r#"<h2>Question types</h2><table><tr><th>Type</th><th class="num">Reviews</th><th class="num">Accuracy</th></tr>"#);
         for t in &st.by_type {
@@ -563,7 +573,7 @@ fn notes_tab_body(deck: i64, notes: &[NoteInfo], plan: &Regeneration) -> String 
     if !notes.is_empty() {
         let _ = write!(
             b,
-            r#"<p class="dim">The {} note{} above are what questions are written from. After changing them, <strong>Regenerate</strong> (at the top) writes a fresh set from all of them, or <strong>Generate more questions</strong> adds to what you have.</p>"#,
+            r#"<p class="dim">The {} note{} above are what questions are written from. After changing them, use <strong>Generate questions</strong> (at the top) to add more questions or replace them all from the notes.</p>"#,
             plan.notes,
             if plan.notes == 1 { "" } else { "s" }
         );
@@ -620,11 +630,87 @@ pub fn edit_item(item: &Item, text: &str, run: Option<&str>, notice: Option<Noti
         None => (String::new(), format!("/decks/{}", item.deck_id)),
     };
     let b = format!(
-        r#"<h1>Edit question</h1><form method="post" action="/items/{id}/edit" class="card">{hidden}<textarea name="text" rows="10" required>{text}</textarea><div class="row"><button class="primary">Save</button><a class="btn" href="{back}">Cancel</a></div><p class="dim">Q: question, A: answer (one per line for several accepted answers), Why: explanation, Tags: a, b. Use {{{{blank}}}} in a C: line for fill-in, and * before the right option for multiple choice.</p></form>"#,
+        r#"<h1>Edit question</h1><form method="post" action="/items/{id}/edit" class="card">{hidden}<textarea name="text" rows="10" required>{text}</textarea><div class="row"><button class="primary">Save</button><a class="btn" href="{back}">Cancel</a></div><p class="dim">Q: question, A: answer (one per line for several accepted answers), Why: explanation, Tags: a, b (add repeat:exactly to ask it word for word again, or repeat:reworded to word it differently each time; concept:Name puts it under a topic). Use {{{{blank}}}} in a C: line for fill-in, and * before the right option for multiple choice.</p></form>"#,
         id = item.id,
         text = esc(text),
     );
     layout("Edit question", notice, true, &b)
+}
+
+/// A bar for a mastery between 0 and 1.
+pub(crate) fn mastery_bar(m: f64) -> String {
+    let pct = (m * 100.0).round().clamp(0.0, 100.0);
+    format!(
+        r#"<span class="meter" role="img" aria-label="{pct:.0}%"><span style="display:block;width:{pct:.0}%;height:100%;background:currentColor"></span></span> {pct:.0}%"#
+    )
+}
+
+/// Mastery of each deck's concepts: the main measure of progress.
+fn mastery_html(st: &Stats) -> String {
+    let mut s = String::new();
+    for d in st.decks.iter().filter(|d| !d.concepts.is_empty()) {
+        if s.is_empty() {
+            s.push_str(r#"<h2>Mastery</h2><p class="dim">How well you know each topic, from the questions you got right on wording you had not seen before. Weakest first.</p>"#);
+        }
+        let _ = write!(
+            s,
+            r#"<h3><a href="/decks/{}">{}</a> · {}</h3><table>"#,
+            d.deck,
+            esc(&d.name),
+            mastery_bar(d.mastery().unwrap_or(0.0))
+        );
+        for c in &d.concepts {
+            let _ = write!(
+                s,
+                r#"<tr><td>{}</td><td class="num">{}</td></tr>"#,
+                esc(&c.name),
+                mastery_bar(c.mastery)
+            );
+        }
+        s.push_str("</table>");
+    }
+    s
+}
+
+/// The deck's concepts with how well each is known, weakest first.
+fn deck_mastery(concepts: &[meno_core::mastery::ConceptMastery]) -> String {
+    if concepts.is_empty() {
+        return String::new();
+    }
+    let mut s = format!(
+        r#"<div class="card"><b>Mastery</b> {}<table>"#,
+        mastery_bar(meno_core::mastery::overall(concepts))
+    );
+    for c in concepts {
+        let _ = write!(
+            s,
+            r#"<tr><td>{}</td><td class="num">{}</td></tr>"#,
+            esc(&c.name),
+            mastery_bar(c.mastery)
+        );
+    }
+    s.push_str("</table></div>");
+    s
+}
+
+/// The switch for writing new questions while studying this deck.
+fn generating_form(id: i64, on: bool) -> String {
+    let (text, to, button) = if on {
+        (
+            "New questions are written as you study, so you are asked in new ways.",
+            "off",
+            "Study only the questions already here",
+        )
+    } else {
+        (
+            "Studying only the questions already here (no new ones are written).",
+            "on",
+            "Write new questions as I study",
+        )
+    };
+    format!(
+        r#"<form class="row" method="post" action="/decks/{id}/generating"><span class="dim">{text}</span><input type="hidden" name="to" value="{to}"><button class="link">{button}</button></form>"#
+    )
 }
 
 #[cfg(test)]

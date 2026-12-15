@@ -85,6 +85,13 @@ impl App {
                 });
             }
             Signal::Edit(id) => self.edit_session_question(id),
+            Signal::Followup => {
+                self.modal = Some(Modal::Prompt {
+                    title: "Ask about the explanation".into(),
+                    input: Default::default(),
+                    purpose: Purpose::FollowUp,
+                });
+            }
         }
     }
 

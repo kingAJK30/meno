@@ -34,6 +34,8 @@ pub struct ReviewInput {
     pub rating: Rating,
     pub correct: bool,
     pub answer: Option<String>,
+    /// How the answer went: timing, whether the explanation was read, and so on.
+    pub signals: crate::policy::Signals,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +123,8 @@ impl Store {
             ],
         )?;
         tx.execute(
-            "INSERT INTO reviews (item_id, session_id, mode, rating, correct, answer, confidence, reviewed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT INTO reviews (item_id, session_id, mode, rating, correct, answer, confidence, reviewed_at, answer_ms, feedback_ms, viewed_why, followup)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             params![
                 input.item,
                 input.session,
@@ -131,10 +134,25 @@ impl Store {
                 input.answer,
                 // The column is kept for history; nothing records it now.
                 Option::<i64>::None,
-                ts(now)
+                ts(now),
+                input.signals.answer_ms.map(|n| n as i64),
+                input.signals.feedback_ms.map(|n| n as i64),
+                input.signals.viewed_why,
+                input.signals.followup
             ],
         )?;
         tx.commit()?;
+        // Mastery is a view over the answers; failing to update it must not lose one.
+        if let Ok(Some(item)) = self.item(input.item) {
+            let _ = self.apply_to_mastery(
+                item.deck_id,
+                &item.draft,
+                input.correct,
+                prev.is_some(),
+                &input.signals,
+                now,
+            );
+        }
         Ok(next)
     }
 
@@ -245,6 +263,7 @@ mod tests {
             rating,
             correct,
             answer: Some("x".into()),
+            signals: Default::default(),
         }
     }
 
@@ -432,6 +451,7 @@ mod progress_tests {
             rating: Rating::Again,
             correct: false,
             answer: None,
+            signals: Default::default(),
         };
         let st = s
             .record_review(&input(items[0].id), &Scheduler::default(), now)
@@ -513,6 +533,7 @@ mod endless_pool_tests {
                 rating: r,
                 correct: true,
                 answer: None,
+                signals: Default::default(),
             };
             s.record_review(&i, &sched, now - chrono::Duration::days(30))
                 .unwrap()
@@ -529,5 +550,93 @@ mod endless_pool_tests {
             vec![items[0].id, items[1].id, items[2].id],
             "due first (oldest due first), then never-seen"
         );
+    }
+}
+
+#[cfg(test)]
+mod mastery_tests {
+    use super::*;
+    use crate::model::{ItemDraft, Kind};
+    use crate::policy::Signals;
+    use crate::store::Source;
+
+    fn tagged(prompt: &str, tag: &str) -> ItemDraft {
+        ItemDraft {
+            prompt: prompt.into(),
+            kind: Kind::Short {
+                answers: vec!["a".into()],
+            },
+            explanation: None,
+            tags: vec![tag.into()],
+        }
+    }
+
+    #[test]
+    fn answers_move_the_mastery_of_their_topic_and_a_repeat_barely_counts() {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = s.import_deck(&Default::default()).unwrap();
+        let a = s
+            .add_item(d, &tagged("Why a?", "concept:Alpha"), Source::Ai)
+            .unwrap();
+        let sched = Scheduler::new(0.9);
+        let now = Utc::now();
+        let input = |correct: bool| ReviewInput {
+            item: a,
+            session: None,
+            mode: Mode::Endless,
+            rating: if correct { Rating::Good } else { Rating::Again },
+            correct,
+            answer: None,
+            signals: Signals {
+                answer_ms: Some(3_000),
+                ..Default::default()
+            },
+        };
+        s.record_review(&input(true), &sched, now).unwrap();
+        let first = s.mastery(d, now).unwrap()[0].mastery;
+        assert!(first > 0.1, "{first}");
+        s.record_review(&input(true), &sched, now).unwrap();
+        let second = s.mastery(d, now).unwrap()[0].mastery;
+        assert!(
+            second - first < first,
+            "a repeat of the same question adds less than the first answer: {first} then {second}"
+        );
+        s.record_review(&input(false), &sched, now).unwrap();
+        assert!(s.mastery(d, now).unwrap()[0].mastery < second);
+    }
+
+    #[test]
+    fn how_long_an_answer_took_is_kept_with_the_review() {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = s.import_deck(&Default::default()).unwrap();
+        let a = s
+            .add_item(d, &tagged("Q?", "concept:Alpha"), Source::Ai)
+            .unwrap();
+        let input = ReviewInput {
+            item: a,
+            session: None,
+            mode: Mode::Endless,
+            rating: Rating::Good,
+            correct: true,
+            answer: None,
+            signals: Signals {
+                answer_ms: Some(1234),
+                feedback_ms: Some(777),
+                viewed_why: true,
+                followup: true,
+                ..Default::default()
+            },
+        };
+        s.record_review(&input, &Scheduler::new(0.9), Utc::now())
+            .unwrap();
+        let row: (i64, i64, i64, i64) = s
+            .conn()
+            .query_row(
+                "SELECT answer_ms, feedback_ms, viewed_why, followup FROM reviews",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (1234, 777, 1, 1));
     }
 }

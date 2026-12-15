@@ -30,6 +30,9 @@ struct FakeEnv {
     generation_works: bool,
     notes: Vec<(String, bool)>,
     baselines: HashMap<ItemId, Baseline>,
+    unclear: Vec<ItemId>,
+    followed: Vec<String>,
+    explained_right: Vec<bool>,
 }
 
 impl FakeEnv {
@@ -40,6 +43,8 @@ impl FakeEnv {
                 // the tests of the pause set it themselves.
                 auto_advance_ms: 0,
                 generation_count: 0,
+                second_look: true,
+                explain_correct: true,
             },
             reviews: vec![],
             fail_recording: false,
@@ -52,6 +57,9 @@ impl FakeEnv {
             generation_works: true,
             notes: vec![],
             baselines: HashMap::new(),
+            unclear: vec![],
+            followed: vec![],
+            explained_right: vec![],
         }
     }
 
@@ -78,7 +86,15 @@ impl RunEnv for FakeEnv {
     fn judge(&mut self, ask: Ask, _item: &ItemDraft, answer: String) {
         self.judged.push((ask, answer));
     }
-    fn explain(&mut self, ask: Ask, _item: &ItemDraft, answer: String, source: Option<String>) {
+    fn explain(
+        &mut self,
+        ask: Ask,
+        _item: &ItemDraft,
+        answer: String,
+        source: Option<String>,
+        correct: bool,
+    ) {
+        self.explained_right.push(correct);
         self.explained.push((ask, answer, source));
     }
     fn citation(&self, item: ItemId) -> Option<crate::notes::Citation> {
@@ -99,6 +115,12 @@ impl RunEnv for FakeEnv {
     }
     fn notify(&mut self, text: String, error: bool) {
         self.notes.push((text, error));
+    }
+    fn unclear(&mut self, item: ItemId, _draft: &ItemDraft) {
+        self.unclear.push(item);
+    }
+    fn follow_up(&mut self, _ask: Ask, context: FollowUp) {
+        self.followed.push(context.question);
     }
 }
 
@@ -340,16 +362,16 @@ fn a_wrong_answer_with_no_stored_explanation_asks_for_one_once() {
     key(&mut run, &mut env, KeyCode::Char('y'));
     key(&mut run, &mut env, KeyCode::Char('n'));
     assert_eq!(
-        env.explained.len(),
-        1,
-        "flipping the mark does not ask twice"
+        env.explained_right,
+        vec![false, true, false],
+        "each change of mark asks for the explanation that fits it"
     );
-    run.on_explained(Ok("because".into()));
+    run.on_explained(Ok("because".into()), false);
     assert_eq!(
         feedback(&run).explanation,
         Explanation::Ready("because".into())
     );
-    run.on_explained(Ok("something else".into()));
+    run.on_explained(Ok("something else".into()), false);
     assert_eq!(
         feedback(&run).explanation,
         Explanation::Ready("because".into()),
@@ -373,13 +395,65 @@ fn a_stored_explanation_is_not_shown_the_model_explains_the_wrong_answer_instead
 }
 
 #[test]
-fn a_right_answer_needs_no_explanation() {
+fn a_right_answer_is_explained_too() {
     let mut env = FakeEnv::new();
     let mut run = start(RunKind::Endless, THREE, &mut env);
     typ(&mut run, &mut env, "a1");
     key(&mut run, &mut env, KeyCode::Enter);
-    assert!(env.explained.is_empty());
-    assert_eq!(feedback(&run).explanation, Explanation::Absent);
+    assert_eq!(env.explained.len(), 1);
+    assert_eq!(
+        env.explained_right,
+        vec![true],
+        "why it is right, not what was wrong"
+    );
+    assert_eq!(feedback(&run).explanation, Explanation::Pending);
+    run.on_explained(Ok("Because a1.".into()), true);
+    assert_eq!(
+        feedback(&run).explanation,
+        Explanation::Ready("Because a1.".into())
+    );
+}
+
+#[test]
+fn a_reply_for_the_other_verdict_is_not_used() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, WORDS, &mut env);
+    typ(&mut run, &mut env, "the alpha of it");
+    key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(
+        env.explained_right,
+        vec![false],
+        "asked while the judge checks"
+    );
+    run.on_judged(Ok(Verdict::Correct), &mut env);
+    assert_eq!(
+        env.explained_right,
+        vec![false, true],
+        "now why it is right"
+    );
+    run.on_explained(Ok("what was wrong".into()), false);
+    assert_eq!(
+        feedback(&run).explanation,
+        Explanation::Pending,
+        "the stale reply is ignored"
+    );
+    run.on_explained(Ok("why right".into()), true);
+    assert_eq!(
+        feedback(&run).explanation,
+        Explanation::Ready("why right".into())
+    );
+}
+
+#[test]
+fn changing_the_mark_asks_for_the_other_kind_of_explanation() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
+    typ(&mut run, &mut env, "a1");
+    key(&mut run, &mut env, KeyCode::Enter);
+    run.on_explained(Ok("Because.".into()), true);
+    key(&mut run, &mut env, KeyCode::Char('n'));
+    assert_eq!(env.explained_right, vec![true, false]);
+    assert_eq!(feedback(&run).explanation, Explanation::Pending);
 }
 
 #[test]
@@ -492,6 +566,7 @@ fn a_correct_endless_answer_moves_on_by_itself_when_the_pause_is_over() {
     let t0 = Instant::now();
     typ(&mut run, &mut env, "a1");
     key(&mut run, &mut env, KeyCode::Enter);
+    run.on_explained(Err("offline".into()), true);
     tick(&mut run, &mut env, t0);
     tick(&mut run, &mut env, t0 + Duration::from_millis(699));
     assert!(env.reviews.is_empty(), "not yet");
@@ -679,6 +754,7 @@ fn how_the_learner_stood_is_noted_the_first_time_a_question_appears() {
     let mut run = start(RunKind::Endless, THREE, &mut env);
     typ(&mut run, &mut env, "a1");
     key(&mut run, &mut env, KeyCode::Enter);
+    run.on_explained(Err("offline".into()), true);
     tick(&mut run, &mut env, Instant::now());
     tick(&mut run, &mut env, Instant::now() + Duration::from_secs(1));
     run.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut env);
@@ -721,7 +797,143 @@ fn answer_right_endless(run: &mut Run, env: &mut FakeEnv) {
     };
     typ(run, env, &text);
     key(run, env, KeyCode::Enter);
+    run.on_explained(Err("offline".into()), true); // nothing to wait for
     let now = Instant::now();
     run.on_tick(now, env);
     run.on_tick(now + Duration::from_secs(1), env);
+}
+
+#[test]
+fn an_unclear_question_is_not_recorded_is_reported_and_not_asked_again() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, WORDS, &mut env);
+    let first = run.item().unwrap().id;
+    typ(&mut run, &mut env, "zzz");
+    key(&mut run, &mut env, KeyCode::Enter);
+    key(&mut run, &mut env, KeyCode::Char('u'));
+    assert_eq!(env.unclear, vec![first]);
+    assert!(
+        env.reviews.is_empty(),
+        "the question's fault, not the learner's"
+    );
+    assert_ne!(run.item().map(|i| i.id), Some(first));
+}
+
+#[test]
+fn a_followup_is_asked_once_an_explanation_is_ready_and_one_at_a_time() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
+    typ(&mut run, &mut env, "nope");
+    key(&mut run, &mut env, KeyCode::Enter);
+    run.ask_followup("why not?", &mut env);
+    assert!(env.followed.is_empty(), "nothing to ask about yet");
+    run.on_explained(Ok("Because.".into()), false);
+    assert_eq!(
+        key(&mut run, &mut env, KeyCode::Char('f')),
+        Signal::Followup
+    );
+    run.ask_followup("why not?", &mut env);
+    run.ask_followup("and again?", &mut env);
+    assert_eq!(env.followed, vec!["why not?"]);
+    run.on_followup(Ok("Since it is so.".into()));
+    assert_eq!(
+        feedback(&run).followups[0].answer.as_deref(),
+        Some("Since it is so.")
+    );
+}
+
+#[test]
+fn a_close_answer_is_explained_while_it_is_judged_and_dropped_if_it_was_right() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, WORDS, &mut env);
+    typ(&mut run, &mut env, "the alpha of it");
+    key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(env.judged.len(), 1);
+    assert_eq!(env.explained.len(), 1, "not waiting for the judge first");
+    run.on_judged(Ok(Verdict::Correct), &mut env);
+    assert_eq!(
+        feedback(&run).explanation,
+        Explanation::Pending,
+        "what was wrong no longer fits; why it is right is asked for"
+    );
+}
+
+#[test]
+fn a_run_says_once_when_it_goes_back_over_old_questions() {
+    let mut env = FakeEnv::new();
+    let mut run = start(
+        RunKind::Endless,
+        "# Deck: D\n\nQ: q1?\nA: a1\n\nQ: q2?\nA: a2\n",
+        &mut env,
+    );
+    for _ in 0..4 {
+        answer_right(&mut run, &mut env);
+    }
+    let said = env
+        .notes
+        .iter()
+        .filter(|(t, _)| t.contains("going back over earlier"))
+        .count();
+    assert_eq!(said, 1, "{:?}", env.notes);
+}
+
+#[test]
+fn the_answer_is_recorded_with_how_long_it_took() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, "# Deck: D\n\nQ: q1?\nA: a1\n", &mut env);
+    answer_right(&mut run, &mut env);
+    let s = env.reviews[0].signals;
+    assert!(s.answer_ms.is_some() && s.feedback_ms.is_some());
+    assert!(!s.gave_up);
+}
+
+#[test]
+fn a_plain_miss_is_put_to_the_model_in_case_it_only_differs_in_wording() {
+    let mut env = FakeEnv::new();
+    let mut run = start(
+        RunKind::Endless,
+        "# Deck: D\n\nQ: capital of France?\nA: Paris\n",
+        &mut env,
+    );
+    typ(&mut run, &mut env, "the french capital city");
+    key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(feedback(&run).mark, Mark::Judging);
+    assert_eq!(env.judged.len(), 1);
+    run.on_judged(Ok(Verdict::Correct), &mut env);
+    assert_eq!(
+        feedback(&run).verdict(),
+        Some(true),
+        "worded differently, right"
+    );
+}
+
+#[test]
+fn without_the_model_a_plain_miss_stays_wrong_and_is_not_left_to_the_learner() {
+    let mut env = FakeEnv::new();
+    let mut run = start(
+        RunKind::Endless,
+        "# Deck: D\n\nQ: capital of France?\nA: Paris\n",
+        &mut env,
+    );
+    typ(&mut run, &mut env, "london");
+    key(&mut run, &mut env, KeyCode::Enter);
+    run.on_judged(Err("refused".into()), &mut env);
+    assert_eq!(feedback(&run).verdict(), Some(false));
+    assert!(env.notes.is_empty(), "no scary message for an obvious miss");
+}
+
+#[test]
+fn giving_up_and_multiple_choice_are_not_sent_to_the_model() {
+    let mut env = FakeEnv::new();
+    let mut run = start(
+        RunKind::Endless,
+        "# Deck: D\n\nQ: capital of France?\nA: Paris\n",
+        &mut env,
+    );
+    run.on_key(
+        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
+        &mut env,
+    );
+    assert!(env.judged.is_empty());
+    assert_eq!(feedback(&run).verdict(), Some(false));
 }

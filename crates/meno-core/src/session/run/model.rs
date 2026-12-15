@@ -70,6 +70,22 @@ pub struct Feedback {
     pub source: Option<crate::notes::Citation>,
     /// Auto-advancing runs: when this correct answer moves on by itself.
     pub auto_at: Option<Instant>,
+    /// Questions the learner asked about the explanation, with the replies.
+    pub followups: Vec<Followup>,
+    /// The fuzzy grader called this wrong; the model is asked in case it only
+    /// differs in wording. If it cannot be asked, the answer stays wrong.
+    pub second_look: bool,
+    /// Which verdict the explanation (written or being written) is for: `true`
+    /// why the answer is right, `false` what was wrong. A reply for the other
+    /// verdict, or an explanation for a mark that has since changed, is not used.
+    pub why_for: Option<bool>,
+}
+
+/// A question about an explanation, and the model's reply once it is in.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Followup {
+    pub question: String,
+    pub answer: Option<String>,
 }
 
 impl Feedback {

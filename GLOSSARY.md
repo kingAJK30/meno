@@ -8,11 +8,16 @@
 - **Grade**: the correctness verdict for a typed answer. Produced by fuzzy match, then the LLM judge, and always overridable by the user.
 - **Generated item**: an item written by the LLM. Stored with `source = ai` but not visibly marked in the UI; can be edited or deleted in one keypress, including during a session. It carries no stored explanation: see **Why wrong**.
 - **Generation**: background job producing new AI items: generate, verify, dedupe, insert. It runs in an endless session, on request, and when a deck is first made from notes. For a deck with notes it writes from them.
-- **Why wrong**: the model's explanation of the learner's own wrong answer, written when they get it wrong (from the answer and the **Source**), never stored with the question. A `Why:` in a hand-written deck is a different thing, shown only on a flashcard's back.
+- **Why**: the model's explanation of the learner's own answer, shown after every answer: what was wrong with a wrong one, why a right one is right (from the answer and the **Source**), never stored with the question. A `Why:` in a hand-written deck is a different thing, shown only on a flashcard's back.
 - **Source**: the note a generated item was written from and the sentence in it that best matches the question, shown on the feedback screen. Found by matching when shown, not stored.
 - **Question style**: a deck's choice of how hard its new questions are (easy recalls a fact, medium asks why, hard applies and compares; none ticked matches the deck) and which kinds the model may write. Set on the deck screen before studying, kept with the deck and in its archive, and applied to every generation request for that deck. See ADR 0012.
 - **Verifier**: the second LLM pass that scores a generated item's correctness, clarity and answerability, and flags it if it repeats one of the closest existing items.
 - **Deck file**: the older Markdown-like text format (and CSV/TSV) for a deck. Still imported; never written. Questions only. See **Deck archive**.
+- **Fact**: what a question tests, named by the first question written about it. A **variant** is a later question about the same fact in other words. Variants are how a learner is asked again without being able to answer by recognising the prompt. See ADR 0014.
+- **Rote** / **conceptual**: whether a question may be asked word for word again (a term, a date) or must be reworded each time (why, how). Written by the model as a tag, editable in the question editor.
+- **Concept**: a topic of the notes, kept as a `concept:Name` tag on its questions. **Mastery** is how well the learner has shown they know a concept, 0 to 1; the main measure of progress. See ADR 0015.
+- **Signals**: how an answer went beyond right or wrong (time, whether the explanation was read, a follow-up, giving up), recorded with the review and read by the selector.
+- **Unclear**: the learner's mark on a confusing question; it is reworded and not counted against them.
 - **Study**: what the Enter key and the Study button start: an Endless session on a deck. Flashcards are the other mode, kept under the deck screen.
 - **Write questions**: the one deck action for asking the model for questions: add more beside the ones the deck has, or replace them all from its notes (what used to be "rebuild").
 - **Endless session**: an open-ended study mode that mixes the deck with generated questions, returns missed ones, and ends when the learner chooses. See ADR 0006.
