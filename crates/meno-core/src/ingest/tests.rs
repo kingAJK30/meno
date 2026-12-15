@@ -1,3 +1,4 @@
+use super::extractors::{decode_entities, zip_archive, zip_entry_text};
 use super::*;
 use crate::llm::FakeLlm;
 use std::io::Write;
