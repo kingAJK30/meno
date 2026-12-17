@@ -76,7 +76,7 @@ mod from_notes;
 mod parse;
 mod tutor;
 
-pub use from_notes::{generate_from_notes, Grouped, NoteGroup};
+pub use from_notes::{generate_from_notes, generate_from_notes_with, Grouped, NoteGroup};
 use parse::{extract, parse_candidates};
 pub use tutor::{answer_followup, explain_right, explain_wrong, judge_answer, reword_question};
 
@@ -154,10 +154,11 @@ const SCHEMA: &str = r#"Reply with ONLY a JSON array. Each element is one of:
 {"type":"cloze","text":"Mount {{Everest}} is the highest mountain above sea level."}
 {"type":"choice","question":"...","options":[{"text":"...","correct":true},{"text":"...","correct":false},{"text":"...","correct":false}]}
 Exactly one option is correct in a choice question.
+Never write a true/false or yes/no question, and never make "true" or "false" an answer or an option: ask for the fact itself.
 In a cloze, put the real missing term inside the double braces (as {{Everest}} above), never a placeholder such as "answer" or "blank".
 A cloze is one sentence (two at most), taken or adapted from the notes, never a whole paragraph.
-Write mathematics as TeX between dollar signs, for example $x^2 + 1$ or $\frac{a}{b}$.
-Every element also has "rote": true when the question is a fact to memorise (a term, name, date, number or formula) and false when it asks why or how, or to apply, compare or explain; and "concepts": one or two short topic names (two to four words) from the notes, for example "concepts":["Cell respiration"]. Never leave out "rote" or "concepts".
+Write mathematics as TeX between dollar signs, for example $x^2 + 1$ or $\frac{a}{b}$; always use dollar signs for formulas, exponents and subscripts ($10^{-3}$, $H_2O$), and plain words for everything else. The only formatting allowed is **bold** for a key term, *italic* and `code`; no headings, tables or links.
+Every element also has "rote": true when the question is a fact to memorise (a term, name, date, number or formula) and false when it asks why or how, or to apply, compare or explain; and "concepts": the category from the Categories list below when there is one, otherwise one or two short topic names (two to four words) from the notes, for example "concepts":["Cell respiration"]. Never leave out "rote" or "concepts".
 Every element is one complete JSON object that starts with {"type":..., and every [ and { you open is closed."#;
 
 fn describe(item: &ItemDraft) -> String {
@@ -222,6 +223,14 @@ fn style_rules(cfg: &GenerationConfig) -> String {
             names.join(", ")
         ));
     }
+    if !cfg.avoid.is_empty() {
+        out.push_str(
+            "\nStanding rules from the learner. Never write a question that breaks one:\n",
+        );
+        for rule in &cfg.avoid {
+            out.push_str(&format!("- {rule}\n"));
+        }
+    }
     out
 }
 
@@ -276,9 +285,28 @@ fn generation_prompt(req: &GenRequest, cfg: &GenerationConfig, n: usize) -> Vec<
     user.push_str(&req.angle_line().unwrap_or_default());
     if !cfg.concepts.is_empty() {
         user.push_str(&format!(
-            "\nTopics this deck already uses (reuse these names where a question fits; add a new name only for a topic not listed): {}.\n",
+            "\nCategories. Give every question exactly one of these as its \"concepts\", copied exactly: {}.\n",
             cfg.concepts.join(", ")
         ));
+        // Cover the whole deck: lean toward the categories with the fewest questions.
+        let mut by_load: Vec<(usize, &String)> = cfg
+            .concepts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (cfg.concept_load.get(i).copied().unwrap_or(0), c))
+            .collect();
+        by_load.sort_by_key(|(n, _)| *n);
+        if by_load.first().map(|(n, _)| *n) != by_load.last().map(|(n, _)| *n) {
+            let thin: Vec<String> = by_load
+                .iter()
+                .take(3)
+                .map(|(n, c)| format!("{c} ({n} so far)"))
+                .collect();
+            user.push_str(&format!(
+                "Spread the questions over all the categories, and write most about the ones with the fewest questions: {}.\n",
+                thin.join(", ")
+            ));
+        }
     }
     if let Some(focus) = &cfg.focus {
         user.push_str(&format!(
@@ -378,6 +406,26 @@ fn verify(
     })
 }
 
+/// A question the learner could pass by guessing between two words: a short
+/// answer or blank that is only true/false or yes/no, or a choice whose options
+/// are all such words.
+fn is_true_false(item: &ItemDraft) -> bool {
+    let word = |s: &str| {
+        matches!(
+            s.trim().trim_end_matches('.').to_lowercase().as_str(),
+            "true" | "false" | "yes" | "no" | "t" | "f"
+        )
+    };
+    match &item.kind {
+        Kind::Short { answers } => answers.iter().all(|a| word(a)),
+        Kind::Cloze => {
+            let blanks = item.cloze_blanks();
+            !blanks.is_empty() && blanks.iter().all(|b| word(b))
+        }
+        Kind::Choice { options } => options.iter().all(|o| word(&o.text)),
+    }
+}
+
 /// Generate, dedupe and verify new items. Returns at most `req.count` accepted.
 ///
 /// Errors only when the model server cannot be reached; individual bad
@@ -394,8 +442,22 @@ pub fn generate(
     // Ask for extra: some will fail the gate.
     let ask = req.count + req.count.div_ceil(2);
     let reply = llm.complete(&generation_prompt(req, cfg, ask))?;
-    let (candidates, malformed) = parse_candidates(&reply);
+    let (mut candidates, malformed) = parse_candidates(&reply);
     report.malformed = malformed;
+    // Questions go under the deck's categories and no others.
+    if !cfg.concepts.is_empty() {
+        let mut load = cfg.concept_load.clone();
+        load.resize(cfg.concepts.len(), 0);
+        for c in &mut candidates {
+            crate::categories::file_under(c, &cfg.concepts, &load);
+            if let Some(i) = crate::mastery::concepts_of(c)
+                .first()
+                .and_then(|n| cfg.concepts.iter().position(|k| k == n))
+            {
+                load[i] += 1;
+            }
+        }
+    }
     // The model is asked for the chosen types, but not trusted to obey.
     let allowed = cfg.allowed_types();
     let (candidates, unwanted): (Vec<_>, Vec<_>) = candidates
@@ -406,6 +468,15 @@ pub fn generate(
         .extend(unwanted.into_iter().map(|item| Rejected {
             item,
             reason: "not one of the question types asked for".into(),
+        }));
+
+    let (candidates, guessable): (Vec<_>, Vec<_>) =
+        candidates.into_iter().partition(|c| !is_true_false(c));
+    report
+        .rejected
+        .extend(guessable.into_iter().map(|item| Rejected {
+            item,
+            reason: "a true/false question can be passed by guessing".into(),
         }));
 
     let mut known = Known::new(req.existing);

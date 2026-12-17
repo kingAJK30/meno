@@ -443,7 +443,7 @@ impl Inner {
             Signal::Continue => Outcome::Stay,
             Signal::Edit(item) => Outcome::Edit(item),
             // The page has its own box for the question.
-            Signal::Followup => Outcome::Stay,
+            Signal::Followup | Signal::Critique => Outcome::Stay,
             // The page asked the learner before sending "end".
             Signal::Finish | Signal::ConfirmEnd => self.finish_run(id),
             Signal::Leave => {
@@ -545,6 +545,8 @@ impl Inner {
                     }
                 }
                 JobResult::Connection(result) => self.on_connection(result),
+                // Merging categories is done from the terminal app.
+                JobResult::Consolidated { .. } | JobResult::Proposed { .. } | JobResult::Refiled { .. } => {}
             }
         }
     }

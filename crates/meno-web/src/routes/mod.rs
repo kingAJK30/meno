@@ -517,7 +517,7 @@ async fn set_style(
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Response {
     use meno_core::config::{Difficulty, QuestionType, Style};
-    let style = Style {
+    let mut style = Style {
         difficulty: fields
             .iter()
             .filter(|(k, _)| k == "difficulty")
@@ -528,8 +528,11 @@ async fn set_style(
             .filter(|(k, _)| k == "types")
             .filter_map(|(_, v)| QuestionType::parse(v))
             .collect(),
+        avoid: Vec::new(),
     };
     s.with(move |i| {
+        // The form has no field for the rules from critiques; keep them.
+        style.avoid = i.store.deck_style(id).map(|s| s.avoid).unwrap_or_default();
         match i.store.deck(id) {
             Ok(Some(_)) => match i.store.set_deck_style(id, &style) {
                 Ok(()) => i.notify(format!("New questions: {}", style.summary()), false),

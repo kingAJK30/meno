@@ -49,6 +49,9 @@ pub enum Signal {
     /// The learner wants to ask about the explanation: show a one-line prompt,
     /// then call `Run::ask_followup` with what they typed.
     Followup,
+    /// The learner wants to critique this question: show a one-line prompt,
+    /// then call `Run::critique` with what they typed.
+    Critique,
 }
 
 /// When things happened on the current question, for the signals recorded with
@@ -178,9 +181,9 @@ impl Run {
             Step::Answer(_) => "Enter submit · Ctrl-G don't know · Esc end",
             Step::Feedback(fb) if fb.verdict().is_none() => "y I was right · n I was wrong",
             Step::Feedback(fb) if matches!(fb.explanation, Explanation::Ready(_)) => {
-                "Enter next · f ask · u unclear · e edit · ? more · Esc end"
+                "Enter next · f ask · c critique · u unclear · ? more · Esc end"
             }
-            Step::Feedback(_) => "Enter next · u unclear · e edit · d delete · ? more · Esc end",
+            Step::Feedback(_) => "Enter next · c critique · e edit · d delete · ? more · Esc end",
             Step::Front => "Space show answer · ? more · Esc end",
             Step::Back => "1 again · 2 hard · 3 good · 4 easy · ? more · Esc end",
         }

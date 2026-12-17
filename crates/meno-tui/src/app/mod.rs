@@ -39,6 +39,7 @@ pub use meno_core::session::run::{
 };
 pub use modals::Modal;
 
+#[allow(clippy::large_enum_variant)] // one screen at a time
 pub enum Screen {
     Library(Library),
     Deck(DeckView),
@@ -80,12 +81,16 @@ pub struct App {
     pub spinner: usize,
     /// Where the file picker opens: the folder of the last import, else the working directory.
     pub import_dir: PathBuf,
+    /// Where the folder browser for an export opens: the last one used, else the setting.
+    pub export_dir: PathBuf,
     /// Set when the AI model cannot be reached or lacks the chosen model; shown
     /// on the library until a connection test succeeds.
     pub model_problem: Option<String>,
     jobs: Jobs,
     factory: LlmFactory,
     derived: Derived,
+    /// A merge of categories the model proposed, waiting for the learner's yes.
+    pending_merge: Option<(meno_core::store::DeckId, Vec<(String, String)>)>,
     rng: fastrand::Rng,
 }
 
@@ -108,10 +113,12 @@ impl App {
             quit: false,
             spinner: 0,
             import_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            export_dir: PathBuf::new(),
             model_problem: None,
             jobs,
             factory,
             derived,
+            pending_merge: None,
             rng: fastrand::Rng::new(),
         };
         app.show_library(0)?;

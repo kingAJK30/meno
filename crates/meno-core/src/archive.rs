@@ -503,10 +503,11 @@ pub fn import(store: &mut Store, archive: &Archive, clash: OnClash) -> Result<De
         style.types.sort();
         style.types.dedup();
         tx.execute(
-            "UPDATE decks SET difficulty = ?1, types = ?2 WHERE id = ?3",
+            "UPDATE decks SET difficulty = ?1, types = ?2, avoid = ?3 WHERE id = ?4",
             params![
                 serde_json::to_string(&style.difficulty).map_err(StoreError::from)?,
                 serde_json::to_string(&style.types).map_err(StoreError::from)?,
+                serde_json::to_string(&style.avoid).map_err(StoreError::from)?,
                 deck
             ],
         )?;
@@ -675,6 +676,7 @@ mod tests {
         let style = Style {
             difficulty: vec![Difficulty::Hard],
             types: vec![QuestionType::Cloze, QuestionType::Short],
+            ..Default::default()
         };
         s.set_deck_style(d, &style).unwrap();
         let bytes = export(&s, d, ExportOptions::default()).unwrap();

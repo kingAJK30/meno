@@ -10,7 +10,7 @@
 # say yes to all, or `$env:MENO_NO_DEPS = '1'` to skip the offers (or -Yes / -NoDeps).
 #
 # To choose a version or a folder, set these first (in the same window):
-#   $env:MENO_VERSION = 'v0.9.0-rc.3'     # a particular release
+#   $env:MENO_VERSION = 'v0.9.0-rc.6'     # a particular release
 #   $env:MENO_PRE = '1'                   # the newest release, even a pre-release
 #   $env:MENO_INSTALL_DIR = 'C:\tools\meno'
 #   irm https://raw.githubusercontent.com/kingAJK30/meno/main/install.ps1 | iex
@@ -72,7 +72,7 @@ if (-not $Version) {
         $Version = $found.tag_name
     } catch {
         if (-not $Pre) {
-            Fail "I couldn't find a stable release yet. If Meno is still in its release-candidate stage, run the script with -Pre (or -Version v0.9.0-rc.3)."
+            Fail "I couldn't find a stable release yet. If Meno is still in its release-candidate stage, run the script with -Pre."
         }
         Fail "I couldn't find a release to install. Is github.com/$Repo reachable from here?"
     }

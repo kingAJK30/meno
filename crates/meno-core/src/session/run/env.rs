@@ -39,6 +39,17 @@ pub trait RunEnv {
     /// How the learner stood with an item before this session touched it.
     fn baseline(&self, item: ItemId) -> Baseline;
 
+    /// What marking the item `correct` (or a miss, `gave_up` or not) would do to
+    /// the mastery of its concepts, to show on the feedback screen.
+    fn mastery_change(
+        &self,
+        _item: ItemId,
+        _correct: bool,
+        _signals: &crate::policy::Signals,
+    ) -> Vec<crate::mastery::MasteryChange> {
+        Vec::new()
+    }
+
     /// Ask the model whether a close answer is acceptable. The reply comes back later.
     fn judge(&mut self, ask: Ask, item: &ItemDraft, answer: String);
 
@@ -59,6 +70,11 @@ pub trait RunEnv {
 
     /// Delete a question for good.
     fn delete_item(&mut self, item: ItemId) -> Result<(), String>;
+
+    /// Remember a standing rule for the deck's new questions, from a critique.
+    fn add_rule(&mut self, _deck: DeckId, _rule: &str) -> Result<(), String> {
+        Err("Rules are not available here".into())
+    }
 
     /// Ask the model for new questions for a deck. Returns whether a request was made.
     fn generate(&mut self, ask: Ask, deck: DeckId, misses: Vec<ItemDraft>, count: usize) -> bool;

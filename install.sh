@@ -51,7 +51,7 @@ Options (pass them after `sh -s --` when piping):
   --help             this text
 
 It checks the download against the release's SHA-256 checksums. It asks before
-installing anything else, and uses sudo only for what you accept. To remove Meno, delete the program it installed; "meno paths"
+installing anything else, and uses sudo only for what you accept. To remove Meno, run "meno uninstall"; "meno paths"
 shows where your decks and settings are kept.
 HELP
 }
@@ -150,7 +150,7 @@ if [ -z "$version" ]; then
   fi
   if [ -z "$version" ]; then
     if [ "$pre" = 0 ]; then
-      fail "I couldn't find a stable release yet. If Meno is still in its release-candidate stage, run again with --pre (or --version v0.9.0-rc.3)."
+      fail "I couldn't find a stable release yet. If Meno is still in its release-candidate stage, run again with --pre."
     fi
     fail "I couldn't find a release to install. Is $REPO reachable from here?"
   fi

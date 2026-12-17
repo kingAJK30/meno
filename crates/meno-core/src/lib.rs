@@ -2,6 +2,7 @@
 
 pub mod anki;
 pub mod archive;
+pub mod categories;
 pub mod config;
 pub mod deckfile;
 pub mod endless;
@@ -12,6 +13,7 @@ pub mod grade;
 pub mod ingest;
 pub mod input;
 pub mod llm;
+pub mod markup;
 pub mod mastery;
 pub mod meta;
 pub mod model;

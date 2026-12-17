@@ -194,6 +194,9 @@ impl Desk<'_> {
     }
 }
 
+/// The most standing rules a deck keeps.
+pub const MAX_RULES: usize = 12;
+
 impl RunEnv for Desk<'_> {
     fn settings(&self) -> RunSettings {
         RunSettings {
@@ -223,6 +226,21 @@ impl RunEnv for Desk<'_> {
         }
     }
 
+    fn mastery_change(
+        &self,
+        item: ItemId,
+        correct: bool,
+        signals: &crate::policy::Signals,
+    ) -> Vec<crate::mastery::MasteryChange> {
+        let Ok(Some(it)) = self.store.item(item) else {
+            return Vec::new();
+        };
+        let seen = self.store.memory_state(item).ok().flatten().is_some();
+        self.store
+            .mastery_change(it.deck_id, &it.draft, correct, seen, signals, Utc::now())
+            .unwrap_or_default()
+    }
+
     fn judge(&mut self, ask: Ask, item: &ItemDraft, answer: String) {
         self.jobs.judge(self.llm.clone(), ask, item.clone(), answer);
     }
@@ -245,6 +263,22 @@ impl RunEnv for Desk<'_> {
 
     fn delete_item(&mut self, item: ItemId) -> Result<(), String> {
         self.store.delete_item(item).map_err(text)
+    }
+
+    fn add_rule(&mut self, deck: DeckId, rule: &str) -> Result<(), String> {
+        let mut style = self.store.deck_style(deck).map_err(text)?;
+        let rule: String = rule.split_whitespace().collect::<Vec<_>>().join(" ");
+        let rule: String = rule.chars().take(140).collect();
+        if !style.avoid.iter().any(|r| r.eq_ignore_ascii_case(&rule)) {
+            if style.avoid.len() >= MAX_RULES {
+                return Err(format!(
+                    "A deck keeps {MAX_RULES} rules. Remove one first (m on the deck screen)"
+                ));
+            }
+            style.avoid.push(rule);
+            self.store.set_deck_style(deck, &style).map_err(text)?;
+        }
+        Ok(())
     }
 
     fn generate(&mut self, ask: Ask, deck: DeckId, misses: Vec<ItemDraft>, count: usize) -> bool {

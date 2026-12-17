@@ -5,6 +5,7 @@ mod files;
 mod picker;
 mod settings;
 mod ui;
+mod uninstall;
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -93,6 +94,15 @@ enum Cmd {
     List,
     /// Print the config and database locations.
     Paths,
+    /// Remove Meno. Your decks and settings are kept unless you pass --purge.
+    Uninstall {
+        /// Also delete your decks, progress and settings.
+        #[arg(long)]
+        purge: bool,
+        /// Don't ask for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Open Meno in your browser instead of the terminal.
     Web(meno_web::WebArgs),
 }
@@ -125,6 +135,10 @@ fn main() -> Result<()> {
             db_path.display()
         );
         return Ok(());
+    }
+
+    if let Some(Cmd::Uninstall { purge, yes }) = cli.command {
+        return uninstall::run(&config_path, &db_path, purge, yes);
     }
 
     if let Some(Cmd::Web(args)) = cli.command {
@@ -173,7 +187,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Some(Cmd::Paths | Cmd::Web(_)) => unreachable!(),
+        Some(Cmd::Paths | Cmd::Web(_) | Cmd::Uninstall { .. }) => unreachable!(),
         None => run_tui(store, cfg, config_path),
     }
 }

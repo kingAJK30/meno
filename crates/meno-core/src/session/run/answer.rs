@@ -55,8 +55,13 @@ impl AnswerState {
     pub fn on_key(&mut self, kind: &Kind, key: KeyEvent) -> Option<Given> {
         let give_up =
             key.code == KeyCode::Char('g') && key.modifiers.contains(KeyModifiers::CONTROL);
-        if give_up && !matches!(kind, Kind::Choice { .. }) {
-            return Some(self.given(kind));
+        if give_up {
+            // A multiple-choice question has no text to leave blank, so giving up
+            // is an empty text answer, which grades as a miss.
+            return Some(match kind {
+                Kind::Choice { .. } => Given::Text(String::new()),
+                _ => self.given(kind),
+            });
         }
         if key.code == KeyCode::Enter && self.is_blank(kind) {
             return None;
@@ -143,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_g_gives_up_but_never_picks_an_option_by_accident() {
+    fn ctrl_g_gives_up_on_every_kind_and_never_picks_an_option() {
         let d = item("Q: q?\nA: a\n");
         let mut a = AnswerState::new(&d);
         assert_eq!(
@@ -154,8 +159,8 @@ mod tests {
         let mut a = AnswerState::new(&c);
         assert_eq!(
             a.on_key(&c.kind, ctrl_g()),
-            None,
-            "never submits a highlighted option by accident"
+            Some(Given::Text(String::new())),
+            "a give-up, not the highlighted option"
         );
     }
 

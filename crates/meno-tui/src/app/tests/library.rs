@@ -97,9 +97,17 @@ fn a_deck_is_exported_for_anki_from_the_deck_screen() {
         vec![],
     );
     t.open_deck();
+    t.app.export_dir = std::env::temp_dir();
     t.key('e');
     t.key('a');
+    assert!(
+        matches!(t.app.modal, Some(Modal::FilePicker(_))),
+        "a folder is chosen first"
+    );
+    t.ctrl('d'); // save in the folder being browsed
     assert!(matches!(t.app.modal, Some(Modal::Prompt { .. })));
+    let suggested = t.text();
+    assert!(suggested.contains("Bio-anki.txt"), "{suggested}");
     let out = std::env::temp_dir().join(format!("meno-anki-{}.txt", std::process::id()));
     t.ctrl('u'); // replace the suggested file name
     t.type_str(out.to_str().unwrap());
@@ -197,25 +205,37 @@ fn the_keys_left_off_the_footer_still_work_and_are_in_the_help() {
     // The help names them.
     t.key('?');
     let help = t.text_at(120, 40);
-    for word in [
-        "stats",
-        "settings",
-        "flashcards",
-        "question style",
-        "export",
-        "overrule the mark",
-    ] {
+    for word in ["stats", "settings", "flashcards", "new deck"] {
         assert!(help.contains(word), "help should mention {word:?}:\n{help}");
     }
     t.key('x');
-    // A key left off the footer still works, and `?` is there while reading feedback too.
+    // The deck's help is about the deck, not the library.
     t.open_deck();
+    t.key('?');
+    let help = t.text_at(120, 40);
+    for word in ["question style", "export", "categories"] {
+        assert!(
+            help.contains(word),
+            "the deck help should mention {word:?}:\n{help}"
+        );
+    }
+    assert!(
+        !help.contains("new deck"),
+        "and not the library's keys:\n{help}"
+    );
+    t.key('x');
+    // A key left off the footer still works, and `?` is there while reading feedback too.
     t.key('n');
     t.type_str("zzz");
     t.enter();
     assert!(t.app.modal.is_none());
     t.key('?');
     assert!(t.app.modal.is_some(), "? opens the help after an answer");
+    let help = t.text_at(120, 40);
+    assert!(
+        help.contains("overrule the mark") && help.contains("critique"),
+        "{help}"
+    );
     t.key('x');
     assert!(t.in_feedback(), "and closing it returns to the answer");
 }
@@ -236,6 +256,7 @@ fn enter_on_a_deck_starts_studying_it_endlessly() {
 fn a_question_is_edited_and_another_added_from_the_deck_screen() {
     let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.key('o');
+    t.key('l');
     t.enter(); // edit the selected question
     assert!(t.text().contains("Edit question"), "{}", t.text());
     t.ctrl('u'); // not an editing key here: ignored

@@ -29,6 +29,12 @@ pub enum Purpose {
     EndRun,
     /// A question about the explanation of a wrong answer.
     FollowUp,
+    Critique,
+    AddCategory(DeckId),
+    RenameCategory(DeckId, String),
+    DeleteCategory(DeckId, String),
+    /// Merge categories as the model proposed.
+    ApplyMerge,
 }
 
 pub enum Modal {
@@ -150,6 +156,8 @@ pub struct StyleForm {
     pub difficulty: [bool; 3],
     pub types: [bool; 3],
     pub cursor: usize,
+    /// Standing rules from critiquing questions; each can be removed here.
+    pub avoid: Vec<String>,
 }
 
 impl StyleForm {
@@ -160,6 +168,7 @@ impl StyleForm {
             difficulty: Difficulty::ALL.map(|d| style.difficulty.contains(&d)),
             types: QuestionType::ALL.map(|t| allowed.contains(&t)),
             cursor: 0,
+            avoid: style.avoid.clone(),
         }
     }
 
@@ -175,19 +184,40 @@ impl StyleForm {
                 .zip(self.types)
                 .filter_map(|(t, on)| on.then_some(t))
                 .collect(),
+            avoid: self.avoid.clone(),
+        }
+    }
+
+    /// How many rows the form has: three levels, three kinds, then the rules.
+    pub fn rows(&self) -> usize {
+        6 + self.avoid.len()
+    }
+
+    /// Remove the rule under the cursor, if the cursor is on one.
+    fn remove_rule(&mut self) {
+        if self.cursor >= 6 {
+            self.avoid.remove(self.cursor - 6);
+            self.cursor = self.cursor.min(self.rows() - 1);
         }
     }
 
     fn toggle(&mut self) {
         match self.cursor {
             i @ 0..=2 => self.difficulty[i] = !self.difficulty[i],
-            i => self.types[i - 3] = !self.types[i - 3],
+            i @ 3..=5 => self.types[i - 3] = !self.types[i - 3],
+            _ => {}
         }
     }
 }
 
 pub fn hint(m: &Modal) -> String {
     match m {
+        Modal::FilePicker(p) if matches!(p.mode, PickMode::Folder(_)) => {
+            "↑↓ move · Enter open a folder · Ctrl-D save here · ← up · Esc cancel".into()
+        }
+        Modal::FilePicker(p) if matches!(p.mode, PickMode::Notes(_)) => {
+            "↑↓ move · Space tick several · Enter choose · ← up · Esc cancel".into()
+        }
         Modal::FilePicker(_) => {
             "↑↓ move · Enter choose · ← up · type to filter · Esc cancel".into()
         }
@@ -197,7 +227,9 @@ pub fn hint(m: &Modal) -> String {
         Modal::Note(_) => "y keep this note · n drop it · Esc drop the rest".into(),
         Modal::Confirm { .. } => "y yes · n or Esc no".into(),
         Modal::EditItem { .. } => "Ctrl-S save · Esc cancel · Enter new line".into(),
-        Modal::Style(_) => "↑↓ move · Space tick · Enter save · Esc cancel".into(),
+        Modal::Style(_) => {
+            "↑↓ move · Space tick · x remove a rule · Enter save · Esc cancel".into()
+        }
         Modal::Menu(m) => {
             let keys: Vec<String> = m
                 .items
@@ -232,8 +264,14 @@ impl App {
                 PickOutcome::Cancel => {}
                 PickOutcome::Chosen(path) => match picker.mode {
                     PickMode::Decks => self.import_path(&path),
-                    PickMode::Notes(target) => self.notes_chosen(target, &path),
+                    PickMode::Folder(kind) => self.export_folder_chosen(kind, &path),
+                    PickMode::Notes(target) => self.notes_chosen(target, &[path]),
                 },
+                PickOutcome::ChosenMany(paths) => {
+                    if let PickMode::Notes(target) = picker.mode {
+                        self.notes_chosen(target, &paths);
+                    }
+                }
             },
             Modal::Prompt {
                 title,
@@ -301,11 +339,15 @@ impl App {
                     self.modal = Some(Modal::Style(form));
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    form.cursor = (form.cursor + 1).min(5);
+                    form.cursor = (form.cursor + 1).min(form.rows() - 1);
                     self.modal = Some(Modal::Style(form));
                 }
                 KeyCode::Char(' ') => {
                     form.toggle();
+                    self.modal = Some(Modal::Style(form));
+                }
+                KeyCode::Delete | KeyCode::Char('x') => {
+                    form.remove_rule();
                     self.modal = Some(Modal::Style(form));
                 }
                 KeyCode::Enter => self.save_style(&form),
@@ -376,6 +418,14 @@ impl App {
             Purpose::FollowUp => {
                 self.with_run(|run, env| run.ask_followup(&value, env));
             }
+            Purpose::AddCategory(_) | Purpose::RenameCategory(..) | Purpose::DeleteCategory(..) => {
+                self.category_prompt(purpose, value)
+            }
+            Purpose::Critique => {
+                if let Some(signal) = self.with_run(|run, env| run.critique(&value, env)) {
+                    self.settle(signal);
+                }
+            }
             Purpose::Export(deck) | Purpose::ExportShare(deck) if !value.is_empty() => {
                 let progress = matches!(purpose, Purpose::Export(_));
                 match files::export_archive_file(
@@ -424,8 +474,13 @@ impl App {
             }
             Purpose::Regenerate(deck) => self.regenerate(deck),
             Purpose::EndRun => self.finish_run(),
+            Purpose::ApplyMerge => self.apply_merge(),
             Purpose::NewDeck
             | Purpose::FollowUp
+            | Purpose::Critique
+            | Purpose::AddCategory(_)
+            | Purpose::RenameCategory(..)
+            | Purpose::DeleteCategory(..)
             | Purpose::Export(_)
             | Purpose::ExportShare(_)
             | Purpose::ExportAnki(_) => {}

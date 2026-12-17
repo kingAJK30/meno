@@ -69,6 +69,9 @@ fn answer_form(run: &Run, d: &ItemDraft) -> String {
             }
             s.push_str("</div>");
             s.push_str(r#"<input type="hidden" name="act" value="answer">"#);
+            if endless {
+                s.push_str(r#"<div class="row"><button class="link" name="act" value="giveup" formnovalidate>I don't know</button></div>"#);
+            }
         }
     }
     if !matches!(d.kind, Kind::Choice { .. }) {
@@ -98,6 +101,27 @@ fn feedback_html(run: &Run, d: &ItemDraft, fb: &Feedback) -> String {
         given_html(d, &fb.given),
         expected_html(d)
     );
+    if fb.verdict().is_some() && !fb.mastery.is_empty() {
+        let parts: Vec<String> = fb
+            .mastery
+            .iter()
+            .map(|c| {
+                let (b, a) = ((c.before * 100.0).round(), (c.after * 100.0).round());
+                let class = if a > b {
+                    "good"
+                } else if a < b {
+                    "bad"
+                } else {
+                    "dim"
+                };
+                format!(
+                    "{} {b}% → <span class=\"{class}\">{a}%</span>",
+                    esc(&c.name)
+                )
+            })
+            .collect();
+        let _ = write!(s, "<dt>Mastery</dt><dd>{}</dd>", parts.join(" · "));
+    }
     match &fb.explanation {
         Explanation::Ready(why) => {
             let _ = write!(s, "<dt>Why</dt><dd>{}</dd>", tx(why));

@@ -5,6 +5,7 @@ use meno_core::input::KeyCode;
 use super::support::{quiet, TestApp, GOOD};
 use crate::app::Modal;
 
+const CATS: &str = r#"["Cells","Energy"]"#;
 const GEN: &str = r#"[{"type":"short","question":"What makes ATP?","answers":["Mitochondria"]}]"#;
 const DECK: &str = "# Deck: Bio\n\nQ: What organelle produces ATP?\nA: Mitochondria\n";
 
@@ -40,7 +41,7 @@ fn a_new_deck_is_made_from_notes_and_the_model_writes_its_questions() {
         "new",
         &[("cells.md", b"Mitochondria make ATP."), ("x.exe", b"no")],
     );
-    let mut t = TestApp::new("", quiet(), vec![GEN, GOOD]);
+    let mut t = TestApp::new("", quiet(), vec![CATS, GEN, GOOD]);
     assert!(t.text().contains("Make a deck from your notes"));
 
     new_deck(&mut t, "Cells", &dir, "cells");
@@ -67,7 +68,7 @@ fn a_new_deck_is_made_from_notes_and_the_model_writes_its_questions() {
     assert_eq!(items[0].draft.prompt, "What makes ATP?");
     let note = t.app.store.notes(deck.id).unwrap()[0].id;
     assert_eq!(t.app.store.item_note(items[0].id).unwrap(), Some(note));
-    assert!(t.llm.seen.lock().unwrap()[0][1]
+    assert!(t.llm.seen.lock().unwrap()[1][1]
         .content
         .contains("Mitochondria make ATP."));
     assert!(
@@ -131,7 +132,7 @@ fn an_image_is_read_by_the_vision_model_and_checked_before_it_is_kept() {
     let mut t = TestApp::new(
         "",
         cfg,
-        vec!["Slide text: the nucleus holds DNA.", GEN, GOOD],
+        vec!["Slide text: the nucleus holds DNA.", CATS, GEN, GOOD],
     );
     new_deck(&mut t, "Slides", &dir, "slide");
     t.job();
@@ -193,6 +194,7 @@ fn notes_can_be_listed_and_deleted_and_their_questions_stay() {
     let item = t.app.store.items(deck.id).unwrap()[0].id;
     t.app.store.link_item_to_note(item, Some(note)).unwrap();
     t.open_deck();
+    t.key('l');
     // The notes are on screen beside the questions, with no dialog to open.
     assert!(t.text().contains("n.md"), "{}", t.text());
     assert!(t.text().contains("What organelle produces ATP?"));
@@ -263,11 +265,15 @@ fn a_deck_exports_to_meno_with_or_without_progress_and_imports_back() {
     let dir = folder("export", &[]);
     let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.open_deck();
+    t.app.export_dir = dir.clone();
     t.key('e');
     t.key('b');
-    for _ in 0.."Bio.meno".len() {
-        t.code(KeyCode::Backspace);
-    }
+    t.ctrl('d');
+    assert!(
+        t.text().contains("Bio.meno"),
+        "the name is suggested in the chosen folder"
+    );
+    t.ctrl('u');
     let out = dir.join("full.meno");
     t.type_str(out.to_str().unwrap());
     t.enter();
@@ -279,9 +285,8 @@ fn a_deck_exports_to_meno_with_or_without_progress_and_imports_back() {
 
     t.key('e');
     t.key('s');
-    for _ in 0.."Bio.meno".len() {
-        t.code(KeyCode::Backspace);
-    }
+    t.ctrl('d'); // the folder of the last export is where the browser opens
+    t.ctrl('u');
     let shared = dir.join("shared.meno");
     t.type_str(shared.to_str().unwrap());
     t.enter();
@@ -338,6 +343,7 @@ fn deck_with_notes(
         .map(|i| i.id)
         .collect();
     t.open_deck(); // open the deck
+    t.key('l'); // the list of questions
     (t, deck, ids)
 }
 
@@ -404,7 +410,7 @@ fn regenerate_asks_first_and_says_what_goes() {
 
 #[test]
 fn regenerate_replaces_every_question_once_the_new_ones_arrive() {
-    let (mut t, deck, _) = deck_with_notes(vec![GEN, GOOD]);
+    let (mut t, deck, _) = deck_with_notes(vec![CATS, GEN, GOOD]);
     t.key('g');
     t.key('r');
     t.key('y');
@@ -482,4 +488,41 @@ fn regenerate_needs_notes() {
     assert!(t.status_is_error());
     assert!(t.status_text().contains("no notes"), "{}", t.status_text());
     assert!(t.app.modal.is_none());
+}
+
+#[test]
+fn several_notes_are_ticked_with_space_and_become_one_deck() {
+    let dir = folder(
+        "multi",
+        &[
+            ("a.md", b"Mitochondria make ATP."),
+            ("b.md", b"The nucleus holds DNA."),
+            ("c.md", b"Skip me."),
+        ],
+    );
+    let mut t = TestApp::new("", quiet(), vec![]);
+    t.app.import_dir = dir.clone();
+    t.key('N');
+    t.key('n');
+    t.type_str("Two notes");
+    t.enter();
+    assert!(matches!(t.app.modal, Some(Modal::FilePicker(_))));
+    t.code(KeyCode::Down); // a.md (below ..)
+    t.key(' ');
+    t.key(' '); // a.md and b.md are ticked
+    assert!(t.text().contains("2 ticked"), "{}", t.text());
+    t.enter(); // c.md is under the cursor, and counts too
+    t.job();
+    let deck = t.app.store.decks().unwrap().remove(0);
+    let mut names: Vec<String> = t
+        .app
+        .store
+        .notes(deck.id)
+        .unwrap()
+        .into_iter()
+        .map(|n| n.filename)
+        .collect();
+    names.sort();
+    assert_eq!(names, ["a.md", "b.md", "c.md"]);
+    std::fs::remove_dir_all(&dir).ok();
 }

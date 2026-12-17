@@ -208,6 +208,7 @@ fn nothing_on_screen_labels_a_generated_question() {
     t.code(KeyCode::Esc);
     t.enter();
     t.enter();
+    t.key('l');
     let text = t.text();
     assert!(text.contains("Generated one?"), "{text}");
     assert!(!text.contains("(1 AI)") && !text.contains("AI "), "{text}");

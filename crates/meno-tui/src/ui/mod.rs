@@ -35,7 +35,56 @@ fn bold() -> Style {
 
 /// TeX math rendered as Unicode, for display. The stored text stays TeX.
 pub fn tx(s: &str) -> String {
-    meno_core::tex::render(s)
+    meno_core::markup::plain(s)
+}
+
+/// Model text with its light markdown set as styles: bold, italic, code.
+/// Math is rendered as Unicode. Lines are split at newlines.
+pub fn rich(s: &str) -> Vec<Line<'static>> {
+    use meno_core::markup::{display, parse};
+    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    for seg in parse(s) {
+        let mut style = Style::new();
+        if seg.bold {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        if seg.italic {
+            style = style.add_modifier(Modifier::ITALIC);
+        }
+        if seg.code {
+            style = style.fg(Color::Yellow);
+        }
+        let text = if seg.code {
+            match &seg.piece {
+                meno_core::markup::Piece::Text(t) => t.clone(),
+                p => display(p),
+            }
+        } else {
+            display(&seg.piece)
+        };
+        for (i, part) in text.split('\n').enumerate() {
+            if i > 0 {
+                lines.push(Vec::new());
+            }
+            if !part.is_empty() {
+                if let Some(last) = lines.last_mut() {
+                    last.push(Span::styled(part.to_string(), style));
+                }
+            }
+        }
+    }
+    lines.into_iter().map(Line::from).collect()
+}
+
+/// `rich` text with a dim label in front of its first line.
+pub fn labeled(label: &str, s: &str) -> Vec<Line<'static>> {
+    let mut lines = rich(s);
+    if let Some(first) = lines.first_mut() {
+        first
+            .spans
+            .insert(0, Span::styled(label.to_string(), dim()));
+    }
+    lines
 }
 
 /// The answer as text, for showing what was expected.
@@ -86,7 +135,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_status(f, status, app);
     f.render_widget(Paragraph::new(hint).style(dim()), hints);
     if let Some(m) = &app.modal {
-        modals::draw(f, m);
+        modals::draw(f, m, &app.screen);
     }
 }
 
@@ -115,10 +164,18 @@ fn input_line(f: &mut Frame, area: Rect, label: &str, input: &TextInput, focused
         .title(format!(" {label} "))
         .border_style(if focused { accent() } else { dim() });
     let inner = block.inner(area);
-    f.render_widget(Paragraph::new(input.value().to_string()).block(block), area);
+    // A line longer than the box scrolls so the cursor, and the end being typed, stay in view.
+    let room = inner.width.saturating_sub(1) as usize;
+    let shift = input.cursor().saturating_sub(room);
+    f.render_widget(
+        Paragraph::new(input.value().to_string())
+            .scroll((0, shift as u16))
+            .block(block),
+        area,
+    );
     if focused {
         f.set_cursor_position(Position::new(
-            inner.x + input.cursor().min(inner.width.saturating_sub(1) as usize) as u16,
+            inner.x + (input.cursor() - shift) as u16,
             inner.y,
         ));
     }

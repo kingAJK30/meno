@@ -15,6 +15,7 @@ fn app() -> TestApp {
 fn the_deck_screen_shows_math_not_tex_source() {
     let mut t = app();
     t.open_deck();
+    t.key('l');
     let s = t.text_at(120, 34);
     assert!(
         s.contains("What is the area of a circle of radius r?"),

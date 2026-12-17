@@ -4,13 +4,27 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## Unreleased
 
+(Release candidate: 0.9.0-rc.6, 2026-12-16.)
+
 ### Added
+- **`meno uninstall`.** Lists what it will remove and asks first. Your decks and settings are kept unless you pass `--purge`; for a copy installed with brew, scoop or nix it prints that tool's own uninstall command instead. Ollama and Tesseract are left alone.
+- **Categories.** A deck's mastery is kept under ten to fifteen broad categories that the model proposes when questions are first written from your notes, and every question goes under one. On the deck screen you can add, rename, merge and delete them (`c`, `r`, `d`), or have the model group a deck's many narrow topics into a few (`T`). The categories are chosen from excerpts spread over all of your notes, so a long document (a course description, a textbook) is covered from end to end;; `P` finds categories for anything the current ones miss. The first batch of questions is spread over the whole document as well. The deck screen now leads with them; the list of questions is one key away (`l`). Questions are chosen so every category gets its turn before the weakest is pressed again. See ADR 0016.
+- **Critique a question** (`c` after an answer): a note such as "no date questions" becomes a standing rule for the deck, the question is removed and another is written under the rule. Rules are listed under `m`, where one can be removed.
+- **The feedback screen shows how mastery moved**, per category (`Ohm's law 40% → 52%`).
+- **Markdown and subscripts.** `**bold**`, `*italic*`, `code` and `-` lists in model text are shown as formatting, in the terminal and in the browser, and `x^2`, `H_2O` and `10^{-3}` written without dollar signs are set as scripts. Every prompt now carries the same rules for math and formatting.
+- **Tick several notes** with Space in the file browser, for a new deck or to add to one. **Export** opens the folder browser, starting in your Downloads folder (or the new "Export folder" setting, `study.export_dir`), then asks for the file name.
+- The help (`?`) shows only the keys of the screen you are on.
 - **Mastery.** The model names the topics of the questions it writes; each answer moves how well you know those topics, counting new wording more than a repeat, a fast right answer more than a slow one, and "I don't know" worst. Deck screens and the stats show each topic with a bar, and new questions are written about the weakest first. See ADR 0015.
 - **This is unclear** (`u`, or the button): the question is reworded in the background and costs you nothing. **Ask about the explanation** (`f`, or the box) asks the model a follow-up about why you were wrong.
 - **New questions on or off per deck** (`t`, or the button on the deck page).
 - How long you take and whether you read the explanation are recorded with each answer and decide how soon a similar question returns. A deck keeps the fact each question tests, so variants are known as such.
 
 ### Fixed
+- A new deck's first questions appear group by group as they are written, a group the model is too slow for is asked again for half as many questions, and a run that cannot finish says "Added 12 of 20" instead of failing whole. Groups are smaller (four questions from two passages).
+- **Ctrl-G works on multiple choice** as "I don't know": it is marked a miss and shows the right option.
+- True/false and yes/no questions are no longer written (answering "true" could pass them by luck). The explainer no longer praises, and is told not to invent a mistake when an answer that matches the reference was marked wrong; the judge is told to accept the same fact in other words.
+- The cursor in a setting you are typing now shows where the arrow keys put it.
+- The install error no longer names a release candidate that may be out of date.
 - `meno web` opens your browser by default (`--no-open` to stop it; `--open` is gone). The delete and "mark it yourself" messages no longer name keys that the browser version does not have. A PDF read by an image model goes straight into the notes list instead of waiting in the image review. The generate button is next to Study on the deck page, and a box of several chosen files lists their names.
 - **Smaller models work better.** Small models (a 4B) often wrote JSON with a slip in it (`["type"…` for `{"type"…`, an options list never closed, an object closed before its last keys) and lost the question; Meno now mends these and reads the rest of the reply. The answer judge states the key fact of the reference first and is told to reject vague or partial answers (`a gas` for oxygen, `red` for `red and blue`), which small models used to accept. Whether a wrong mark was right after all is decided by that judge alone: the explainer only explains a mark that is already wrong, so a model that wrote "Your answer is correct…" in place of one word, or waved wrong answers through, can no longer undo a mark. New questions after a miss stay on the missed fact instead of drifting to other parts of the notes.
 - A wrong mark can be corrected: a typed answer that looks wrong is put to the judge (`study.second_look`), and if it was right worded differently it is marked correct. Giving up is never marked correct.

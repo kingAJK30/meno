@@ -58,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/kingAJK30/meno/main/install.sh | sh
 irm https://raw.githubusercontent.com/kingAJK30/meno/main/install.ps1 | iex
 ```
 
-The scripts download the build for your machine from the [latest release](https://github.com/kingAJK30/meno/releases/latest), check its SHA-256 checksum, and install into your own folder (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\meno` on Windows). They never ask for administrator rights. Until the first stable release, add `--pre` (`sh -s -- --pre`) or set `MENO_PRE=1` to install the newest release candidate. To remove Meno, delete the program; `meno paths` shows where your decks are kept.
+The scripts download the build for your machine from the [latest release](https://github.com/kingAJK30/meno/releases/latest), check its SHA-256 checksum, and install into your own folder (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\meno` on Windows). They never ask for administrator rights. Until the first stable release, add `--pre` (`sh -s -- --pre`) or set `MENO_PRE=1` to install the newest release candidate. To remove Meno, run `meno uninstall` (your decks and settings are kept; add `--purge` to delete them too). `meno paths` shows where they live.
 
 Prebuilt downloads (macOS Apple Silicon and Intel, Linux x86_64 and arm64, Windows x86_64) are on the [releases page](https://github.com/kingAJK30/meno/releases), each with its checksum.
 

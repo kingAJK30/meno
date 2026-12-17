@@ -131,6 +131,8 @@ pub struct StudyConfig {
     pub second_look: bool,
     /// Also write why a right answer is right (one model call per answer).
     pub explain_correct: bool,
+    /// Where exports are offered to be saved. Empty means the Downloads folder.
+    pub export_dir: String,
 }
 
 impl Default for StudyConfig {
@@ -143,6 +145,7 @@ impl Default for StudyConfig {
             generate_in_endless: true,
             second_look: true,
             explain_correct: true,
+            export_dir: String::new(),
         }
     }
 }
@@ -255,6 +258,12 @@ pub struct GenerationConfig {
     /// The topic to write most of the questions about (the one the learner knows least).
     #[serde(skip)]
     pub focus: Option<String>,
+    /// The deck's standing rules for new questions. Per request, not a setting.
+    #[serde(skip)]
+    pub avoid: Vec<String>,
+    /// How many questions each concept already has, in the order of `concepts`.
+    #[serde(skip)]
+    pub concept_load: Vec<usize>,
 }
 
 /// How a deck's new questions are written: how hard, and of what kinds. Kept
@@ -266,6 +275,10 @@ pub struct Style {
     pub difficulty: Vec<Difficulty>,
     /// Empty means every kind.
     pub types: Vec<QuestionType>,
+    /// Standing rules from critiquing questions ("no date questions"), each
+    /// a short instruction for the model.
+    #[serde(default)]
+    pub avoid: Vec<String>,
 }
 
 impl Style {
@@ -280,7 +293,9 @@ impl Style {
 
     /// Whether this is the default: any difficulty, every kind.
     pub fn is_default(&self) -> bool {
-        self.difficulty.is_empty() && self.allowed_types().len() == QuestionType::ALL.len()
+        self.difficulty.is_empty()
+            && self.allowed_types().len() == QuestionType::ALL.len()
+            && self.avoid.is_empty()
     }
 
     /// A short description for a deck screen: "hard · short answer, cloze".
@@ -323,6 +338,7 @@ impl GenerationConfig {
         Self {
             difficulty: style.difficulty.clone(),
             types: style.types.clone(),
+            avoid: style.avoid.clone(),
             ..self.clone()
         }
     }
@@ -339,6 +355,8 @@ impl Default for GenerationConfig {
             types: QuestionType::ALL.to_vec(),
             concepts: Vec::new(),
             focus: None,
+            avoid: Vec::new(),
+            concept_load: Vec::new(),
         }
     }
 }
@@ -375,6 +393,27 @@ impl Config {
 /// profile folder on Windows).
 pub fn home_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf())
+}
+
+impl Config {
+    /// The folder exports start in: the configured one, else Downloads, else home.
+    pub fn export_folder(&self) -> PathBuf {
+        let set = self.study.export_dir.trim();
+        let home = home_dir();
+        if let Some(rest) = set.strip_prefix("~/") {
+            if let Some(h) = &home {
+                return h.join(rest);
+            }
+        }
+        if !set.is_empty() {
+            return PathBuf::from(set);
+        }
+        match home {
+            Some(h) if h.join("Downloads").is_dir() => h.join("Downloads"),
+            Some(h) => h,
+            None => PathBuf::from("."),
+        }
+    }
 }
 
 /// Where meno keeps its files: XDG folders on Linux, `~/Library` on macOS and

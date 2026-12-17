@@ -1,7 +1,7 @@
 //! Notes: adding them to a deck, checking what a model read from an image,
 //! and the first batch of questions for a deck made from notes.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use meno_core::ingest::{self, Extracted, NoteSource};
@@ -41,15 +41,18 @@ impl App {
     }
 
     /// The user chose a file or folder of notes.
-    pub(super) fn notes_chosen(&mut self, target: NotesTarget, path: &Path) {
-        if let Some(dir) = path.parent().filter(|_| !path.is_dir()) {
+    pub(super) fn notes_chosen(&mut self, target: NotesTarget, paths: &[PathBuf]) {
+        let Some(first) = paths.first() else {
+            return;
+        };
+        if let Some(dir) = first.parent().filter(|_| !first.is_dir()) {
             self.import_dir = dir.to_path_buf();
-        } else if path.is_dir() {
-            self.import_dir = path.to_path_buf();
+        } else if first.is_dir() {
+            self.import_dir = first.to_path_buf();
         }
-        let gathered = match ingest::gather(&[PathBuf::from(path)]) {
+        let gathered = match ingest::gather(paths) {
             Ok(g) => g,
-            Err(e) => return self.set_error(format!("{}: {e}", path.display())),
+            Err(e) => return self.set_error(format!("{}: {e}", first.display())),
         };
         if gathered.files.is_empty() {
             return self

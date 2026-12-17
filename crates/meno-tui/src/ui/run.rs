@@ -41,7 +41,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App, run: &Run) {
     ])
     .areas(inner);
     f.render_widget(
-        Paragraph::new(prompt_text(d))
+        Paragraph::new(rich(&d.display_prompt()))
             .style(bold())
             .wrap(Wrap { trim: false }),
         prompt_area,
@@ -63,6 +63,11 @@ fn draw_waiting(f: &mut Frame, area: Rect, spin: &str) {
         ]),
         area,
     );
+}
+
+/// A 0 to 1 mastery as a whole percent.
+fn pct(m: f64) -> u32 {
+    (m * 100.0).round() as u32
 }
 
 fn draw_feedback(f: &mut Frame, area: Rect, d: &ItemDraft, fb: &Feedback, spin: &str) {
@@ -93,13 +98,27 @@ fn draw_feedback(f: &mut Frame, area: Rect, d: &ItemDraft, fb: &Feedback, spin: 
             Span::styled(expected_text(d), Style::new().fg(Color::Green)),
         ]),
     ];
+    if !fb.mastery.is_empty() && fb.verdict().is_some() {
+        let mut spans = vec![Span::styled("Mastery:      ", dim())];
+        for (i, c) in fb.mastery.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled("  ·  ", dim()));
+            }
+            let (b, a) = (pct(c.before), pct(c.after));
+            let colour = match a.cmp(&b) {
+                std::cmp::Ordering::Greater => Color::Green,
+                std::cmp::Ordering::Less => Color::Red,
+                std::cmp::Ordering::Equal => Color::Reset,
+            };
+            spans.push(Span::raw(format!("{} {b}% → ", c.name)));
+            spans.push(Span::styled(format!("{a}%"), Style::new().fg(colour)));
+        }
+        lines.push(Line::from(spans));
+    }
     match &fb.explanation {
         Explanation::Ready(why) => {
             lines.push(Line::from(""));
-            lines.push(Line::from(vec![
-                Span::styled("Why: ", dim()),
-                Span::raw(tx(why)),
-            ]));
+            lines.extend(labeled("Why: ", why));
         }
         Explanation::Pending => {
             lines.push(Line::from(""));
@@ -109,14 +128,11 @@ fn draw_feedback(f: &mut Frame, area: Rect, d: &ItemDraft, fb: &Feedback, spin: 
     }
     for q in &fb.followups {
         lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled("You asked: ", dim()),
-            Span::raw(tx(&q.question)),
-        ]));
-        lines.push(match &q.answer {
-            Some(a) => Line::from(tx(a)),
-            None => Line::from(format!("{spin} Thinking…")).style(dim()),
-        });
+        lines.extend(labeled("You asked: ", &q.question));
+        match &q.answer {
+            Some(a) => lines.extend(rich(a)),
+            None => lines.push(Line::from(format!("{spin} Thinking…")).style(dim())),
+        }
     }
     if let Some(src) = &fb.source {
         lines.push(Line::from(""));
@@ -167,10 +183,7 @@ fn draw_back(f: &mut Frame, area: Rect, d: &ItemDraft) {
     ])];
     if let Some(why) = &d.explanation {
         lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled("Why: ", dim()),
-            Span::raw(tx(why)),
-        ]));
+        lines.extend(labeled("Why: ", why));
     }
     lines.push(Line::from(""));
     lines.push(Line::from("How well did you remember?").style(bold()));

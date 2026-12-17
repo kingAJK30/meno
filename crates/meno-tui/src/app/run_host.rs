@@ -92,6 +92,13 @@ impl App {
                     purpose: Purpose::FollowUp,
                 });
             }
+            Signal::Critique => {
+                self.modal = Some(Modal::Prompt {
+                    title: "Critique: what should new questions avoid or do? (this question is removed)".into(),
+                    input: Default::default(),
+                    purpose: Purpose::Critique,
+                });
+            }
         }
     }
 

@@ -29,13 +29,14 @@ use print::{render_math, Style};
 use tables::{GREEK, SUB, SUP, SYMBOLS};
 use unicode::Unicode;
 
-fn render_with<S: Style>(text: &str, style: &S) -> String {
-    if !text.contains('$') && !text.contains('\\') {
+fn render_with<S: Style>(text: &str, style: &S, bare: bool) -> String {
+    if !text.contains('$') && !text.contains('\\') && !(bare && has_bare_script(text)) {
         return text.to_string();
     }
     spans(text)
         .into_iter()
         .map(|s| match s {
+            Span::Text(t) if bare => bare_scripts(&t, style),
             Span::Text(t) => t,
             Span::Math { src, display } => {
                 let m = render_math(&src, style);
@@ -49,14 +50,88 @@ fn render_with<S: Style>(text: &str, style: &S) -> String {
         .collect()
 }
 
+/// Where a script argument written without dollar signs ends, if it is one:
+/// `{...}`, digits (with an optional sign for `^`), or a single letter.
+fn bare_arg(chars: &[char], i: usize, sup: bool) -> Option<usize> {
+    let mut j = i + 1;
+    if chars.get(j) == Some(&'{') {
+        let close = chars[j..].iter().position(|&c| c == '}')?;
+        return (close > 1 && close < 12).then_some(j + close + 1);
+    }
+    if sup && matches!(chars.get(j), Some('-' | '+' | '−')) {
+        j += 1;
+    }
+    let start = j;
+    while chars.get(j).is_some_and(|c| c.is_ascii_digit()) {
+        j += 1;
+    }
+    if j > start {
+        return Some(j);
+    }
+    // One letter, but not the start of a longer word (so `snake_case` is left alone).
+    let c = *chars.get(start)?;
+    (sup && c.is_ascii_alphabetic() && !chars.get(start + 1).is_some_and(|n| n.is_alphanumeric()))
+        .then_some(start + 1)
+}
+
+pub fn has_bare_script(text: &str) -> bool {
+    text.contains('^') || text.contains('_')
+}
+
+/// Split out `x^2`, `10^{-3}` and `H_2O` written without dollar signs: each
+/// script becomes a math span holding just `^2` or `_2`.
+pub fn split_bare(text: &str) -> Vec<Span> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let base_ok =
+            i > 0 && (chars[i - 1].is_alphanumeric() || matches!(chars[i - 1], ')' | ']' | '}'));
+        if (c == '^' || c == '_') && base_ok {
+            if let Some(end) = bare_arg(&chars, i, c == '^') {
+                if !buf.is_empty() {
+                    out.push(Span::Text(std::mem::take(&mut buf)));
+                }
+                out.push(Span::Math {
+                    src: chars[i..end].iter().collect(),
+                    display: false,
+                });
+                i = end;
+                continue;
+            }
+        }
+        buf.push(c);
+        i += 1;
+    }
+    if !buf.is_empty() {
+        out.push(Span::Text(buf));
+    }
+    out
+}
+
+fn bare_scripts<S: Style>(text: &str, style: &S) -> String {
+    if !has_bare_script(text) {
+        return text.to_string();
+    }
+    split_bare(text)
+        .into_iter()
+        .map(|s| match s {
+            Span::Text(t) => t,
+            Span::Math { src, .. } => render_math(&src, style),
+        })
+        .collect()
+}
+
 /// Render for display: math becomes Unicode.
 pub fn render(text: &str) -> String {
-    render_with(text, &Unicode)
+    render_with(text, &Unicode, true)
 }
 
 /// Render for comparing answers: math becomes plain text.
 pub fn render_plain(text: &str) -> String {
-    render_with(text, &Plain)
+    render_with(text, &Plain, false)
 }
 
 /// Convert `$…$` to Anki's `\(…\)` and `$$…$$` to `\[…\]`, which Anki renders itself.

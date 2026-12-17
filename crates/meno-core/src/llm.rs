@@ -18,6 +18,20 @@ pub enum LlmError {
     BadResponse(String),
 }
 
+impl LlmError {
+    /// The server was reached but did not answer in time.
+    pub fn is_timeout(&self) -> bool {
+        match self {
+            LlmError::Unreachable(d) => {
+                let d = d.to_lowercase();
+                d.contains("timed out") || d.contains("timeout")
+            }
+            LlmError::Http { status, .. } => matches!(status, 408 | 504),
+            LlmError::BadResponse(_) => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Role {
     System,

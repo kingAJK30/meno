@@ -7,14 +7,16 @@
 
 use std::sync::Arc;
 
-use super::settle::Generation;
+use super::settle::{Generation, Progress};
 use crate::config::{Config, LlmConfig};
+use crate::generate::Report;
 use crate::generate::{self, NoteGroup};
 use crate::grade::Verdict;
 use crate::llm::{Llm, LlmError, OpenAiClient};
 use crate::model::ItemDraft;
 use crate::store::{DeckId, ItemId, Store};
 use crate::study::SessionId;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Who a background reply is for. Every reply carries the `Ask` it was
 /// requested with, and is delivered only if its asker is still on screen.
@@ -62,6 +64,21 @@ pub enum JobResult {
         first_batch: Option<usize>,
     },
     Connection(Result<Vec<String>, String>),
+    /// The model filed a deck's questions under its categories: `(item, category)`.
+    Refiled {
+        deck: DeckId,
+        filed: Result<Vec<(ItemId, String)>, String>,
+    },
+    /// Categories the model found for the parts of a deck's notes that fit none.
+    Proposed {
+        deck: DeckId,
+        names: Result<Vec<String>, String>,
+    },
+    /// The model's proposal for merging a deck's narrow topics into broad categories.
+    Consolidated {
+        deck: DeckId,
+        plan: Result<Vec<(String, String)>, String>,
+    },
     /// A background job panicked (a malformed file a reader did not expect, say).
     /// Reported so the work counts as finished and the person is told, instead of
     /// a spinner that never stops. The text is for a log, not for the screen.
@@ -93,6 +110,8 @@ pub struct GenerateJob {
     pub replacing: Vec<ItemId>,
     /// How hard the new questions are and what kinds they are, from the deck.
     pub style: crate::config::Style,
+    /// What the categories are chosen or checked from.
+    pub plan: CategoryPlan,
 }
 
 /// A request for new questions for a deck.
@@ -105,10 +124,10 @@ pub struct Request {
 }
 
 /// How many chunks of notes one model call is written from.
-const CHUNKS_PER_GROUP: usize = 3;
+const CHUNKS_PER_GROUP: usize = 2;
 /// How many questions one group of notes is asked for, at most, so a long
 /// run is spread over several calls rather than packed into one.
-const QUESTIONS_PER_GROUP: usize = 6;
+const QUESTIONS_PER_GROUP: usize = 4;
 
 /// Ask the model, in the background, for new questions for a deck. A deck
 /// with notes has them written from the least-used parts of those notes.
@@ -141,7 +160,9 @@ pub fn request_generation(
     // Write about the topics the deck has, most of all the one known least.
     let mut cfg = cfg.clone();
     let topics = store.mastery(deck, chrono::Utc::now()).unwrap_or_default();
-    cfg.generation.concepts = topics.iter().map(|c| c.name.clone()).collect();
+    let counts = store.category_counts(deck).map_err(|e| e.to_string())?;
+    cfg.generation.concepts = counts.iter().map(|(n, _)| n.clone()).collect();
+    cfg.generation.concept_load = counts.iter().map(|(_, n)| *n).collect();
     cfg.generation.focus = topics
         .iter()
         .find(|c| c.mastery < 0.6)
@@ -159,6 +180,7 @@ pub fn request_generation(
             groups,
             replacing: Vec::new(),
             style: store.deck_style(deck).map_err(|e| e.to_string())?,
+            plan: category_plan(store, deck),
         },
     );
     Ok(())
@@ -222,10 +244,14 @@ pub fn request_regeneration(
     // The questions about to go are not kept to check the new ones against.
     let existing = Vec::new();
     let replacing = items.iter().map(|i| i.id).collect();
+    let mut cfg = cfg.clone();
+    // A rebuild starts the questions over; the categories stay.
+    cfg.generation.concepts = store.categories(deck).map_err(|e| e.to_string())?;
+    cfg.generation.concept_load = vec![0; cfg.generation.concepts.len()];
     let groups = note_groups(store, deck, plan.count).map_err(|e| e.to_string())?;
     jobs.generate(
         llm.clone(),
-        cfg,
+        &cfg,
         GenerateJob {
             deck,
             deck_name,
@@ -236,6 +262,7 @@ pub fn request_regeneration(
             groups,
             replacing,
             style: store.deck_style(deck).map_err(|e| e.to_string())?,
+            plan: category_plan(store, deck),
         },
     );
     Ok(plan)
@@ -275,6 +302,80 @@ pub fn batch_for_added_notes(store: &Store, cfg: &Config, deck: DeckId) -> Optio
     (n > 0).then_some(n)
 }
 
+/// What the model is shown to choose a deck's categories: excerpts spread over
+/// all of its notes, how many parts the notes have, and whether notes were
+/// added since the categories were last checked.
+#[derive(Debug, Clone, Default)]
+pub struct CategoryPlan {
+    pub sample: Vec<String>,
+    pub chunks: usize,
+    pub stale: bool,
+}
+
+/// How many excerpts of the notes the model is shown to choose categories from.
+const CATEGORY_SAMPLE: usize = 28;
+
+pub fn category_plan(store: &Store, deck: DeckId) -> CategoryPlan {
+    CategoryPlan {
+        sample: store
+            .spread_chunks(deck, CATEGORY_SAMPLE)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.text)
+            .collect(),
+        chunks: store.chunk_total(deck).unwrap_or(0),
+        stale: store.categories_stale(deck).unwrap_or(false),
+    }
+}
+
+/// A deck with no categories gets some proposed from the whole of its notes
+/// before its questions are written, so every question can go under one; a deck
+/// whose notes changed has its categories checked and extended. Returns the
+/// resulting list when it changed or was checked (empty when there was nothing
+/// to do or the model could not).
+fn propose_if_needed(
+    llm: &dyn Llm,
+    deck_name: &str,
+    plan: &CategoryPlan,
+    cfg: &mut crate::config::GenerationConfig,
+) -> Vec<String> {
+    if plan.sample.is_empty() {
+        return Vec::new();
+    }
+    if cfg.concepts.is_empty() {
+        return match crate::categories::propose_categories(
+            llm,
+            deck_name,
+            &plan.sample,
+            plan.chunks,
+        ) {
+            Ok(list) if list.len() >= 2 => {
+                cfg.concept_load = vec![0; list.len()];
+                cfg.concepts = list.clone();
+                list
+            }
+            _ => Vec::new(),
+        };
+    }
+    if !plan.stale {
+        return Vec::new();
+    }
+    match crate::categories::extend_categories(
+        llm,
+        deck_name,
+        &plan.sample,
+        plan.chunks,
+        &cfg.concepts,
+    ) {
+        Ok(new) => {
+            cfg.concepts.extend(new);
+            cfg.concept_load.resize(cfg.concepts.len(), 0);
+            cfg.concepts.clone()
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
 /// A model failure as the sentence the person reads.
 fn flat<T>(r: Result<T, LlmError>) -> Result<T, String> {
     r.map_err(|e| crate::friendly::llm_message(&e))
@@ -282,40 +383,42 @@ fn flat<T>(r: Result<T, LlmError>) -> Result<T, String> {
 
 pub struct Jobs {
     sink: Sink,
-    pending: usize,
+    pending: Arc<AtomicUsize>,
+}
+
+fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
 }
 
 impl Jobs {
     pub fn new(sink: impl Fn(JobResult) + Send + Sync + 'static) -> Self {
         Self {
             sink: Arc::new(sink),
-            pending: 0,
+            pending: Arc::default(),
         }
     }
 
     /// Jobs started whose reply has not been handled yet.
     pub fn pending(&self) -> usize {
-        self.pending
+        self.pending.load(Ordering::SeqCst)
     }
 
     /// Call once for every reply handled.
     pub fn handled(&mut self) {
-        self.pending = self.pending.saturating_sub(1);
+        if self.pending.load(Ordering::SeqCst) > 0 {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     fn spawn(&mut self, f: impl FnOnce() -> JobResult + Send + 'static) {
-        self.pending += 1;
+        self.pending.fetch_add(1, Ordering::SeqCst);
         let sink = self.sink.clone();
         std::thread::spawn(move || {
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
-                    let what = p
-                        .downcast_ref::<&str>()
-                        .map(|s| s.to_string())
-                        .or_else(|| p.downcast_ref::<String>().cloned())
-                        .unwrap_or_default();
-                    JobResult::Crashed(what)
-                });
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+                .unwrap_or_else(|p| JobResult::Crashed(panic_text(p)));
             sink(result);
         });
     }
@@ -331,9 +434,97 @@ impl Jobs {
             groups,
             replacing,
             style,
+            plan,
         } = job;
-        let gen_cfg = cfg.generation.with_style(&style);
+        let mut gen_cfg = cfg.generation.with_style(&style);
+        // Questions are reported group by group when nobody is waiting on the
+        // whole run and nothing is being replaced, so they appear as they are written.
+        if ask.is_none() && replacing.is_empty() {
+            let sink = self.sink.clone();
+            let pending = self.pending.clone();
+            pending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut proposed =
+                        propose_if_needed(llm.as_ref(), &deck_name, &plan, &mut gen_cfg);
+                    let mut written = 0;
+                    let deck_name_for = deck_name.clone();
+                    let sink_for = sink.clone();
+                    let pending_for = pending.clone();
+                    let made = flat(generate::generate_from_notes_with(
+                        llm.as_ref(),
+                        &deck_name,
+                        &existing,
+                        &misses,
+                        count,
+                        &groups,
+                        &gen_cfg,
+                        &mut |report, notes| {
+                            written += report.accepted.len();
+                            if report.accepted.is_empty() {
+                                return;
+                            }
+                            // Each group is a reply of its own, so it counts as a job.
+                            pending_for.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            sink_for(JobResult::Generated {
+                                done: Generation {
+                                    deck,
+                                    deck_name: deck_name_for.clone(),
+                                    report: Ok(Report {
+                                        accepted: report.accepted.clone(),
+                                        ..Report::default()
+                                    }),
+                                    notes: notes.to_vec(),
+                                    replacing: Vec::new(),
+                                    categories: std::mem::take(&mut proposed),
+                                    progress: Some(Progress {
+                                        written,
+                                        wanted: count,
+                                        failed_groups: 0,
+                                        last: false,
+                                    }),
+                                },
+                                ask: None,
+                            });
+                        },
+                    ));
+                    let (report, written, failed_groups) = match made {
+                        Ok(g) => (
+                            Ok(Report {
+                                accepted: Vec::new(),
+                                rejected: g.report.rejected,
+                                malformed: g.report.malformed,
+                            }),
+                            g.report.accepted.len(),
+                            g.failed_groups,
+                        ),
+                        Err(e) => (Err(e), 0, 0),
+                    };
+                    JobResult::Generated {
+                        done: Generation {
+                            deck,
+                            deck_name,
+                            report,
+                            notes: Vec::new(),
+                            replacing: Vec::new(),
+                            categories: Vec::new(),
+                            progress: Some(Progress {
+                                written,
+                                wanted: count,
+                                failed_groups,
+                                last: true,
+                            }),
+                        },
+                        ask: None,
+                    }
+                }))
+                .unwrap_or_else(|p| JobResult::Crashed(panic_text(p)));
+                sink(outcome);
+            });
+            return;
+        }
         self.spawn(move || {
+            let proposed = propose_if_needed(llm.as_ref(), &deck_name, &plan, &mut gen_cfg);
             let made = flat(generate::generate_from_notes(
                 llm.as_ref(),
                 &deck_name,
@@ -354,6 +545,8 @@ impl Jobs {
                     report,
                     notes,
                     replacing,
+                    categories: proposed,
+                    progress: None,
                 },
                 ask,
             }
@@ -373,6 +566,82 @@ impl Jobs {
             deck,
             batch: crate::ingest::extract_all(&sources, &kit.readers()),
             first_batch,
+        });
+    }
+
+    /// Ask the model to file questions `(id, text)` under the deck's categories.
+    pub fn refile(
+        &mut self,
+        llm: Arc<dyn Llm>,
+        deck: DeckId,
+        categories: Vec<String>,
+        questions: Vec<(ItemId, String)>,
+    ) {
+        self.spawn(move || {
+            let prompts: Vec<String> = questions.iter().map(|(_, q)| q.clone()).collect();
+            JobResult::Refiled {
+                deck,
+                filed: flat(crate::categories::refile(
+                    llm.as_ref(),
+                    &categories,
+                    &prompts,
+                ))
+                .map(|picks| {
+                    questions
+                        .iter()
+                        .zip(picks)
+                        .filter_map(|((id, _), p)| p.map(|i| (*id, categories[i].clone())))
+                        .collect()
+                }),
+            }
+        });
+    }
+
+    /// Ask the model for categories covering all of a deck's notes, beyond `existing`.
+    pub fn propose(
+        &mut self,
+        llm: Arc<dyn Llm>,
+        deck: DeckId,
+        deck_name: String,
+        plan: CategoryPlan,
+        existing: Vec<String>,
+    ) {
+        self.spawn(move || JobResult::Proposed {
+            deck,
+            names: flat(if existing.is_empty() {
+                crate::categories::propose_categories(
+                    llm.as_ref(),
+                    &deck_name,
+                    &plan.sample,
+                    plan.chunks,
+                )
+            } else {
+                crate::categories::extend_categories(
+                    llm.as_ref(),
+                    &deck_name,
+                    &plan.sample,
+                    plan.chunks,
+                    &existing,
+                )
+            }),
+        });
+    }
+
+    /// Ask the model how to merge a deck's `names` into a few broad categories.
+    pub fn consolidate(
+        &mut self,
+        llm: Arc<dyn Llm>,
+        deck: DeckId,
+        deck_name: String,
+        names: Vec<String>,
+    ) {
+        self.spawn(move || JobResult::Consolidated {
+            deck,
+            plan: flat(crate::categories::consolidate(
+                llm.as_ref(),
+                &deck_name,
+                &names,
+            )),
         });
     }
 
@@ -521,6 +790,7 @@ mod tests {
             let _ = tx.send(r);
         });
         let llm = Arc::new(FakeLlm::ok([
+            r#"["Cells","Energy"]"#,
             r#"[{"type":"short","question":"What makes ATP?","answers":["Mitochondria"]}]"#,
             r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#,
         ]));
@@ -538,7 +808,7 @@ mod tests {
         };
         assert_eq!(done.report.unwrap().accepted.len(), 1);
         assert_eq!(done.notes, vec![Some(note)]);
-        assert!(llm.seen.lock().unwrap()[0][1]
+        assert!(llm.seen.lock().unwrap()[1][1]
             .content
             .contains("Mitochondria make ATP."));
     }
@@ -599,6 +869,7 @@ mod tests {
             let _ = tx.send(r);
         });
         let llm = Arc::new(FakeLlm::ok([
+            r#"["Cells","Energy"]"#,
             r#"[{"type":"short","question":"What makes ATP?","answers":["Mitochondria"]}]"#,
             r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#,
         ]));
@@ -616,7 +887,7 @@ mod tests {
         assert!(ask.is_none());
         assert_eq!(store.items(deck).unwrap().len(), 3, "nothing deleted yet");
         // Nothing stays, so the new questions are not checked against the old.
-        let prompt = llm.seen.lock().unwrap()[0][1].content.clone();
+        let prompt = llm.seen.lock().unwrap()[1][1].content.clone();
         assert!(!prompt.contains("old one"), "{prompt}");
     }
 
@@ -735,6 +1006,7 @@ mod generate_now_tests {
                 &Style {
                     difficulty: vec![Difficulty::Hard],
                     types: vec![QuestionType::Cloze],
+                    ..Default::default()
                 },
             )
             .unwrap();

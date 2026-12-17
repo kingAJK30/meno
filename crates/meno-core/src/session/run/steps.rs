@@ -61,6 +61,7 @@ impl Run {
             followups: Vec::new(),
             second_look,
             why_for: None,
+            mastery: Vec::new(),
         });
         match mark {
             Mark::Judging => {
@@ -69,7 +70,10 @@ impl Run {
                 // waiting for the judge first doubles the wait.
                 self.explain_while_judging(env);
             }
-            Mark::Decided(_) => self.maybe_explain(env),
+            Mark::Decided(right) => {
+                self.refresh_mastery(right, env);
+                self.maybe_explain(env)
+            }
             Mark::Undecided => {}
         }
     }
@@ -104,7 +108,21 @@ impl Run {
             return;
         };
         fb.mark = Mark::Decided(right);
+        self.refresh_mastery(right, env);
         self.maybe_explain(env);
+    }
+
+    /// Work out how the marked answer moves the concepts, for the feedback screen.
+    fn refresh_mastery(&mut self, right: bool, env: &mut dyn RunEnv) {
+        let signals = self.signals(right);
+        let Phase::Active(Active {
+            item,
+            step: Step::Feedback(fb),
+        }) = &mut self.phase
+        else {
+            return;
+        };
+        fb.mastery = env.mastery_change(item.id, right, &signals);
     }
 
     /// Ask the model for the explanation of the shown answer as `right` or wrong,
@@ -146,6 +164,7 @@ impl Run {
             KeyCode::Char('n') => self.decide(false, env),
             KeyCode::Char('e') => return self.edit_current(),
             KeyCode::Char('u') => return self.mark_unclear(env),
+            KeyCode::Char('c') if fb.verdict().is_some() => return Signal::Critique,
             KeyCode::Char('f') if matches!(fb.explanation, Explanation::Ready(_)) => {
                 return Signal::Followup
             }
@@ -214,6 +233,34 @@ impl Run {
         }
         self.questions.exclude(id);
         env.notify("Question deleted".into(), false);
+        self.top_up(env);
+        self.present_next(env)
+    }
+
+    /// The learner critiqued this question ("no date questions"): the note
+    /// becomes a standing rule of the deck, the question is removed, and the
+    /// next one is shown (a replacement is written under the new rule).
+    pub fn critique(&mut self, text: &str, env: &mut dyn RunEnv) -> Signal {
+        let text = text.trim();
+        let Some((id, deck)) = self.item().map(|i| (i.id, i.deck_id)) else {
+            return Signal::Continue;
+        };
+        if text.is_empty() {
+            return Signal::Continue;
+        }
+        if let Err(e) = env.add_rule(deck, text) {
+            env.notify(e, true);
+            return Signal::Continue;
+        }
+        if let Err(e) = env.delete_item(id) {
+            env.notify(e, true);
+            return Signal::Continue;
+        }
+        self.questions.exclude(id);
+        env.notify(
+            "Noted: new questions will follow that rule, and this one is gone".into(),
+            false,
+        );
         self.top_up(env);
         self.present_next(env)
     }

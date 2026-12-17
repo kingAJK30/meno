@@ -284,6 +284,12 @@ static ALL: LazyLock<Vec<Setting>> = LazyLock::new(|| {
                 |c| c.generation.first_batch,
                 |c, v| c.generation.first_batch = v,
             ),
+            text(
+                "Export folder",
+                "where exports are offered to be saved; empty means your Downloads folder",
+                |c| &c.study.export_dir,
+                |c, v| c.study.export_dir = v,
+            ),
             seconds(
                 "Endless auto-advance (seconds)",
                 "pause before a correct answer moves on; 0 waits for Enter",

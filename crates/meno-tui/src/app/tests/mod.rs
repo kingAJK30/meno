@@ -1,5 +1,6 @@
 //! Scenario tests: drive the whole app with key presses, like a person would.
 
+mod categories;
 mod endless;
 mod flows;
 mod library;
