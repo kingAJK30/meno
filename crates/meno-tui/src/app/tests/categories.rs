@@ -108,7 +108,7 @@ fn the_model_can_propose_merging_narrow_topics_and_nothing_changes_until_yes() {
 #[test]
 fn a_deck_with_many_narrow_topics_suggests_merging_them() {
     let mut src = String::from("# Deck: Wide\n");
-    for i in 0..12 {
+    for i in 0..20 {
         src.push_str(&format!("\nQ: q{i}?\nA: a\nTags: concept:Topic {i}\n"));
     }
     let mut t = TestApp::new(&src, quiet(), vec![]);

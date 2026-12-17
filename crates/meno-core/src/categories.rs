@@ -14,9 +14,11 @@ use crate::model::ItemDraft;
 use crate::store::{DeckId, Result, Store};
 
 /// The most categories a deck is asked to have.
-pub const MAX_CATEGORIES: usize = 12;
+/// The fewest categories a deck is asked to have.
+pub const MIN_CATEGORIES: usize = 10;
+pub const MAX_CATEGORIES: usize = 15;
 /// A deck with more concepts than this is offered a merge into broader ones.
-pub const TOO_MANY: usize = 10;
+pub const TOO_MANY: usize = 18;
 
 impl Store {
     /// The deck's categories, in the order they were made. Without a saved list,
@@ -319,12 +321,8 @@ pub fn file_under(draft: &mut ItemDraft, list: &[String], load: &[usize]) {
 
 /// How many categories a deck of this size is asked to have: a long document
 /// (a course description, a textbook) has more to cover than a page of notes.
-pub fn range_for(chunks: usize) -> (usize, usize) {
-    match chunks {
-        0..=19 => (4, 8),
-        20..=79 => (6, 10),
-        _ => (8, MAX_CATEGORIES),
-    }
+pub fn range_for(_chunks: usize) -> (usize, usize) {
+    (MIN_CATEGORIES, MAX_CATEGORIES)
 }
 
 fn excerpts(sample: &[String]) -> String {
@@ -406,7 +404,7 @@ pub fn consolidate(
     let msgs = [
         Message::system(format!(
             "You merge narrow study topics into broad categories. Reply with ONLY a JSON object whose keys are {} to {} broad category names (one to three words each) and whose values are arrays of the topic names that belong to it. Every topic goes under exactly one category; copy topic names exactly.",
-            4, MAX_CATEGORIES
+            MIN_CATEGORIES, MAX_CATEGORIES
         )),
         Message::user(format!("Deck: {deck_name}\n\nTopics:\n- {}", names.join("\n- "))),
     ];
@@ -609,10 +607,9 @@ mod coverage_tests {
     use crate::llm::FakeLlm;
 
     #[test]
-    fn a_long_document_is_given_more_room_for_categories() {
-        assert_eq!(range_for(5), (4, 8));
-        assert_eq!(range_for(40), (6, 10));
-        assert_eq!(range_for(500), (8, MAX_CATEGORIES));
+    fn every_deck_is_asked_for_ten_to_fifteen_categories() {
+        assert_eq!(range_for(5), (10, 15));
+        assert_eq!(range_for(500), (10, 15));
     }
 
     #[test]
@@ -622,7 +619,7 @@ mod coverage_tests {
         propose_categories(&llm, "Big", &sample, 300).unwrap();
         let seen = llm.seen.lock().unwrap();
         assert!(
-            seen[0][0].content.contains("8 to 12"),
+            seen[0][0].content.contains("10 to 15"),
             "{}",
             seen[0][0].content
         );
