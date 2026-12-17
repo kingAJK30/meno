@@ -49,6 +49,7 @@ impl App {
             }
             JobResult::Connection(result) => self.on_connection(result),
             JobResult::Consolidated { deck, plan } => self.on_consolidated(deck, plan),
+            JobResult::Proposed { deck, names } => self.on_proposed(deck, names),
             JobResult::Crashed(_) => self.set_error(
                 "Something went wrong in the background, so that work was dropped. What you had is unchanged; try again.",
             ),

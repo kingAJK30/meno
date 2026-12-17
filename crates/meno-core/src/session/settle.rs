@@ -97,6 +97,7 @@ pub fn settle(store: &mut Store, done: Generation, live: bool) -> Settled {
     }
     if !categories.is_empty() {
         let _ = store.add_categories(deck, &categories);
+        let _ = store.set_categories_stale(deck, false);
     }
     let (added, save_failed) = insert(store, deck, &report.accepted, &notes);
     if live {

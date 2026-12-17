@@ -59,7 +59,7 @@ Shows the questions that are due, then new ones (default 10 per deck per session
 |---|---|
 | Library | `Enter` study (Endless) · `o` open the deck · `N` new deck (from notes, or from a deck file) · `F` flashcards for every deck · `S` stats · `s` settings · `D` delete deck · `?` help · `q` quit |
 | Deck | `n` study · `m` question style (how hard, which kinds, and the rules from critiques; `x` removes a rule) · `a` add notes · `f` flashcards · `g` write questions (add more, or replace them all) · `t` new questions on or off for this deck · `e` export (a backup, a copy to share, or for Anki; a folder browser opens first) · `Tab` switch between the left half and the notes · `D` delete deck · `?` help · `Esc` back |
-| Deck, categories | `c` new category · `r` or `Enter` rename (a name that exists merges the two) · `d` delete (and say where its questions go) · `T` let the model group many narrow topics into a few broad ones · `l` the list of every question |
+| Deck, categories | `c` new category · `r` or `Enter` rename (a name that exists merges the two) · `d` delete (and say where its questions go) · `T` let the model group many narrow topics into a few broad ones · `P` find categories for everything in your notes (adds the missing ones) · `l` the list of every question |
 | Deck, questions | `Enter` edit the selected question · `+` add a question (in the editor `Ctrl-S` saves, `Esc` cancels; same format as a deck file) · `d` delete a question · `Esc` back to the categories |
 | Deck, notes | `d` delete the note (its questions are kept) |
 | Flashcards | `Space` reveal · `1` Again · `2` Hard · `3` Good · `4` Easy · `e` edit · `d` delete (press twice) · `?` help |

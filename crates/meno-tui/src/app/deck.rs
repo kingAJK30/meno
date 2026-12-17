@@ -82,6 +82,7 @@ enum Act {
     DeleteCategory,
     AddCategory,
     Tidy,
+    Propose,
     ShowQuestions,
 }
 
@@ -107,6 +108,12 @@ const CATEGORIES: &[Binding<Act>] = &[
         "",
         "merge into broad categories",
         Act::Tidy
+    ),
+    bind!(
+        [KeyCode::Char('P')],
+        "",
+        "find categories for all the notes",
+        Act::Propose
     ),
     bind!([KeyCode::Char('l')], "l", "questions", Act::ShowQuestions),
     bind!([KeyCode::Tab], "", "notes", Act::SwitchPane),
@@ -419,6 +426,7 @@ impl App {
                 }
             }
             Act::Tidy => self.tidy_categories(deck_id, &name),
+            Act::Propose => self.propose_categories(deck_id, &name),
             Act::Down | Act::Up => {}
         }
     }
@@ -674,5 +682,43 @@ impl App {
             }
             Err(e) => self.set_error(e.to_string()),
         }
+    }
+}
+
+impl App {
+    /// `P`: ask the model for categories that cover all of the deck's notes,
+    /// beyond the ones it has.
+    fn propose_categories(&mut self, deck: DeckId, name: &str) {
+        let plan = meno_core::session::jobs::category_plan(&self.store, deck);
+        if plan.sample.is_empty() {
+            return self.set_error("This deck has no notes to find categories in. Add some with a");
+        }
+        let existing = self.store.categories(deck).unwrap_or_default();
+        self.jobs.propose(
+            self.derived.llm.clone(),
+            deck,
+            name.to_string(),
+            plan,
+            existing,
+        );
+        self.set_status("Reading across all your notes to find categories…");
+    }
+
+    pub(super) fn on_proposed(&mut self, deck: DeckId, names: Result<Vec<String>, String>) {
+        let names = match names {
+            Ok(n) => n,
+            Err(e) => return self.set_error(e),
+        };
+        let added = match self.store.add_categories(deck, &names) {
+            Ok(n) => n,
+            Err(e) => return self.set_error(e.to_string()),
+        };
+        let _ = self.store.set_categories_stale(deck, false);
+        self.refresh_current();
+        self.set_status(if added == 0 {
+            "The categories already cover your notes".to_string()
+        } else {
+            format!("Added {added} categories: {}", names.join(", "))
+        });
     }
 }

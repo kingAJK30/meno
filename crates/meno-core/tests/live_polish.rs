@@ -80,6 +80,7 @@ fn first_batch_speed_categories_and_variety() {
             .iter()
             .filter_map(|g| g.chunks.first().cloned())
             .collect::<Vec<_>>(),
+        NOTES.len(),
     )
     .unwrap();
     println!("categories ({} s): {cats:?}", t.elapsed().as_secs_f32());
@@ -338,4 +339,68 @@ fn judge_against_labelled_answers() {
     }
     println!("judge: {right} of {}", cases.len());
     assert!(right >= 14, "{right} of {}", cases.len());
+}
+
+/// A long course description: nine periods, many parts each. The categories
+/// must reach every period, not only the first few.
+#[test]
+#[ignore]
+fn categories_cover_a_long_document_from_end_to_end() {
+    use meno_core::store::Store;
+    let periods = [
+        ("Period 1 (to 1491)", "Native American societies, the Pueblo, the Iroquois, trade networks and the Columbian Exchange"),
+        ("Period 2 (1491-1607)", "Spanish conquest, the encomienda system, French and Dutch colonies, Jamestown"),
+        ("Period 3 (1607-1754)", "colonial regions, indentured servitude, slavery's growth, the Great Awakening, mercantilism"),
+        ("Period 4 (1754-1800)", "the Seven Years' War, the Revolution, the Articles of Confederation, the Constitution, Federalists"),
+        ("Period 5 (1800-1848)", "the market revolution, Jacksonian democracy, the Second Great Awakening, reform movements, Indian removal"),
+        ("Period 6 (1844-1877)", "Manifest Destiny, sectionalism, the Civil War, Reconstruction and the Fourteenth Amendment"),
+        ("Period 7 (1865-1898)", "the Gilded Age, industrialization, immigration, the Populists, labour unions, segregation"),
+        ("Period 8 (1890-1945)", "Progressivism, World War I, the 1920s, the Great Depression, the New Deal, World War II"),
+        ("Period 9 (1945-present)", "the Cold War, civil rights, the Vietnam War, the Reagan era, globalization and technology"),
+    ];
+    let mut chunks = Vec::new();
+    for (name, topics) in periods {
+        for part in 0..14 {
+            chunks.push(format!(
+                "{name}, part {}. Key concepts: {topics}. Students should be able to explain causes and effects, compare developments, and use evidence from the period.",
+                part + 1
+            ));
+        }
+    }
+    let mut store = Store::open_in_memory().unwrap();
+    let deck = store.import_deck(&Default::default()).unwrap();
+    store.add_note(deck, "ced.pdf", "x", &chunks).unwrap();
+    let plan = meno_core::session::jobs::category_plan(&store, deck);
+    println!("{} excerpts of {} parts", plan.sample.len(), plan.chunks);
+    let llm = client(300);
+    let t = Instant::now();
+    let cats = propose_categories(&llm, "APUSH", &plan.sample, plan.chunks).unwrap();
+    println!("categories ({:.1} s): {cats:#?}", t.elapsed().as_secs_f32());
+    assert!(cats.len() >= 6, "{cats:?}");
+    // Each period's topics should be reachable from some category name.
+    let words = [
+        "colon",
+        "revolution",
+        "constitution",
+        "civil",
+        "reconstruction",
+        "gilded",
+        "industr",
+        "progress",
+        "war",
+        "depression",
+        "cold",
+        "rights",
+    ];
+    let joined = cats.join(" ").to_lowercase();
+    let hit: Vec<&&str> = words.iter().filter(|w| joined.contains(**w)).collect();
+    println!("period words reached: {hit:?}");
+    // The first batch is spread over the document too.
+    let first = store.sample_chunks(deck, 10).unwrap();
+    let periods_hit: std::collections::BTreeSet<&str> = first
+        .iter()
+        .filter_map(|c| c.text.split(',').next())
+        .collect();
+    println!("first batch reaches {} of 9 periods", periods_hit.len());
+    assert!(periods_hit.len() >= 6);
 }

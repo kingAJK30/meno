@@ -64,6 +64,11 @@ pub enum JobResult {
         first_batch: Option<usize>,
     },
     Connection(Result<Vec<String>, String>),
+    /// Categories the model found for the parts of a deck's notes that fit none.
+    Proposed {
+        deck: DeckId,
+        names: Result<Vec<String>, String>,
+    },
     /// The model's proposal for merging a deck's narrow topics into broad categories.
     Consolidated {
         deck: DeckId,
@@ -100,6 +105,8 @@ pub struct GenerateJob {
     pub replacing: Vec<ItemId>,
     /// How hard the new questions are and what kinds they are, from the deck.
     pub style: crate::config::Style,
+    /// What the categories are chosen or checked from.
+    pub plan: CategoryPlan,
 }
 
 /// A request for new questions for a deck.
@@ -168,6 +175,7 @@ pub fn request_generation(
             groups,
             replacing: Vec::new(),
             style: store.deck_style(deck).map_err(|e| e.to_string())?,
+            plan: category_plan(store, deck),
         },
     );
     Ok(())
@@ -249,6 +257,7 @@ pub fn request_regeneration(
             groups,
             replacing,
             style: store.deck_style(deck).map_err(|e| e.to_string())?,
+            plan: category_plan(store, deck),
         },
     );
     Ok(plan)
@@ -288,30 +297,77 @@ pub fn batch_for_added_notes(store: &Store, cfg: &Config, deck: DeckId) -> Optio
     (n > 0).then_some(n)
 }
 
-/// A deck with no categories yet gets some proposed from a sample of its notes
-/// before its questions are written, so every question can go under one. Returns
-/// the new list (empty when there was nothing to do or the model could not).
+/// What the model is shown to choose a deck's categories: excerpts spread over
+/// all of its notes, how many parts the notes have, and whether notes were
+/// added since the categories were last checked.
+#[derive(Debug, Clone, Default)]
+pub struct CategoryPlan {
+    pub sample: Vec<String>,
+    pub chunks: usize,
+    pub stale: bool,
+}
+
+/// How many excerpts of the notes the model is shown to choose categories from.
+const CATEGORY_SAMPLE: usize = 28;
+
+pub fn category_plan(store: &Store, deck: DeckId) -> CategoryPlan {
+    CategoryPlan {
+        sample: store
+            .spread_chunks(deck, CATEGORY_SAMPLE)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.text)
+            .collect(),
+        chunks: store.chunk_total(deck).unwrap_or(0),
+        stale: store.categories_stale(deck).unwrap_or(false),
+    }
+}
+
+/// A deck with no categories gets some proposed from the whole of its notes
+/// before its questions are written, so every question can go under one; a deck
+/// whose notes changed has its categories checked and extended. Returns the
+/// resulting list when it changed or was checked (empty when there was nothing
+/// to do or the model could not).
 fn propose_if_needed(
     llm: &dyn Llm,
     deck_name: &str,
-    groups: &[NoteGroup],
+    plan: &CategoryPlan,
     cfg: &mut crate::config::GenerationConfig,
 ) -> Vec<String> {
-    if !cfg.concepts.is_empty() || groups.is_empty() {
+    if plan.sample.is_empty() {
         return Vec::new();
     }
-    let sample: Vec<String> = groups
-        .iter()
-        .filter_map(|g| g.chunks.first().cloned())
-        .take(8)
-        .collect();
-    match crate::categories::propose_categories(llm, deck_name, &sample) {
-        Ok(list) if list.len() >= 2 => {
-            cfg.concepts = list.clone();
-            cfg.concept_load = vec![0; list.len()];
-            list
+    if cfg.concepts.is_empty() {
+        return match crate::categories::propose_categories(
+            llm,
+            deck_name,
+            &plan.sample,
+            plan.chunks,
+        ) {
+            Ok(list) if list.len() >= 2 => {
+                cfg.concept_load = vec![0; list.len()];
+                cfg.concepts = list.clone();
+                list
+            }
+            _ => Vec::new(),
+        };
+    }
+    if !plan.stale {
+        return Vec::new();
+    }
+    match crate::categories::extend_categories(
+        llm,
+        deck_name,
+        &plan.sample,
+        plan.chunks,
+        &cfg.concepts,
+    ) {
+        Ok(new) => {
+            cfg.concepts.extend(new);
+            cfg.concept_load.resize(cfg.concepts.len(), 0);
+            cfg.concepts.clone()
         }
-        _ => Vec::new(),
+        Err(_) => Vec::new(),
     }
 }
 
@@ -373,6 +429,7 @@ impl Jobs {
             groups,
             replacing,
             style,
+            plan,
         } = job;
         let mut gen_cfg = cfg.generation.with_style(&style);
         // Questions are reported group by group when nobody is waiting on the
@@ -384,7 +441,7 @@ impl Jobs {
             std::thread::spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut proposed =
-                        propose_if_needed(llm.as_ref(), &deck_name, &groups, &mut gen_cfg);
+                        propose_if_needed(llm.as_ref(), &deck_name, &plan, &mut gen_cfg);
                     let mut written = 0;
                     let deck_name_for = deck_name.clone();
                     let sink_for = sink.clone();
@@ -462,7 +519,7 @@ impl Jobs {
             return;
         }
         self.spawn(move || {
-            let proposed = propose_if_needed(llm.as_ref(), &deck_name, &groups, &mut gen_cfg);
+            let proposed = propose_if_needed(llm.as_ref(), &deck_name, &plan, &mut gen_cfg);
             let made = flat(generate::generate_from_notes(
                 llm.as_ref(),
                 &deck_name,
@@ -504,6 +561,36 @@ impl Jobs {
             deck,
             batch: crate::ingest::extract_all(&sources, &kit.readers()),
             first_batch,
+        });
+    }
+
+    /// Ask the model for categories covering all of a deck's notes, beyond `existing`.
+    pub fn propose(
+        &mut self,
+        llm: Arc<dyn Llm>,
+        deck: DeckId,
+        deck_name: String,
+        plan: CategoryPlan,
+        existing: Vec<String>,
+    ) {
+        self.spawn(move || JobResult::Proposed {
+            deck,
+            names: flat(if existing.is_empty() {
+                crate::categories::propose_categories(
+                    llm.as_ref(),
+                    &deck_name,
+                    &plan.sample,
+                    plan.chunks,
+                )
+            } else {
+                crate::categories::extend_categories(
+                    llm.as_ref(),
+                    &deck_name,
+                    &plan.sample,
+                    plan.chunks,
+                    &existing,
+                )
+            }),
         });
     }
 

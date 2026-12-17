@@ -37,6 +37,7 @@ const HELP_CATEGORIES: &str = "Deck
   Categories (this list)
     c       new category        r  rename it (a name that exists merges them)
     d       delete it           T  let the model group them into broad ones
+    P       find categories for everything in your notes (adds the missing ones)
     l       every question      Tab  notes      Esc  back
 
 Press any key to close.";

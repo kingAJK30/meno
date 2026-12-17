@@ -162,6 +162,8 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (deck_id, name)
     );
     ALTER TABLE decks ADD COLUMN avoid TEXT NOT NULL DEFAULT '[]';",
+    // Notes were added after the categories were chosen: check that they still cover everything.
+    "ALTER TABLE decks ADD COLUMN categories_stale INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub struct Store {

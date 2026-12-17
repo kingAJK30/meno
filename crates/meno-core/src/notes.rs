@@ -32,6 +32,18 @@ pub struct Chunk {
     pub text: String,
 }
 
+/// `k` of `ids`, evenly spaced over the whole list from a random start; all of
+/// them when there are no more than `k`.
+fn evenly(ids: &[i64], k: usize) -> Vec<i64> {
+    if ids.len() <= k {
+        return ids.to_vec();
+    }
+    let r = fastrand::f64();
+    (0..k)
+        .map(|i| ids[((i as f64 + r) * ids.len() as f64 / k as f64) as usize])
+        .collect()
+}
+
 impl Store {
     /// Add a note to a deck. A note with the same filename already in the deck
     /// is replaced, along with its chunks; items written from the old copy
@@ -59,6 +71,11 @@ impl Store {
                 params![id, pos as i64, c],
             )?;
         }
+        // A deck that already has categories must check that they cover the new notes.
+        tx.execute(
+            "UPDATE decks SET categories_stale = 1 WHERE id = ?1 AND (EXISTS(SELECT 1 FROM categories WHERE deck_id = ?1) OR EXISTS(SELECT 1 FROM items WHERE deck_id = ?1 AND tags LIKE '%concept:%'))",
+            params![deck],
+        )?;
         tx.commit()?;
         Ok(id)
     }
@@ -89,30 +106,76 @@ impl Store {
         Ok(())
     }
 
-    /// Up to `n` chunks of the deck's notes, least used first (ties broken at
-    /// random), each counted as used once more.
+    /// Up to `n` chunks of the deck's notes, least used first, each counted as
+    /// used once more. Within a level of use the chunks are spread evenly over
+    /// the whole of the notes (from a random starting point), so a long document
+    /// is covered from end to end and not a corner of it.
     pub fn sample_chunks(&self, deck: DeckId, n: usize) -> Result<Vec<Chunk>> {
-        let mut stmt = self.conn().prepare(
-            "SELECT c.id, c.note_id, c.text FROM chunks c
-             JOIN notes n ON n.id = c.note_id
-             WHERE n.deck_id = ?1 ORDER BY c.used, RANDOM() LIMIT ?2",
-        )?;
-        let rows: Vec<(i64, Chunk)> = stmt
-            .query_map(params![deck, n as i64], |r| {
-                Ok((
-                    r.get(0)?,
-                    Chunk {
-                        note_id: r.get(1)?,
-                        text: r.get(2)?,
-                    },
-                ))
-            })?
-            .collect::<std::result::Result<_, _>>()?;
-        for (id, _) in &rows {
+        let mut levels: std::collections::BTreeMap<i64, Vec<i64>> = Default::default();
+        {
+            let mut stmt = self.conn().prepare(
+                "SELECT c.id, c.used FROM chunks c JOIN notes n ON n.id = c.note_id
+                 WHERE n.deck_id = ?1 ORDER BY n.id, c.position",
+            )?;
+            let rows =
+                stmt.query_map([deck], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (id, used) = row?;
+                levels.entry(used).or_default().push(id);
+            }
+        }
+        let mut picked: Vec<i64> = Vec::new();
+        for ids in levels.values() {
+            if picked.len() >= n {
+                break;
+            }
+            picked.extend(evenly(ids, n - picked.len()));
+        }
+        let chunks = self.chunks_by_id(&picked)?;
+        for id in &picked {
             self.conn()
                 .execute("UPDATE chunks SET used = used + 1 WHERE id = ?1", [id])?;
         }
-        Ok(rows.into_iter().map(|(_, c)| c).collect())
+        Ok(chunks)
+    }
+
+    /// Up to `n` chunks spread evenly over all of the deck's notes, in reading
+    /// order, without counting them as used: a sample to see what the notes cover.
+    pub fn spread_chunks(&self, deck: DeckId, n: usize) -> Result<Vec<Chunk>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT c.id FROM chunks c JOIN notes n ON n.id = c.note_id
+             WHERE n.deck_id = ?1 ORDER BY n.id, c.position",
+        )?;
+        let ids: Vec<i64> = stmt
+            .query_map([deck], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        self.chunks_by_id(&evenly(&ids, n))
+    }
+
+    /// How many chunks the deck's notes have.
+    pub fn chunk_total(&self, deck: DeckId) -> Result<usize> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM chunks c JOIN notes n ON n.id = c.note_id WHERE n.deck_id = ?1",
+            [deck],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
+    }
+
+    fn chunks_by_id(&self, ids: &[i64]) -> Result<Vec<Chunk>> {
+        let mut out = Vec::new();
+        for id in ids {
+            out.push(self.conn().query_row(
+                "SELECT note_id, text FROM chunks WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok(Chunk {
+                        note_id: r.get(0)?,
+                        text: r.get(1)?,
+                    })
+                },
+            )?);
+        }
+        Ok(out)
     }
 
     /// The deck a note belongs to.
@@ -395,5 +458,32 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+    }
+}
+
+#[cfg(test)]
+mod spread_tests {
+    use super::*;
+
+    #[test]
+    fn a_sample_covers_the_whole_of_a_long_note_and_a_spread_does_not_count_as_use() {
+        let mut s = Store::open_in_memory().unwrap();
+        let d = s.import_deck(&Default::default()).unwrap();
+        let chunks: Vec<String> = (0..100).map(|i| format!("part {i}")).collect();
+        s.add_note(d, "big.md", "x", &chunks).unwrap();
+        assert_eq!(s.chunk_total(d).unwrap(), 100);
+        let n = |c: &Chunk| c.text.trim_start_matches("part ").parse::<usize>().unwrap();
+        let spread: Vec<usize> = s.spread_chunks(d, 10).unwrap().iter().map(n).collect();
+        assert_eq!(spread.len(), 10);
+        assert!(spread[0] < 10 && spread[9] >= 90, "{spread:?}");
+        assert!(spread.windows(2).all(|w| w[1] - w[0] >= 8), "{spread:?}");
+        // The first batch is spread over the document too, and counts as use.
+        let first: Vec<usize> = s.sample_chunks(d, 10).unwrap().iter().map(n).collect();
+        assert!(first[0] < 10 && first[9] >= 90, "{first:?}");
+        let second: Vec<usize> = s.sample_chunks(d, 10).unwrap().iter().map(n).collect();
+        assert!(
+            second.iter().all(|c| !first.contains(c)),
+            "{first:?} {second:?}"
+        );
     }
 }

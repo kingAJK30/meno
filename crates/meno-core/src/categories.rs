@@ -14,7 +14,7 @@ use crate::model::ItemDraft;
 use crate::store::{DeckId, Result, Store};
 
 /// The most categories a deck is asked to have.
-pub const MAX_CATEGORIES: usize = 8;
+pub const MAX_CATEGORIES: usize = 12;
 /// A deck with more concepts than this is offered a merge into broader ones.
 pub const TOO_MANY: usize = 10;
 
@@ -42,6 +42,27 @@ impl Store {
         }
         counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         Ok(counts.into_iter().map(|(n, _)| n).collect())
+    }
+
+    /// Whether notes were added since the categories were last checked against them.
+    pub fn categories_stale(&self, deck: DeckId) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT categories_stale FROM decks WHERE id = ?1",
+                [deck],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n != 0)
+            .unwrap_or(false))
+    }
+
+    pub fn set_categories_stale(&self, deck: DeckId, stale: bool) -> Result<()> {
+        self.conn().execute(
+            "UPDATE decks SET categories_stale = ?1 WHERE id = ?2",
+            params![i64::from(stale), deck],
+        )?;
+        Ok(())
     }
 
     /// Whether the deck has a saved list (as opposed to the one read off its questions).
@@ -296,27 +317,83 @@ pub fn file_under(draft: &mut ItemDraft, list: &[String], load: &[usize]) {
     }
 }
 
-/// Ask the model for a few broad categories for a deck, from a sample of its
-/// notes (or its questions when there are none).
+/// How many categories a deck of this size is asked to have: a long document
+/// (a course description, a textbook) has more to cover than a page of notes.
+pub fn range_for(chunks: usize) -> (usize, usize) {
+    match chunks {
+        0..=19 => (4, 8),
+        20..=79 => (6, 10),
+        _ => (8, MAX_CATEGORIES),
+    }
+}
+
+fn excerpts(sample: &[String]) -> String {
+    sample
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            format!(
+                "[{}] {}",
+                i + 1,
+                s.chars().take(450).collect::<String>().replace('\n', " ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Ask the model for broad categories that together cover everything in a
+/// deck's notes. `sample` is spread over the whole of them, from start to end,
+/// and `chunks` is how many pieces the notes have in all.
 pub fn propose_categories(
     llm: &dyn Llm,
     deck_name: &str,
     sample: &[String],
+    chunks: usize,
 ) -> std::result::Result<Vec<String>, LlmError> {
-    let body: String = sample
-        .iter()
-        .map(|s| s.chars().take(700).collect::<String>())
-        .collect::<Vec<_>>()
-        .join("\n---\n");
+    let (lo, hi) = range_for(chunks);
     let msgs = [
         Message::system(format!(
-            "You sort a study deck into broad categories. Reply with ONLY a JSON array of {} to {} category names, one to three words each, broad enough that each covers many questions (for example [\"Cell structure\",\"Metabolism\",\"Genetics\"]). No overlap between categories, no catch-all such as \"Other\".",
-            4, MAX_CATEGORIES
+            "You sort a study deck into broad categories. Reply with ONLY a JSON array of {lo} to {hi} category names, one to four words each. Together they must cover EVERYTHING in the material: the excerpts are spread from the start to the end of it, so every excerpt must fit one category, and none may be left out. Make them broad (each covers many questions) and not overlapping, in the order the material covers them, with no catch-all such as \"Other\". For example [\"Cell structure\",\"Metabolism\",\"Genetics\"]."
         )),
-        Message::user(format!("Deck: {deck_name}\n\nSample of what it covers:\n{body}")),
+        Message::user(format!(
+            "Deck: {deck_name}\n\nThe material has {chunks} parts. Excerpts, in order, spread over all of it:\n{}",
+            excerpts(sample)
+        )),
     ];
     let reply = llm.complete(&msgs)?;
-    Ok(parse_names(&reply))
+    let mut names = parse_names(&reply);
+    names.truncate(hi);
+    Ok(names)
+}
+
+/// Ask for categories to add, because notes were added that the existing
+/// ones may not cover. Returns only names that are new.
+pub fn extend_categories(
+    llm: &dyn Llm,
+    deck_name: &str,
+    sample: &[String],
+    chunks: usize,
+    existing: &[String],
+) -> std::result::Result<Vec<String>, LlmError> {
+    let (_, hi) = range_for(chunks);
+    let room = hi.saturating_sub(existing.len()).max(2);
+    let msgs = [
+        Message::system(format!(
+            "A study deck has these categories: {}. Some excerpts of its material may fit none of them. Reply with ONLY a JSON array of up to {room} NEW broad category names (one to four words each) for the parts that fit none; use an empty array [] when every excerpt fits an existing category. Never repeat an existing category.",
+            existing.join(", ")
+        )),
+        Message::user(format!(
+            "Deck: {deck_name}\n\nThe material has {chunks} parts. Excerpts, in order, spread over all of it:\n{}",
+            excerpts(sample)
+        )),
+    ];
+    let reply = llm.complete(&msgs)?;
+    Ok(parse_names(&reply)
+        .into_iter()
+        .filter(|n| !existing.iter().any(|e| e.eq_ignore_ascii_case(n)))
+        .take(room)
+        .collect())
 }
 
 /// Ask the model to group many narrow topics into a few broad categories.
@@ -520,8 +597,59 @@ mod tests {
         );
         let llm = FakeLlm::ok([r#"["A","B"]"#]);
         assert_eq!(
-            propose_categories(&llm, "D", &["x".into()]).unwrap(),
+            propose_categories(&llm, "D", &["x".into()], 3).unwrap(),
             ["A", "B"]
         );
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use crate::llm::FakeLlm;
+
+    #[test]
+    fn a_long_document_is_given_more_room_for_categories() {
+        assert_eq!(range_for(5), (4, 8));
+        assert_eq!(range_for(40), (6, 10));
+        assert_eq!(range_for(500), (8, MAX_CATEGORIES));
+    }
+
+    #[test]
+    fn the_model_is_asked_to_cover_everything_and_shown_the_whole_span() {
+        let llm = FakeLlm::ok([r#"["A","B"]"#]);
+        let sample = vec!["start".to_string(), "middle".to_string(), "end".to_string()];
+        propose_categories(&llm, "Big", &sample, 300).unwrap();
+        let seen = llm.seen.lock().unwrap();
+        assert!(
+            seen[0][0].content.contains("8 to 12"),
+            "{}",
+            seen[0][0].content
+        );
+        assert!(seen[0][0].content.contains("EVERYTHING"));
+        let user = &seen[0][1].content;
+        assert!(user.contains("300 parts") && user.contains("start") && user.contains("end"));
+    }
+
+    #[test]
+    fn extending_returns_only_new_names_and_adding_notes_marks_the_deck_stale() {
+        let llm = FakeLlm::ok([r#"["Cells","Genetics"]"#]);
+        let existing = vec!["Cells".to_string()];
+        let new = extend_categories(&llm, "D", &["x".into()], 10, &existing).unwrap();
+        assert_eq!(new, ["Genetics"]);
+
+        let mut s = Store::open_in_memory().unwrap();
+        let d = s.import_deck(&Default::default()).unwrap();
+        s.add_note(d, "a.md", "x", &["one".into()]).unwrap();
+        assert!(
+            !s.categories_stale(d).unwrap(),
+            "no categories yet, nothing to check"
+        );
+        s.add_categories(d, &["Cells".into(), "Genes".into()])
+            .unwrap();
+        s.add_note(d, "b.md", "y", &["two".into()]).unwrap();
+        assert!(s.categories_stale(d).unwrap());
+        s.set_categories_stale(d, false).unwrap();
+        assert!(!s.categories_stale(d).unwrap());
     }
 }
