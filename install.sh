@@ -150,7 +150,7 @@ if [ -z "$version" ]; then
   fi
   if [ -z "$version" ]; then
     if [ "$pre" = 0 ]; then
-      fail "I couldn't find a stable release yet. If Meno is still in its release-candidate stage, run again with --pre (or --version v0.9.0-rc.3)."
+      fail "I couldn't find a stable release yet. If Meno is still in its release-candidate stage, run again with --pre."
     fi
     fail "I couldn't find a release to install. Is $REPO reachable from here?"
   fi

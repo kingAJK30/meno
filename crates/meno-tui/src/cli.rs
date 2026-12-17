@@ -23,7 +23,7 @@ fn find_deck(store: &Store, name: &str) -> Result<DeckSummary> {
 }
 
 /// Ask a yes/no question on the terminal. Without a terminal the answer is no.
-fn ask(question: &str) -> bool {
+pub fn ask(question: &str) -> bool {
     if !std::io::stdin().is_terminal() {
         return false;
     }
