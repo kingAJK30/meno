@@ -143,7 +143,9 @@ pub fn request_generation(
     // Write about the topics the deck has, most of all the one known least.
     let mut cfg = cfg.clone();
     let topics = store.mastery(deck, chrono::Utc::now()).unwrap_or_default();
-    cfg.generation.concepts = topics.iter().map(|c| c.name.clone()).collect();
+    let counts = store.category_counts(deck).map_err(|e| e.to_string())?;
+    cfg.generation.concepts = counts.iter().map(|(n, _)| n.clone()).collect();
+    cfg.generation.concept_load = counts.iter().map(|(_, n)| *n).collect();
     cfg.generation.focus = topics
         .iter()
         .find(|c| c.mastery < 0.6)
@@ -224,10 +226,14 @@ pub fn request_regeneration(
     // The questions about to go are not kept to check the new ones against.
     let existing = Vec::new();
     let replacing = items.iter().map(|i| i.id).collect();
+    let mut cfg = cfg.clone();
+    // A rebuild starts the questions over; the categories stay.
+    cfg.generation.concepts = store.categories(deck).map_err(|e| e.to_string())?;
+    cfg.generation.concept_load = vec![0; cfg.generation.concepts.len()];
     let groups = note_groups(store, deck, plan.count).map_err(|e| e.to_string())?;
     jobs.generate(
         llm.clone(),
-        cfg,
+        &cfg,
         GenerateJob {
             deck,
             deck_name,
@@ -275,6 +281,33 @@ pub fn batch_for_added_notes(store: &Store, cfg: &Config, deck: DeckId) -> Optio
         cfg.generation.count
     };
     (n > 0).then_some(n)
+}
+
+/// A deck with no categories yet gets some proposed from a sample of its notes
+/// before its questions are written, so every question can go under one. Returns
+/// the new list (empty when there was nothing to do or the model could not).
+fn propose_if_needed(
+    llm: &dyn Llm,
+    deck_name: &str,
+    groups: &[NoteGroup],
+    cfg: &mut crate::config::GenerationConfig,
+) -> Vec<String> {
+    if !cfg.concepts.is_empty() || groups.is_empty() {
+        return Vec::new();
+    }
+    let sample: Vec<String> = groups
+        .iter()
+        .filter_map(|g| g.chunks.first().cloned())
+        .take(8)
+        .collect();
+    match crate::categories::propose_categories(llm, deck_name, &sample) {
+        Ok(list) if list.len() >= 2 => {
+            cfg.concepts = list.clone();
+            cfg.concept_load = vec![0; list.len()];
+            list
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// A model failure as the sentence the person reads.
@@ -336,7 +369,7 @@ impl Jobs {
             replacing,
             style,
         } = job;
-        let gen_cfg = cfg.generation.with_style(&style);
+        let mut gen_cfg = cfg.generation.with_style(&style);
         // Questions are reported group by group when nobody is waiting on the
         // whole run and nothing is being replaced, so they appear as they are written.
         if ask.is_none() && replacing.is_empty() {
@@ -345,6 +378,8 @@ impl Jobs {
             pending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             std::thread::spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut proposed =
+                        propose_if_needed(llm.as_ref(), &deck_name, &groups, &mut gen_cfg);
                     let mut written = 0;
                     let deck_name_for = deck_name.clone();
                     let sink_for = sink.clone();
@@ -374,6 +409,7 @@ impl Jobs {
                                     }),
                                     notes: notes.to_vec(),
                                     replacing: Vec::new(),
+                                    categories: std::mem::take(&mut proposed),
                                     progress: Some(Progress {
                                         written,
                                         wanted: count,
@@ -404,6 +440,7 @@ impl Jobs {
                             report,
                             notes: Vec::new(),
                             replacing: Vec::new(),
+                            categories: Vec::new(),
                             progress: Some(Progress {
                                 written,
                                 wanted: count,
@@ -420,6 +457,7 @@ impl Jobs {
             return;
         }
         self.spawn(move || {
+            let proposed = propose_if_needed(llm.as_ref(), &deck_name, &groups, &mut gen_cfg);
             let made = flat(generate::generate_from_notes(
                 llm.as_ref(),
                 &deck_name,
@@ -440,6 +478,7 @@ impl Jobs {
                     report,
                     notes,
                     replacing,
+                    categories: proposed,
                     progress: None,
                 },
                 ask,
@@ -608,6 +647,7 @@ mod tests {
             let _ = tx.send(r);
         });
         let llm = Arc::new(FakeLlm::ok([
+            r#"["Cells","Energy"]"#,
             r#"[{"type":"short","question":"What makes ATP?","answers":["Mitochondria"]}]"#,
             r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#,
         ]));
@@ -625,7 +665,7 @@ mod tests {
         };
         assert_eq!(done.report.unwrap().accepted.len(), 1);
         assert_eq!(done.notes, vec![Some(note)]);
-        assert!(llm.seen.lock().unwrap()[0][1]
+        assert!(llm.seen.lock().unwrap()[1][1]
             .content
             .contains("Mitochondria make ATP."));
     }
@@ -686,6 +726,7 @@ mod tests {
             let _ = tx.send(r);
         });
         let llm = Arc::new(FakeLlm::ok([
+            r#"["Cells","Energy"]"#,
             r#"[{"type":"short","question":"What makes ATP?","answers":["Mitochondria"]}]"#,
             r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#,
         ]));
@@ -703,7 +744,7 @@ mod tests {
         assert!(ask.is_none());
         assert_eq!(store.items(deck).unwrap().len(), 3, "nothing deleted yet");
         // Nothing stays, so the new questions are not checked against the old.
-        let prompt = llm.seen.lock().unwrap()[0][1].content.clone();
+        let prompt = llm.seen.lock().unwrap()[1][1].content.clone();
         assert!(!prompt.contains("old one"), "{prompt}");
     }
 
@@ -822,6 +863,7 @@ mod generate_now_tests {
                 &Style {
                     difficulty: vec![Difficulty::Hard],
                     types: vec![QuestionType::Cloze],
+                    ..Default::default()
                 },
             )
             .unwrap();

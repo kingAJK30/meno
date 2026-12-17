@@ -255,6 +255,12 @@ pub struct GenerationConfig {
     /// The topic to write most of the questions about (the one the learner knows least).
     #[serde(skip)]
     pub focus: Option<String>,
+    /// The deck's standing rules for new questions. Per request, not a setting.
+    #[serde(skip)]
+    pub avoid: Vec<String>,
+    /// How many questions each concept already has, in the order of `concepts`.
+    #[serde(skip)]
+    pub concept_load: Vec<usize>,
 }
 
 /// How a deck's new questions are written: how hard, and of what kinds. Kept
@@ -266,6 +272,10 @@ pub struct Style {
     pub difficulty: Vec<Difficulty>,
     /// Empty means every kind.
     pub types: Vec<QuestionType>,
+    /// Standing rules from critiquing questions ("no date questions"), each
+    /// a short instruction for the model.
+    #[serde(default)]
+    pub avoid: Vec<String>,
 }
 
 impl Style {
@@ -280,7 +290,9 @@ impl Style {
 
     /// Whether this is the default: any difficulty, every kind.
     pub fn is_default(&self) -> bool {
-        self.difficulty.is_empty() && self.allowed_types().len() == QuestionType::ALL.len()
+        self.difficulty.is_empty()
+            && self.allowed_types().len() == QuestionType::ALL.len()
+            && self.avoid.is_empty()
     }
 
     /// A short description for a deck screen: "hard · short answer, cloze".
@@ -323,6 +335,7 @@ impl GenerationConfig {
         Self {
             difficulty: style.difficulty.clone(),
             types: style.types.clone(),
+            avoid: style.avoid.clone(),
             ..self.clone()
         }
     }
@@ -339,6 +352,8 @@ impl Default for GenerationConfig {
             types: QuestionType::ALL.to_vec(),
             concepts: Vec::new(),
             focus: None,
+            avoid: Vec::new(),
+            concept_load: Vec::new(),
         }
     }
 }

@@ -16,6 +16,8 @@ pub struct Generation {
     pub notes: Vec<Option<NoteId>>,
     /// The questions this replaces (a rebuild); empty for plain generation.
     pub replacing: Vec<ItemId>,
+    /// Categories proposed for a deck that had none, to be saved with the questions.
+    pub categories: Vec<String>,
     /// Set when the job reports group by group: how far it has got.
     pub progress: Option<Progress>,
 }
@@ -60,6 +62,7 @@ pub fn settle(store: &mut Store, done: Generation, live: bool) -> Settled {
         report,
         notes,
         replacing,
+        categories,
         progress,
     } = done;
     let rebuilding = !replacing.is_empty();
@@ -91,6 +94,9 @@ pub fn settle(store: &mut Store, done: Generation, live: bool) -> Settled {
             },
             None,
         );
+    }
+    if !categories.is_empty() {
+        let _ = store.add_categories(deck, &categories);
     }
     let (added, save_failed) = insert(store, deck, &report.accepted, &notes);
     if live {
@@ -236,6 +242,7 @@ mod tests {
             report,
             notes: vec![],
             replacing,
+            categories: Vec::new(),
             progress: None,
         }
     }

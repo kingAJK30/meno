@@ -113,6 +113,9 @@ pub struct Stream {
     solid_facts: HashSet<ItemId>,
     /// How well each concept is known, 0 to 1; weakest are asked about first.
     concept_mastery: HashMap<String, f64>,
+    /// How many questions of each concept this run has asked, so that all of a
+    /// deck's categories get their turn before the weakest is pressed again.
+    concept_asked: HashMap<String, usize>,
     seen: HashMap<ItemId, Seen>,
     excluded: HashSet<ItemId>,
     step: usize,
@@ -143,6 +146,7 @@ impl Stream {
             fact_of: HashMap::new(),
             solid_facts: HashSet::new(),
             concept_mastery: HashMap::new(),
+            concept_asked: HashMap::new(),
             seen: HashMap::new(),
             excluded: HashSet::new(),
             step: 0,
@@ -263,6 +267,16 @@ impl Stream {
             .unwrap_or(0.5)
     }
 
+    /// How many questions of the question's categories this run has asked (the
+    /// least of them; none for a question without a category).
+    fn asked_of(&self, draft: &ItemDraft) -> usize {
+        crate::mastery::concepts_of(draft)
+            .iter()
+            .map(|c| self.concept_asked.get(c).copied().unwrap_or(0))
+            .min()
+            .unwrap_or(0)
+    }
+
     pub fn has_baseline(&self, id: ItemId) -> bool {
         self.baselines.contains_key(&id)
     }
@@ -313,10 +327,16 @@ impl Stream {
             .filter(|&p| !self.solid_facts.contains(&self.fact(q[p].id)))
             .collect();
         let from = if fresh.is_empty() { clear } else { fresh };
-        from.into_iter().take(6).min_by(|&a, &b| {
-            self.mastery_of(&q[a].draft)
-                .partial_cmp(&self.mastery_of(&q[b].draft))
-                .unwrap_or(std::cmp::Ordering::Equal)
+        // Coverage first: the category asked least so far, and of those the
+        // weakest.
+        from.into_iter().take(12).min_by(|&a, &b| {
+            self.asked_of(&q[a].draft)
+                .cmp(&self.asked_of(&q[b].draft))
+                .then(
+                    self.mastery_of(&q[a].draft)
+                        .partial_cmp(&self.mastery_of(&q[b].draft))
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
         })
     }
 
@@ -327,6 +347,9 @@ impl Stream {
         // the deck is too small to keep it.
         for window in [NO_REPEAT_WINDOW, 1, 0] {
             if let Some(item) = self.pick(window) {
+                for c in crate::mastery::concepts_of(&item.draft) {
+                    *self.concept_asked.entry(c).or_insert(0) += 1;
+                }
                 let w = wording(&item.draft.prompt);
                 self.recent.push_back((item.id, w));
                 while self.recent.len() > NO_REPEAT_WINDOW {
@@ -841,6 +864,31 @@ mod adaptive_tests {
         let mastery = HashMap::from([("Alpha".to_string(), 0.9), ("Beta".to_string(), 0.1)]);
         s.set_meta(&HashMap::new(), mastery);
         assert_eq!(s.next_question().unwrap().id, 3);
+    }
+
+    #[test]
+    fn every_category_gets_a_turn_before_the_weakest_is_pressed_again() {
+        let pool = vec![
+            tagged(1, "q1 alpha", "Alpha"),
+            tagged(2, "q2 alpha", "Alpha"),
+            tagged(3, "q3 alpha", "Alpha"),
+            tagged(4, "q4 beta", "Beta"),
+            tagged(5, "q5 gamma", "Gamma"),
+        ];
+        let mut s = Stream::new(pool, 4, fastrand::Rng::with_seed(1));
+        let mastery = HashMap::from([
+            ("Alpha".to_string(), 0.0),
+            ("Beta".to_string(), 0.5),
+            ("Gamma".to_string(), 0.9),
+        ]);
+        s.set_meta(&HashMap::new(), mastery);
+        let first_three: Vec<String> = (0..3)
+            .map(|_| s.next_question().unwrap())
+            .map(|i| crate::mastery::concepts_of(&i.draft)[0].clone())
+            .collect();
+        let mut sorted = first_three.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["Alpha", "Beta", "Gamma"], "{first_three:?}");
     }
 
     #[test]

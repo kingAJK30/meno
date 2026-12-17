@@ -2,6 +2,7 @@
 
 pub mod anki;
 pub mod archive;
+pub mod categories;
 pub mod config;
 pub mod deckfile;
 pub mod endless;

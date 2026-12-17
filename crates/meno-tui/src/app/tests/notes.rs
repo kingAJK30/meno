@@ -5,6 +5,7 @@ use meno_core::input::KeyCode;
 use super::support::{quiet, TestApp, GOOD};
 use crate::app::Modal;
 
+const CATS: &str = r#"["Cells","Energy"]"#;
 const GEN: &str = r#"[{"type":"short","question":"What makes ATP?","answers":["Mitochondria"]}]"#;
 const DECK: &str = "# Deck: Bio\n\nQ: What organelle produces ATP?\nA: Mitochondria\n";
 
@@ -40,7 +41,7 @@ fn a_new_deck_is_made_from_notes_and_the_model_writes_its_questions() {
         "new",
         &[("cells.md", b"Mitochondria make ATP."), ("x.exe", b"no")],
     );
-    let mut t = TestApp::new("", quiet(), vec![GEN, GOOD]);
+    let mut t = TestApp::new("", quiet(), vec![CATS, GEN, GOOD]);
     assert!(t.text().contains("Make a deck from your notes"));
 
     new_deck(&mut t, "Cells", &dir, "cells");
@@ -67,7 +68,7 @@ fn a_new_deck_is_made_from_notes_and_the_model_writes_its_questions() {
     assert_eq!(items[0].draft.prompt, "What makes ATP?");
     let note = t.app.store.notes(deck.id).unwrap()[0].id;
     assert_eq!(t.app.store.item_note(items[0].id).unwrap(), Some(note));
-    assert!(t.llm.seen.lock().unwrap()[0][1]
+    assert!(t.llm.seen.lock().unwrap()[1][1]
         .content
         .contains("Mitochondria make ATP."));
     assert!(
@@ -131,7 +132,7 @@ fn an_image_is_read_by_the_vision_model_and_checked_before_it_is_kept() {
     let mut t = TestApp::new(
         "",
         cfg,
-        vec!["Slide text: the nucleus holds DNA.", GEN, GOOD],
+        vec!["Slide text: the nucleus holds DNA.", CATS, GEN, GOOD],
     );
     new_deck(&mut t, "Slides", &dir, "slide");
     t.job();
@@ -404,7 +405,7 @@ fn regenerate_asks_first_and_says_what_goes() {
 
 #[test]
 fn regenerate_replaces_every_question_once_the_new_ones_arrive() {
-    let (mut t, deck, _) = deck_with_notes(vec![GEN, GOOD]);
+    let (mut t, deck, _) = deck_with_notes(vec![CATS, GEN, GOOD]);
     t.key('g');
     t.key('r');
     t.key('y');

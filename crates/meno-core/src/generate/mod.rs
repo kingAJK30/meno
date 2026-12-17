@@ -158,7 +158,7 @@ Never write a true/false or yes/no question, and never make "true" or "false" an
 In a cloze, put the real missing term inside the double braces (as {{Everest}} above), never a placeholder such as "answer" or "blank".
 A cloze is one sentence (two at most), taken or adapted from the notes, never a whole paragraph.
 Write mathematics as TeX between dollar signs, for example $x^2 + 1$ or $\frac{a}{b}$; always use dollar signs for formulas, exponents and subscripts ($10^{-3}$, $H_2O$), and plain words for everything else. The only formatting allowed is **bold** for a key term, *italic* and `code`; no headings, tables or links.
-Every element also has "rote": true when the question is a fact to memorise (a term, name, date, number or formula) and false when it asks why or how, or to apply, compare or explain; and "concepts": one or two short topic names (two to four words) from the notes, for example "concepts":["Cell respiration"]. Never leave out "rote" or "concepts".
+Every element also has "rote": true when the question is a fact to memorise (a term, name, date, number or formula) and false when it asks why or how, or to apply, compare or explain; and "concepts": the category from the Categories list below when there is one, otherwise one or two short topic names (two to four words) from the notes, for example "concepts":["Cell respiration"]. Never leave out "rote" or "concepts".
 Every element is one complete JSON object that starts with {"type":..., and every [ and { you open is closed."#;
 
 fn describe(item: &ItemDraft) -> String {
@@ -223,6 +223,14 @@ fn style_rules(cfg: &GenerationConfig) -> String {
             names.join(", ")
         ));
     }
+    if !cfg.avoid.is_empty() {
+        out.push_str(
+            "\nStanding rules from the learner. Never write a question that breaks one:\n",
+        );
+        for rule in &cfg.avoid {
+            out.push_str(&format!("- {rule}\n"));
+        }
+    }
     out
 }
 
@@ -277,9 +285,28 @@ fn generation_prompt(req: &GenRequest, cfg: &GenerationConfig, n: usize) -> Vec<
     user.push_str(&req.angle_line().unwrap_or_default());
     if !cfg.concepts.is_empty() {
         user.push_str(&format!(
-            "\nTopics this deck already uses (reuse these names where a question fits; add a new name only for a topic not listed): {}.\n",
+            "\nCategories. Give every question exactly one of these as its \"concepts\", copied exactly: {}.\n",
             cfg.concepts.join(", ")
         ));
+        // Cover the whole deck: lean toward the categories with the fewest questions.
+        let mut by_load: Vec<(usize, &String)> = cfg
+            .concepts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (cfg.concept_load.get(i).copied().unwrap_or(0), c))
+            .collect();
+        by_load.sort_by_key(|(n, _)| *n);
+        if by_load.first().map(|(n, _)| *n) != by_load.last().map(|(n, _)| *n) {
+            let thin: Vec<String> = by_load
+                .iter()
+                .take(3)
+                .map(|(n, c)| format!("{c} ({n} so far)"))
+                .collect();
+            user.push_str(&format!(
+                "Spread the questions over all the categories, and write most about the ones with the fewest questions: {}.\n",
+                thin.join(", ")
+            ));
+        }
     }
     if let Some(focus) = &cfg.focus {
         user.push_str(&format!(
@@ -415,8 +442,22 @@ pub fn generate(
     // Ask for extra: some will fail the gate.
     let ask = req.count + req.count.div_ceil(2);
     let reply = llm.complete(&generation_prompt(req, cfg, ask))?;
-    let (candidates, malformed) = parse_candidates(&reply);
+    let (mut candidates, malformed) = parse_candidates(&reply);
     report.malformed = malformed;
+    // Questions go under the deck's categories and no others.
+    if !cfg.concepts.is_empty() {
+        let mut load = cfg.concept_load.clone();
+        load.resize(cfg.concepts.len(), 0);
+        for c in &mut candidates {
+            crate::categories::file_under(c, &cfg.concepts, &load);
+            if let Some(i) = crate::mastery::concepts_of(c)
+                .first()
+                .and_then(|n| cfg.concepts.iter().position(|k| k == n))
+            {
+                load[i] += 1;
+            }
+        }
+    }
     // The model is asked for the chosen types, but not trusted to obey.
     let allowed = cfg.allowed_types();
     let (candidates, unwanted): (Vec<_>, Vec<_>) = candidates

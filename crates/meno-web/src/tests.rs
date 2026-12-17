@@ -590,6 +590,7 @@ fn multipart(uri: &str, fields: &[(&str, &str)], files: &[(&str, &str, &[u8])]) 
         .unwrap()
 }
 
+const CATS: &str = r#"["Cells","Energy"]"#;
 const GEN: &str = r#"[{"type":"short","question":"What makes ATP?","answers":["Mitochondria"]}]"#;
 const PASS: &str = r#"{"correct":5,"clear":5,"answerable":5,"duplicate":false,"reason":"ok"}"#;
 
@@ -616,7 +617,7 @@ async fn a_deck_is_made_from_uploaded_notes_and_questions_are_written() {
             ..Default::default()
         },
         Config::default(),
-        &[GEN, PASS],
+        &[CATS, GEN, PASS],
     );
     let r = send(
         &app,
@@ -746,7 +747,7 @@ async fn an_image_is_shown_for_checking_before_it_is_kept() {
             ..Default::default()
         },
         cfg,
-        &["The nucleus holds DNA.", GEN, PASS],
+        &["The nucleus holds DNA.", CATS, GEN, PASS],
     );
     let r = send(
         &app,
@@ -1173,7 +1174,7 @@ async fn the_write_control_adds_or_replaces_and_asks_before_replacing() {
 
 #[tokio::test]
 async fn writing_questions_posts_to_one_place_and_does_what_was_chosen() {
-    let (app, shared, id) = deck_with_notes(&[GEN, PASS, GEN, PASS]).await;
+    let (app, shared, id) = deck_with_notes(&[CATS, GEN, PASS, GEN, PASS]).await;
     let r = post(&app, &format!("/decks/{id}/write"), "how=more").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     settle_regen(&shared, id).await;
@@ -1190,7 +1191,7 @@ async fn writing_questions_posts_to_one_place_and_does_what_was_chosen() {
 
 #[tokio::test]
 async fn regenerate_replaces_every_question_once_the_new_ones_arrive() {
-    let (app, shared, id, release) = deck_with_notes_and_a_held_model(&[GEN, PASS]).await;
+    let (app, shared, id, release) = deck_with_notes_and_a_held_model(&[CATS, GEN, PASS]).await;
     let r = post(&app, &format!("/decks/{id}/regenerate"), "").await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     assert_eq!(
@@ -1198,6 +1199,8 @@ async fn regenerate_replaces_every_question_once_the_new_ones_arrive() {
         3,
         "nothing is deleted while the model is still writing"
     );
+    // Let the model answer its calls (the categories, the questions, then the check).
+    release.send(()).unwrap();
     // Let the model answer both of its calls (the questions, then the check).
     release.send(()).unwrap();
     release.send(()).unwrap();

@@ -132,7 +132,11 @@ pub(super) fn draw(f: &mut Frame, m: &Modal) {
             );
         }
         Modal::Style(form) => {
-            let r = centered(area, 56, 14);
+            let r = centered(
+                area,
+                60,
+                15 + form.avoid.len().min(6) as u16 + u16::from(!form.avoid.is_empty()) * 2,
+            );
             f.render_widget(Clear, r);
             let row = |i: usize, on: bool, label: &str| -> Line<'static> {
                 let mark = if on { "[x]" } else { "[ ]" };
@@ -165,6 +169,24 @@ pub(super) fn draw(f: &mut Frame, m: &Modal) {
             )));
             for (i, t) in QuestionType::ALL.iter().enumerate() {
                 lines.push(row(i + 3, form.types[i], t.label()));
+            }
+            if !form.avoid.is_empty() {
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(
+                    " Rules from your critiques (x removes)",
+                    dim(),
+                )));
+                for (i, rule) in form.avoid.iter().enumerate() {
+                    let text = format!("  · {rule}");
+                    lines.push(if form.cursor == i + 6 {
+                        Line::from(Span::styled(
+                            text,
+                            accent().add_modifier(Modifier::REVERSED),
+                        ))
+                    } else {
+                        Line::from(text)
+                    });
+                }
             }
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(

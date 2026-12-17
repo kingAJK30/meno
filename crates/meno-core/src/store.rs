@@ -153,6 +153,15 @@ const MIGRATIONS: &[&str] = &[
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (deck_id, name)
     );",
+    // Categories: the closed, broad list a deck's mastery is kept under, and the
+    // standing rules from critiquing questions ("no date questions").
+    "CREATE TABLE categories (
+        deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        PRIMARY KEY (deck_id, name)
+    );
+    ALTER TABLE decks ADD COLUMN avoid TEXT NOT NULL DEFAULT '[]';",
 ];
 
 pub struct Store {
@@ -306,18 +315,19 @@ impl Store {
     /// How this deck's new questions are written. A deck that is missing, or a
     /// style that cannot be read, gives the default.
     pub fn deck_style(&self, id: DeckId) -> Result<crate::config::Style> {
-        let row: Option<(String, String)> = self
+        let row: Option<(String, String, String)> = self
             .conn
             .query_row(
-                "SELECT difficulty, types FROM decks WHERE id = ?1",
+                "SELECT difficulty, types, avoid FROM decks WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let (difficulty, types) = row.unwrap_or_default();
+        let (difficulty, types, avoid) = row.unwrap_or_default();
         Ok(crate::config::Style {
             difficulty: serde_json::from_str(&difficulty).unwrap_or_default(),
             types: serde_json::from_str(&types).unwrap_or_default(),
+            avoid: serde_json::from_str(&avoid).unwrap_or_default(),
         })
     }
 
@@ -335,10 +345,11 @@ impl Store {
             types.clear();
         }
         self.conn.execute(
-            "UPDATE decks SET difficulty = ?1, types = ?2 WHERE id = ?3",
+            "UPDATE decks SET difficulty = ?1, types = ?2, avoid = ?3 WHERE id = ?4",
             params![
                 serde_json::to_string(&difficulty)?,
                 serde_json::to_string(&types)?,
+                serde_json::to_string(&style.avoid)?,
                 id
             ],
         )?;
@@ -712,6 +723,7 @@ mod deck_lookup_tests {
             &Style {
                 difficulty: vec![Difficulty::Hard, Difficulty::Easy, Difficulty::Hard],
                 types: vec![QuestionType::Choice],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -731,6 +743,7 @@ mod deck_lookup_tests {
             &Style {
                 difficulty: vec![],
                 types: QuestionType::ALL.to_vec(),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1105,6 +1118,7 @@ mod failure_tests {
             report: Ok(report),
             notes: vec![None, None],
             replacing: old.clone(),
+            categories: Vec::new(),
             progress: None,
         };
         let r = settle(&mut s, done, false);
