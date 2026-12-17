@@ -64,6 +64,11 @@ pub enum JobResult {
         first_batch: Option<usize>,
     },
     Connection(Result<Vec<String>, String>),
+    /// The model's proposal for merging a deck's narrow topics into broad categories.
+    Consolidated {
+        deck: DeckId,
+        plan: Result<Vec<(String, String)>, String>,
+    },
     /// A background job panicked (a malformed file a reader did not expect, say).
     /// Reported so the work counts as finished and the person is told, instead of
     /// a spinner that never stops. The text is for a log, not for the screen.
@@ -499,6 +504,24 @@ impl Jobs {
             deck,
             batch: crate::ingest::extract_all(&sources, &kit.readers()),
             first_batch,
+        });
+    }
+
+    /// Ask the model how to merge a deck's `names` into a few broad categories.
+    pub fn consolidate(
+        &mut self,
+        llm: Arc<dyn Llm>,
+        deck: DeckId,
+        deck_name: String,
+        names: Vec<String>,
+    ) {
+        self.spawn(move || JobResult::Consolidated {
+            deck,
+            plan: flat(crate::categories::consolidate(
+                llm.as_ref(),
+                &deck_name,
+                &names,
+            )),
         });
     }
 

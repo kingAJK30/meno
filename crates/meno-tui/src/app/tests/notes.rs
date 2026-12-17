@@ -194,6 +194,7 @@ fn notes_can_be_listed_and_deleted_and_their_questions_stay() {
     let item = t.app.store.items(deck.id).unwrap()[0].id;
     t.app.store.link_item_to_note(item, Some(note)).unwrap();
     t.open_deck();
+    t.key('l');
     // The notes are on screen beside the questions, with no dialog to open.
     assert!(t.text().contains("n.md"), "{}", t.text());
     assert!(t.text().contains("What organelle produces ATP?"));
@@ -339,6 +340,7 @@ fn deck_with_notes(
         .map(|i| i.id)
         .collect();
     t.open_deck(); // open the deck
+    t.key('l'); // the list of questions
     (t, deck, ids)
 }
 

@@ -30,6 +30,11 @@ pub enum Purpose {
     /// A question about the explanation of a wrong answer.
     FollowUp,
     Critique,
+    AddCategory(DeckId),
+    RenameCategory(DeckId, String),
+    DeleteCategory(DeckId, String),
+    /// Merge categories as the model proposed.
+    ApplyMerge,
 }
 
 pub enum Modal {
@@ -401,6 +406,9 @@ impl App {
             Purpose::FollowUp => {
                 self.with_run(|run, env| run.ask_followup(&value, env));
             }
+            Purpose::AddCategory(_) | Purpose::RenameCategory(..) | Purpose::DeleteCategory(..) => {
+                self.category_prompt(purpose, value)
+            }
             Purpose::Critique => {
                 if let Some(signal) = self.with_run(|run, env| run.critique(&value, env)) {
                     self.settle(signal);
@@ -454,9 +462,13 @@ impl App {
             }
             Purpose::Regenerate(deck) => self.regenerate(deck),
             Purpose::EndRun => self.finish_run(),
+            Purpose::ApplyMerge => self.apply_merge(),
             Purpose::NewDeck
             | Purpose::FollowUp
             | Purpose::Critique
+            | Purpose::AddCategory(_)
+            | Purpose::RenameCategory(..)
+            | Purpose::DeleteCategory(..)
             | Purpose::Export(_)
             | Purpose::ExportShare(_)
             | Purpose::ExportAnki(_) => {}

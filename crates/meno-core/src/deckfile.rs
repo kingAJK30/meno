@@ -24,6 +24,7 @@ pub enum DeckFileError {
 
 /// A deck file that has been read and checked but not imported.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // one value at a time, made when a file is opened
 pub enum Incoming {
     Archive(Archive),
     Text(DeckDraft),

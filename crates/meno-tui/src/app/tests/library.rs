@@ -236,6 +236,7 @@ fn enter_on_a_deck_starts_studying_it_endlessly() {
 fn a_question_is_edited_and_another_added_from_the_deck_screen() {
     let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.key('o');
+    t.key('l');
     t.enter(); // edit the selected question
     assert!(t.text().contains("Edit question"), "{}", t.text());
     t.ctrl('u'); // not an editing key here: ignored

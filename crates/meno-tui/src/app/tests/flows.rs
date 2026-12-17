@@ -206,6 +206,7 @@ fn flashcards_record_ratings_and_an_empty_queue_is_friendly() {
 fn deleting_a_question_asks_first() {
     let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.open_deck();
+    t.key('l');
     t.key('d');
     assert!(matches!(t.app.modal, Some(Modal::Confirm { .. })));
     t.key('n');

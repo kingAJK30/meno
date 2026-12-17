@@ -39,6 +39,7 @@ pub use meno_core::session::run::{
 };
 pub use modals::Modal;
 
+#[allow(clippy::large_enum_variant)] // one screen at a time
 pub enum Screen {
     Library(Library),
     Deck(DeckView),
@@ -86,6 +87,8 @@ pub struct App {
     jobs: Jobs,
     factory: LlmFactory,
     derived: Derived,
+    /// A merge of categories the model proposed, waiting for the learner's yes.
+    pending_merge: Option<(meno_core::store::DeckId, Vec<(String, String)>)>,
     rng: fastrand::Rng,
 }
 
@@ -112,6 +115,7 @@ impl App {
             jobs,
             factory,
             derived,
+            pending_merge: None,
             rng: fastrand::Rng::new(),
         };
         app.show_library(0)?;

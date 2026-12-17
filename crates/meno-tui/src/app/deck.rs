@@ -15,6 +15,13 @@ use super::{App, Modal, Screen};
 use crate::picker::{FilePicker, NotesTarget};
 use meno_core::input::{TextArea, TextInput};
 
+/// One category of the deck, for the left half of the deck screen.
+pub struct CategoryRow {
+    pub name: String,
+    pub mastery: f64,
+    pub questions: usize,
+}
+
 pub struct ItemRow {
     pub item: Item,
     pub state: Option<MemoryState>,
@@ -23,6 +30,9 @@ pub struct ItemRow {
 /// Which half of the deck screen the cursor is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
+    /// The deck's categories with their mastery (the default left half).
+    Categories,
+    /// The list of every question, opened with `l`.
     Questions,
     Notes,
 }
@@ -34,6 +44,10 @@ pub struct DeckView {
     pub sel: usize,
     pub note_sel: usize,
     pub focus: Pane,
+    /// Which list fills the left half: the categories, or every question.
+    pub left: Pane,
+    pub categories: Vec<CategoryRow>,
+    pub cat_sel: usize,
     /// How this deck's new questions are written.
     pub style: meno_core::config::Style,
     /// How well each concept is known, weakest first.
@@ -64,7 +78,40 @@ enum Act {
     Help,
     Style,
     Generating,
+    RenameCategory,
+    DeleteCategory,
+    AddCategory,
+    Tidy,
+    ShowQuestions,
 }
+
+/// Keys of the categories half.
+const CATEGORIES: &[Binding<Act>] = &[
+    bind!([KeyCode::Down, KeyCode::Char('j')], "", "", Act::Down),
+    bind!([KeyCode::Up, KeyCode::Char('k')], "", "", Act::Up),
+    bind!(
+        [KeyCode::Enter, KeyCode::Char('r')],
+        "",
+        "rename (or merge) the category",
+        Act::RenameCategory
+    ),
+    bind!([KeyCode::Char('c')], "", "new category", Act::AddCategory),
+    bind!(
+        [KeyCode::Char('d')],
+        "",
+        "delete category",
+        Act::DeleteCategory
+    ),
+    bind!(
+        [KeyCode::Char('T')],
+        "",
+        "merge into broad categories",
+        Act::Tidy
+    ),
+    bind!([KeyCode::Char('l')], "l", "questions", Act::ShowQuestions),
+    bind!([KeyCode::Tab], "", "notes", Act::SwitchPane),
+    bind!([KeyCode::Right, KeyCode::Char('o')], "", "", Act::ToNotes),
+];
 
 /// Keys of the questions half. Footers show only the few keys a person reaches
 /// for first (those with `shown` text); the rest are in the help (`?`).
@@ -132,6 +179,7 @@ const LEAVE: &[Binding<Act>] = &[
 
 fn table(pane: Pane) -> &'static [Binding<Act>] {
     match pane {
+        Pane::Categories => CATEGORIES,
         Pane::Questions => QUESTIONS,
         Pane::Notes => NOTES,
     }
@@ -144,7 +192,10 @@ pub fn hint(dv: &DeckView) -> String {
 /// Whether the questions half has a binding on this printable key (for tests).
 #[cfg(test)]
 pub fn binds(c: char) -> bool {
-    binds_char(QUESTIONS, c) || binds_char(COMMON, c) || binds_char(LEAVE, c)
+    binds_char(QUESTIONS, c)
+        || binds_char(CATEGORIES, c)
+        || binds_char(COMMON, c)
+        || binds_char(LEAVE, c)
 }
 
 fn file_stem(name: &str) -> String {
@@ -172,10 +223,32 @@ impl App {
         let notes = self.store.notes(id)?;
         let sel = sel.min(rows.len().saturating_sub(1));
         // Refreshing the deck that is already open keeps the cursor where it was.
-        let (focus, note_sel) = match &self.screen {
-            Screen::Deck(old) if old.deck.id == id => (old.focus, old.note_sel),
-            _ => (Pane::Questions, 0),
+        let (focus, left, note_sel, cat_sel) = match &self.screen {
+            Screen::Deck(old) if old.deck.id == id => {
+                (old.focus, old.left, old.note_sel, old.cat_sel)
+            }
+            _ => (Pane::Categories, Pane::Categories, 0, 0),
         };
+        let mastery = self.store.mastery(id, chrono::Utc::now())?;
+        let counts = self.store.category_counts(id)?;
+        let mut categories: Vec<CategoryRow> = counts
+            .into_iter()
+            .map(|(name, questions)| CategoryRow {
+                mastery: mastery
+                    .iter()
+                    .find(|m| m.name == name)
+                    .map_or(0.0, |m| m.mastery),
+                name,
+                questions,
+            })
+            .collect();
+        categories.sort_by(|a, b| {
+            a.mastery
+                .partial_cmp(&b.mastery)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.name.cmp(&b.name))
+        });
+        let cat_sel = cat_sel.min(categories.len().saturating_sub(1));
         let note_sel = note_sel.min(notes.len().saturating_sub(1));
         self.screen = Screen::Deck(DeckView {
             deck,
@@ -184,8 +257,11 @@ impl App {
             sel,
             note_sel,
             focus,
+            left,
+            categories,
+            cat_sel,
             style: self.store.deck_style(id)?,
-            mastery: self.store.mastery(id, chrono::Utc::now())?,
+            mastery,
             generates: self
                 .store
                 .deck_generates(id)?
@@ -207,22 +283,33 @@ impl App {
         let (deck_id, sel, name) = (dv.deck.id, dv.sel, dv.deck.name.clone());
         // Moving about acts on the half with the cursor.
         let in_notes = dv.focus == Pane::Notes;
+        let in_categories = dv.focus == Pane::Categories;
         let n = if in_notes {
             dv.notes.len()
+        } else if in_categories {
+            dv.categories.len()
         } else {
             dv.rows.len()
         };
+        let category = dv
+            .categories
+            .get(dv.cat_sel)
+            .map(|c| (c.name.clone(), c.questions));
         let selected = dv.rows.get(sel).map(|r| r.item.id);
         match act {
             Act::SwitchPane => {
-                dv.focus = if in_notes {
-                    Pane::Questions
-                } else {
-                    Pane::Notes
-                };
+                dv.focus = if in_notes { dv.left } else { Pane::Notes };
             }
             Act::ToNotes => dv.focus = Pane::Notes,
-            Act::ToQuestions => dv.focus = Pane::Questions,
+            Act::ToQuestions => dv.focus = dv.left,
+            Act::ShowQuestions => {
+                dv.left = Pane::Questions;
+                dv.focus = Pane::Questions;
+            }
+            Act::Back if dv.focus == Pane::Questions => {
+                dv.left = Pane::Categories;
+                dv.focus = Pane::Categories;
+            }
             Act::Back => {
                 let r = self.show_library(0);
                 self.report(r);
@@ -230,6 +317,8 @@ impl App {
             Act::Down if n > 0 => {
                 if in_notes {
                     dv.note_sel = (dv.note_sel + 1) % n;
+                } else if in_categories {
+                    dv.cat_sel = (dv.cat_sel + 1) % n;
                 } else {
                     dv.sel = (sel + 1) % n;
                 }
@@ -237,6 +326,8 @@ impl App {
             Act::Up if n > 0 => {
                 if in_notes {
                     dv.note_sel = (dv.note_sel + n - 1) % n;
+                } else if in_categories {
+                    dv.cat_sel = (dv.cat_sel + n - 1) % n;
                 } else {
                     dv.sel = (sel + n - 1) % n;
                 }
@@ -286,6 +377,37 @@ impl App {
             }
             Act::DeleteDeck => self.confirm_delete_deck(deck_id, &name),
             Act::Help => self.modal = Some(Modal::Help),
+            Act::AddCategory => {
+                self.modal = Some(Modal::Prompt {
+                    title: "New category: name".into(),
+                    input: TextInput::default(),
+                    purpose: Purpose::AddCategory(deck_id),
+                });
+            }
+            Act::RenameCategory => {
+                if let Some((old, _)) = category {
+                    self.modal = Some(Modal::Prompt {
+                        title: format!(
+                            "Rename \"{old}\" (give another category's name to merge them)"
+                        ),
+                        input: TextInput::new(&old),
+                        purpose: Purpose::RenameCategory(deck_id, old),
+                    });
+                }
+            }
+            Act::DeleteCategory => {
+                if let Some((old, n)) = category {
+                    self.modal = Some(Modal::Prompt {
+                        title: format!(
+                            "Delete \"{old}\": move its {n} question{} to which category? (empty: none)",
+                            plural(n)
+                        ),
+                        input: TextInput::default(),
+                        purpose: Purpose::DeleteCategory(deck_id, old),
+                    });
+                }
+            }
+            Act::Tidy => self.tidy_categories(deck_id, &name),
             Act::Down | Act::Up => {}
         }
     }
@@ -418,5 +540,104 @@ impl App {
             "Studying only the questions already in the deck"
         });
         self.refresh_current();
+    }
+}
+
+impl App {
+    /// `T`: ask the model to merge the deck's categories into a few broad ones.
+    fn tidy_categories(&mut self, deck: DeckId, name: &str) {
+        let names = match self.store.categories(deck) {
+            Ok(n) => n,
+            Err(e) => return self.set_error(e.to_string()),
+        };
+        if names.len() < 2 {
+            return self.set_status("There are too few categories to merge");
+        }
+        self.jobs
+            .consolidate(self.derived.llm.clone(), deck, name.to_string(), names);
+        self.set_status("Asking the model how to group the categories…");
+    }
+
+    /// The model's merge plan has arrived: show what it would do and ask.
+    pub(super) fn on_consolidated(
+        &mut self,
+        deck: DeckId,
+        plan: Result<Vec<(String, String)>, String>,
+    ) {
+        let plan = match plan {
+            Ok(p) if !p.is_empty() => p,
+            Ok(_) => return self.set_error("The model didn't suggest a grouping. Try again"),
+            Err(e) => return self.set_error(e),
+        };
+        let mut groups: Vec<(String, usize)> = Vec::new();
+        for (_, new) in &plan {
+            match groups.iter_mut().find(|(n, _)| n == new) {
+                Some((_, c)) => *c += 1,
+                None => groups.push((new.clone(), 1)),
+            }
+        }
+        let list: Vec<String> = groups.iter().map(|(n, c)| format!("{n} ({c})")).collect();
+        self.pending_merge = Some((deck, plan));
+        self.modal = Some(Modal::Confirm {
+            text: format!(
+                "Merge {} topics into {} categories: {}? Questions and mastery move with them. (y/n)",
+                groups.iter().map(|(_, c)| c).sum::<usize>(),
+                groups.len(),
+                list.join(", ")
+            ),
+            purpose: Purpose::ApplyMerge,
+        });
+    }
+
+    /// Prompt answers for the category keys.
+    pub(super) fn category_prompt(&mut self, purpose: Purpose, value: String) {
+        let value = value.trim().to_string();
+        let result = match purpose {
+            Purpose::AddCategory(deck) if !value.is_empty() => self
+                .store
+                .add_categories(deck, std::slice::from_ref(&value))
+                .map(|_| format!("Category \"{value}\" added")),
+            Purpose::RenameCategory(deck, old) if !value.is_empty() => self
+                .store
+                .rename_category(deck, &old, &value)
+                .map(|_| format!("Renamed to \"{value}\"")),
+            Purpose::DeleteCategory(deck, old) => {
+                let into = self
+                    .store
+                    .categories(deck)
+                    .ok()
+                    .and_then(|l| l.into_iter().find(|c| c.eq_ignore_ascii_case(&value)))
+                    .filter(|c| *c != old);
+                if !value.is_empty() && into.is_none() {
+                    return self
+                        .set_error(format!("There is no other category called \"{value}\""));
+                }
+                self.store
+                    .delete_category(deck, &old, into.as_deref())
+                    .map(|_| format!("Deleted \"{old}\""))
+            }
+            _ => return,
+        };
+        match result {
+            Ok(message) => {
+                self.set_status(message);
+                self.refresh_current();
+            }
+            Err(e) => self.set_error(e.to_string()),
+        }
+    }
+
+    /// The merge was confirmed.
+    pub(super) fn apply_merge(&mut self) {
+        let Some((deck, plan)) = self.pending_merge.take() else {
+            return;
+        };
+        match self.store.apply_merge(deck, &plan) {
+            Ok(()) => {
+                self.set_status("Categories merged");
+                self.refresh_current();
+            }
+            Err(e) => self.set_error(e.to_string()),
+        }
     }
 }
