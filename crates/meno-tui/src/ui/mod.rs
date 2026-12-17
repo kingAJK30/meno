@@ -164,10 +164,18 @@ fn input_line(f: &mut Frame, area: Rect, label: &str, input: &TextInput, focused
         .title(format!(" {label} "))
         .border_style(if focused { accent() } else { dim() });
     let inner = block.inner(area);
-    f.render_widget(Paragraph::new(input.value().to_string()).block(block), area);
+    // A line longer than the box scrolls so the cursor, and the end being typed, stay in view.
+    let room = inner.width.saturating_sub(1) as usize;
+    let shift = input.cursor().saturating_sub(room);
+    f.render_widget(
+        Paragraph::new(input.value().to_string())
+            .scroll((0, shift as u16))
+            .block(block),
+        area,
+    );
     if focused {
         f.set_cursor_position(Position::new(
-            inner.x + input.cursor().min(inner.width.saturating_sub(1) as usize) as u16,
+            inner.x + (input.cursor() - shift) as u16,
             inner.y,
         ));
     }
