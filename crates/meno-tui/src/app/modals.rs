@@ -212,6 +212,12 @@ impl StyleForm {
 
 pub fn hint(m: &Modal) -> String {
     match m {
+        Modal::FilePicker(p) if matches!(p.mode, PickMode::Folder(_)) => {
+            "↑↓ move · Enter open a folder · Ctrl-D save here · ← up · Esc cancel".into()
+        }
+        Modal::FilePicker(p) if matches!(p.mode, PickMode::Notes(_)) => {
+            "↑↓ move · Space tick several · Enter choose · ← up · Esc cancel".into()
+        }
         Modal::FilePicker(_) => {
             "↑↓ move · Enter choose · ← up · type to filter · Esc cancel".into()
         }
@@ -258,8 +264,14 @@ impl App {
                 PickOutcome::Cancel => {}
                 PickOutcome::Chosen(path) => match picker.mode {
                     PickMode::Decks => self.import_path(&path),
-                    PickMode::Notes(target) => self.notes_chosen(target, &path),
+                    PickMode::Folder(kind) => self.export_folder_chosen(kind, &path),
+                    PickMode::Notes(target) => self.notes_chosen(target, &[path]),
                 },
+                PickOutcome::ChosenMany(paths) => {
+                    if let PickMode::Notes(target) = picker.mode {
+                        self.notes_chosen(target, &paths);
+                    }
+                }
             },
             Modal::Prompt {
                 title,

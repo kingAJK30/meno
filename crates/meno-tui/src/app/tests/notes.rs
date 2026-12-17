@@ -265,11 +265,15 @@ fn a_deck_exports_to_meno_with_or_without_progress_and_imports_back() {
     let dir = folder("export", &[]);
     let mut t = TestApp::new(DECK, quiet(), vec![]);
     t.open_deck();
+    t.app.export_dir = dir.clone();
     t.key('e');
     t.key('b');
-    for _ in 0.."Bio.meno".len() {
-        t.code(KeyCode::Backspace);
-    }
+    t.ctrl('d');
+    assert!(
+        t.text().contains("Bio.meno"),
+        "the name is suggested in the chosen folder"
+    );
+    t.ctrl('u');
     let out = dir.join("full.meno");
     t.type_str(out.to_str().unwrap());
     t.enter();
@@ -281,9 +285,8 @@ fn a_deck_exports_to_meno_with_or_without_progress_and_imports_back() {
 
     t.key('e');
     t.key('s');
-    for _ in 0.."Bio.meno".len() {
-        t.code(KeyCode::Backspace);
-    }
+    t.ctrl('d'); // the folder of the last export is where the browser opens
+    t.ctrl('u');
     let shared = dir.join("shared.meno");
     t.type_str(shared.to_str().unwrap());
     t.enter();
@@ -485,4 +488,41 @@ fn regenerate_needs_notes() {
     assert!(t.status_is_error());
     assert!(t.status_text().contains("no notes"), "{}", t.status_text());
     assert!(t.app.modal.is_none());
+}
+
+#[test]
+fn several_notes_are_ticked_with_space_and_become_one_deck() {
+    let dir = folder(
+        "multi",
+        &[
+            ("a.md", b"Mitochondria make ATP."),
+            ("b.md", b"The nucleus holds DNA."),
+            ("c.md", b"Skip me."),
+        ],
+    );
+    let mut t = TestApp::new("", quiet(), vec![]);
+    t.app.import_dir = dir.clone();
+    t.key('N');
+    t.key('n');
+    t.type_str("Two notes");
+    t.enter();
+    assert!(matches!(t.app.modal, Some(Modal::FilePicker(_))));
+    t.code(KeyCode::Down); // a.md (below ..)
+    t.key(' ');
+    t.key(' '); // a.md and b.md are ticked
+    assert!(t.text().contains("2 ticked"), "{}", t.text());
+    t.enter(); // c.md is under the cursor, and counts too
+    t.job();
+    let deck = t.app.store.decks().unwrap().remove(0);
+    let mut names: Vec<String> = t
+        .app
+        .store
+        .notes(deck.id)
+        .unwrap()
+        .into_iter()
+        .map(|n| n.filename)
+        .collect();
+    names.sort();
+    assert_eq!(names, ["a.md", "b.md", "c.md"]);
+    std::fs::remove_dir_all(&dir).ok();
 }

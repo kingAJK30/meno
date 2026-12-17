@@ -81,6 +81,8 @@ pub struct App {
     pub spinner: usize,
     /// Where the file picker opens: the folder of the last import, else the working directory.
     pub import_dir: PathBuf,
+    /// Where the folder browser for an export opens: the last one used, else the setting.
+    pub export_dir: PathBuf,
     /// Set when the AI model cannot be reached or lacks the chosen model; shown
     /// on the library until a connection test succeeds.
     pub model_problem: Option<String>,
@@ -111,6 +113,7 @@ impl App {
             quit: false,
             spinner: 0,
             import_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            export_dir: PathBuf::new(),
             model_problem: None,
             jobs,
             factory,

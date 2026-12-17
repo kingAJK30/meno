@@ -388,12 +388,20 @@ fn draw_picker(f: &mut Frame, p: &crate::picker::FilePicker) {
         crate::picker::PickMode::Notes(crate::picker::NotesTarget::Deck(_)) => {
             "Add notes".to_string()
         }
+        crate::picker::PickMode::Folder(_) => "Save the export in".to_string(),
     };
     let block = Block::new()
         .borders(Borders::ALL)
         .border_style(accent())
         .title(format!(" {heading} · {dir} "))
-        .title_bottom(format!(" showing {kinds} "));
+        .title_bottom(format!(
+            " showing {kinds}{} ",
+            if p.picked.is_empty() {
+                String::new()
+            } else {
+                format!(" · {} ticked: Enter adds them", p.picked.len())
+            }
+        ));
     let inner = block.inner(r);
     f.render_widget(block, r);
     let [filter_a, list_a, preview_a] = Layout::vertical([
@@ -430,7 +438,14 @@ fn draw_picker(f: &mut Frame, p: &crate::picker::FilePicker) {
                     accent().add_modifier(Modifier::BOLD),
                 )))
             } else {
-                ListItem::new(Line::from(e.name.clone()))
+                let mark = if p.picked.contains(&e.path) {
+                    "[x] "
+                } else if notes_mode {
+                    "[ ] "
+                } else {
+                    ""
+                };
+                ListItem::new(Line::from(format!("{mark}{}", e.name)))
             }
         })
         .collect();

@@ -12,7 +12,7 @@ use super::keys::binds_char;
 use super::keys::{bind, footer, lookup, Binding};
 use super::modals::{Menu, Purpose, Then};
 use super::{App, Modal, Screen};
-use crate::picker::{FilePicker, NotesTarget};
+use crate::picker::{ExportKind, FilePicker, NotesTarget};
 use meno_core::input::{TextArea, TextInput};
 
 /// One category of the deck, for the left half of the deck screen.
@@ -425,36 +425,10 @@ impl App {
 
     /// What a choice in a menu does.
     pub(super) fn run_then(&mut self, then: Then) {
-        let stem = |app: &Self, deck| {
-            app.store
-                .deck(deck)
-                .ok()
-                .flatten()
-                .map(|d| file_stem(&d.name))
-                .unwrap_or_else(|| "deck".into())
-        };
         match then {
-            Then::Backup(deck) => {
-                self.modal = Some(Modal::Prompt {
-                    title: "Export deck, with your progress, to file (.meno)".into(),
-                    input: TextInput::new(&format!("{}.meno", stem(self, deck))),
-                    purpose: Purpose::Export(deck),
-                });
-            }
-            Then::Share(deck) => {
-                self.modal = Some(Modal::Prompt {
-                    title: "Export to share, without your progress (.meno)".into(),
-                    input: TextInput::new(&format!("{}.meno", stem(self, deck))),
-                    purpose: Purpose::ExportShare(deck),
-                });
-            }
-            Then::Anki(deck) => {
-                self.modal = Some(Modal::Prompt {
-                    title: "Export for Anki import (tab-separated)".into(),
-                    input: TextInput::new(&format!("{}-anki.txt", stem(self, deck))),
-                    purpose: Purpose::ExportAnki(deck),
-                });
-            }
+            Then::Backup(deck) => self.pick_export_folder(ExportKind::Backup(deck)),
+            Then::Share(deck) => self.pick_export_folder(ExportKind::Share(deck)),
+            Then::Anki(deck) => self.pick_export_folder(ExportKind::Anki(deck)),
             Then::WriteMore(deck) => {
                 let count = match self.cfg.generation.count {
                     0 => 5,
@@ -480,6 +454,56 @@ impl App {
                 ))));
             }
         }
+    }
+
+    /// Open the folder browser for an export, starting where the last one went.
+    fn pick_export_folder(&mut self, kind: ExportKind) {
+        let start = if self.export_dir.as_os_str().is_empty() {
+            self.cfg.export_folder()
+        } else {
+            self.export_dir.clone()
+        };
+        self.modal = Some(Modal::FilePicker(Box::new(FilePicker::folder(
+            &start, kind,
+        ))));
+    }
+
+    /// A folder was chosen for an export: ask for the file name, ready filled in.
+    pub(super) fn export_folder_chosen(&mut self, kind: ExportKind, dir: &std::path::Path) {
+        self.export_dir = dir.to_path_buf();
+        let (deck, file, title, purpose): (_, _, _, fn(DeckId) -> Purpose) = match kind {
+            ExportKind::Backup(d) => (
+                d,
+                ".meno",
+                "Export deck, with your progress (.meno)",
+                Purpose::Export,
+            ),
+            ExportKind::Share(d) => (
+                d,
+                ".meno",
+                "Export to share, without your progress (.meno)",
+                Purpose::ExportShare,
+            ),
+            ExportKind::Anki(d) => (
+                d,
+                "-anki.txt",
+                "Export for Anki import (tab-separated)",
+                Purpose::ExportAnki,
+            ),
+        };
+        let name = self
+            .store
+            .deck(deck)
+            .ok()
+            .flatten()
+            .map(|d| file_stem(&d.name))
+            .unwrap_or_else(|| "deck".into());
+        let path = dir.join(format!("{name}{file}"));
+        self.modal = Some(Modal::Prompt {
+            title: title.into(),
+            input: TextInput::new(&path.to_string_lossy()),
+            purpose: purpose(deck),
+        });
     }
 
     /// Say what regenerating would do, and ask before doing it.

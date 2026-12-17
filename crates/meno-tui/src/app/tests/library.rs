@@ -97,9 +97,17 @@ fn a_deck_is_exported_for_anki_from_the_deck_screen() {
         vec![],
     );
     t.open_deck();
+    t.app.export_dir = std::env::temp_dir();
     t.key('e');
     t.key('a');
+    assert!(
+        matches!(t.app.modal, Some(Modal::FilePicker(_))),
+        "a folder is chosen first"
+    );
+    t.ctrl('d'); // save in the folder being browsed
     assert!(matches!(t.app.modal, Some(Modal::Prompt { .. })));
+    let suggested = t.text();
+    assert!(suggested.contains("Bio-anki.txt"), "{suggested}");
     let out = std::env::temp_dir().join(format!("meno-anki-{}.txt", std::process::id()));
     t.ctrl('u'); // replace the suggested file name
     t.type_str(out.to_str().unwrap());

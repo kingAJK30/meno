@@ -131,6 +131,8 @@ pub struct StudyConfig {
     pub second_look: bool,
     /// Also write why a right answer is right (one model call per answer).
     pub explain_correct: bool,
+    /// Where exports are offered to be saved. Empty means the Downloads folder.
+    pub export_dir: String,
 }
 
 impl Default for StudyConfig {
@@ -143,6 +145,7 @@ impl Default for StudyConfig {
             generate_in_endless: true,
             second_look: true,
             explain_correct: true,
+            export_dir: String::new(),
         }
     }
 }
@@ -390,6 +393,27 @@ impl Config {
 /// profile folder on Windows).
 pub fn home_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf())
+}
+
+impl Config {
+    /// The folder exports start in: the configured one, else Downloads, else home.
+    pub fn export_folder(&self) -> PathBuf {
+        let set = self.study.export_dir.trim();
+        let home = home_dir();
+        if let Some(rest) = set.strip_prefix("~/") {
+            if let Some(h) = &home {
+                return h.join(rest);
+            }
+        }
+        if !set.is_empty() {
+            return PathBuf::from(set);
+        }
+        match home {
+            Some(h) if h.join("Downloads").is_dir() => h.join("Downloads"),
+            Some(h) => h,
+            None => PathBuf::from("."),
+        }
+    }
 }
 
 /// Where meno keeps its files: XDG folders on Linux, `~/Library` on macOS and

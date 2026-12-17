@@ -18,6 +18,16 @@ pub enum NotesTarget {
     Deck(meno_core::store::DeckId),
 }
 
+/// Which export a chosen folder is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportKind {
+    /// A backup, with progress.
+    Backup(meno_core::store::DeckId),
+    /// A copy to share, without progress.
+    Share(meno_core::store::DeckId),
+    Anki(meno_core::store::DeckId),
+}
+
 /// What the picker is choosing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickMode {
@@ -25,6 +35,8 @@ pub enum PickMode {
     Decks,
     /// Note files, or a folder of them.
     Notes(NotesTarget),
+    /// A folder to save an export in, for the export of this kind.
+    Folder(ExportKind),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +50,8 @@ pub enum Outcome {
     Continue,
     Cancel,
     Chosen(PathBuf),
+    /// Several note files, ticked with Space.
+    ChosenMany(Vec<PathBuf>),
 }
 
 /// What importing a file would produce: deck name and question count, or why not.
@@ -55,6 +69,8 @@ pub struct FilePicker {
     pub error: Option<String>,
     /// Preview of the highlighted file: its path, and what it would import.
     pub preview: Option<(PathBuf, ImportPreview)>,
+    /// Note files ticked with Space, across folders (notes mode only).
+    pub picked: Vec<PathBuf>,
 }
 
 impl FilePicker {
@@ -64,6 +80,11 @@ impl FilePicker {
 
     pub fn notes(start: &Path, target: NotesTarget) -> Self {
         Self::with_mode(start, PickMode::Notes(target))
+    }
+
+    /// A browser for choosing the folder an export is saved in.
+    pub fn folder(start: &Path, kind: ExportKind) -> Self {
+        Self::with_mode(start, PickMode::Folder(kind))
     }
 
     fn with_mode(start: &Path, mode: PickMode) -> Self {
@@ -77,6 +98,7 @@ impl FilePicker {
             show_hidden: false,
             error: None,
             preview: None,
+            picked: Vec::new(),
         };
         p.reload();
         p
@@ -87,6 +109,7 @@ impl FilePicker {
         match self.mode {
             PickMode::Decks => has_deck_extension(name),
             PickMode::Notes(_) => meno_core::ingest::is_supported(name),
+            PickMode::Folder(_) => false,
         }
     }
 
@@ -116,7 +139,11 @@ impl FilePicker {
                         })
                     })
                     .filter(|e| self.show_hidden || !e.name.starts_with('.'))
-                    .filter(|e| e.is_dir || self.show_all || self.wanted(&e.name))
+                    .filter(|e| {
+                        e.is_dir
+                            || (!matches!(self.mode, PickMode::Folder(_))
+                                && (self.show_all || self.wanted(&e.name)))
+                    })
                     .collect();
                 found.sort_by(|a, b| {
                     b.is_dir
@@ -214,7 +241,15 @@ impl FilePicker {
                     if e.is_dir {
                         self.go(e.path);
                     } else {
-                        return Outcome::Chosen(e.path);
+                        if self.picked.is_empty() {
+                            return Outcome::Chosen(e.path);
+                        }
+                        // Ticked files are chosen, and so is the one under the cursor.
+                        let mut all = std::mem::take(&mut self.picked);
+                        if !all.contains(&e.path) {
+                            all.push(e.path);
+                        }
+                        return Outcome::ChosenMany(all);
                     }
                 }
             }
@@ -229,8 +264,26 @@ impl FilePicker {
                 self.show_all = !self.show_all;
                 self.reload();
             }
+            // Tick or untick the note under the cursor (with nothing typed in the filter).
+            KeyCode::Char(' ')
+                if matches!(self.mode, PickMode::Notes(_)) && self.filter.value().is_empty() =>
+            {
+                if let Some(e) = self.selected().filter(|e| !e.is_dir).cloned() {
+                    match self.picked.iter().position(|p| *p == e.path) {
+                        Some(i) => {
+                            self.picked.remove(i);
+                        }
+                        None => self.picked.push(e.path),
+                    }
+                    if n > 0 {
+                        self.sel = (self.sel + 1).min(n - 1);
+                    }
+                }
+            }
             // Add a whole folder of notes: the highlighted one, or the one being browsed.
-            KeyCode::Char('d') if ctrl && matches!(self.mode, PickMode::Notes(_)) => {
+            KeyCode::Char('d')
+                if ctrl && matches!(self.mode, PickMode::Notes(_) | PickMode::Folder(_)) =>
+            {
                 let dir = self
                     .selected()
                     .filter(|e| e.is_dir && e.name != "..")
@@ -338,6 +391,58 @@ mod tests {
         p.handle_key(key(KeyCode::Right));
         p.handle_key(key(KeyCode::Backspace));
         assert_eq!(p.dir, d);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn space_ticks_several_notes_and_enter_adds_them_together() {
+        let d = std::env::temp_dir().join(format!("meno-multi-{}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        for f in ["a.md", "b.md", "c.md"] {
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        std::fs::write(d.join("sub").join("deep.md"), "x").unwrap();
+        let mut p = FilePicker::notes(&d, NotesTarget::New("N".into()));
+        // Rows: .., sub, a.md, b.md, c.md
+        p.handle_key(key(KeyCode::Down));
+        p.handle_key(key(KeyCode::Down)); // a.md
+        p.handle_key(key(KeyCode::Char(' '))); // ticks a.md, moves to b.md
+        p.handle_key(key(KeyCode::Down)); // c.md
+        p.handle_key(key(KeyCode::Char(' '))); // ticks c.md
+        assert_eq!(p.picked, vec![d.join("a.md"), d.join("c.md")]);
+        // Ticks survive browsing into another folder.
+        p.handle_key(key(KeyCode::Up));
+        p.handle_key(key(KeyCode::Up));
+        p.handle_key(key(KeyCode::Up)); // sub
+        p.handle_key(key(KeyCode::Enter));
+        p.handle_key(key(KeyCode::Down)); // deep.md
+        match p.handle_key(key(KeyCode::Enter)) {
+            Outcome::ChosenMany(all) => assert_eq!(
+                all,
+                vec![
+                    d.join("a.md"),
+                    d.join("c.md"),
+                    d.join("sub").join("deep.md")
+                ]
+            ),
+            _ => panic!("Enter on a file with files ticked adds them all"),
+        }
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_space_still_types_into_the_filter_once_there_is_one() {
+        let d = std::env::temp_dir().join(format!("meno-space-{}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("my notes.md"), "x").unwrap();
+        let mut p = FilePicker::notes(&d, NotesTarget::New("N".into()));
+        for c in "my n".chars() {
+            p.handle_key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(p.filter.value(), "my n");
+        assert!(p.picked.is_empty());
         std::fs::remove_dir_all(&d).ok();
     }
 
