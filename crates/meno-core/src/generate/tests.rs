@@ -468,3 +468,17 @@ fn other_existing_questions_are_still_kept_out_beside_a_missed_one() {
     assert!(listed.contains("What makes ATP?"), "{p}");
     assert!(!listed.contains("glycolysis"), "{p}");
 }
+
+#[test]
+fn explainers_are_told_to_be_neutral_and_not_to_invent_mistakes() {
+    let it = short("What gas is released?", "Oxygen");
+    let llm = FakeLlm::ok(["Fine.", "Fine."]);
+    explain_wrong(&llm, &it, "O2", None).unwrap();
+    explain_right(&llm, &it, "Oxygen", None).unwrap();
+    let seen = llm.seen.lock().unwrap();
+    for s in seen.iter() {
+        assert!(s[0].content.contains("no praise"));
+        assert!(s[0].content.contains("**bold**"));
+    }
+    assert!(seen[0][0].content.contains("do not invent a mistake"));
+}

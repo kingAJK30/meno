@@ -39,27 +39,44 @@ pub fn esc(s: &str) -> String {
     out
 }
 
-/// Text from a deck, made safe for HTML. Math is found the way the core
-/// finds it and left as TeX in a `.tex` span for KaTeX to typeset in the
-/// browser; without scripts the source shows instead.
+/// Text from a deck, made safe for HTML. Light markdown (bold, italic, code,
+/// bullets) becomes tags. Math is found the way the core finds it and left as
+/// TeX in a `.tex` span for KaTeX to typeset in the browser; without scripts
+/// the source shows instead.
 fn tx(s: &str) -> String {
-    use meno_core::tex::{spans, Span};
-    if !s.contains('$') && !s.contains('\\') {
-        return esc(s);
-    }
+    use meno_core::markup::{parse, Piece};
+    use meno_core::tex::{has_bare_script, split_bare, Span};
+    let math = |out: &mut String, src: &str, display: bool| {
+        let _ = write!(
+            out,
+            r#"<span class="tex" data-display="{}">{}</span>"#,
+            u8::from(display),
+            esc(src)
+        );
+    };
     let mut out = String::with_capacity(s.len());
-    for sp in spans(s) {
-        match sp {
-            Span::Text(t) => out.push_str(&esc(&t)),
-            Span::Math { src, display } => {
-                let _ = write!(
-                    out,
-                    r#"<span class="tex" data-display="{}">{}</span>"#,
-                    u8::from(display),
-                    esc(&src)
-                );
+    for seg in parse(s) {
+        let (open, close) = match (seg.code, seg.bold, seg.italic) {
+            (true, _, _) => ("<code>", "</code>"),
+            (_, true, true) => ("<strong><em>", "</em></strong>"),
+            (_, true, false) => ("<strong>", "</strong>"),
+            (_, false, true) => ("<em>", "</em>"),
+            _ => ("", ""),
+        };
+        out.push_str(open);
+        match seg.piece {
+            Piece::Text(t) if !seg.code && has_bare_script(&t) => {
+                for sp in split_bare(&t) {
+                    match sp {
+                        Span::Text(t) => out.push_str(&esc(&t)),
+                        Span::Math { src, display } => math(&mut out, &src, display),
+                    }
+                }
             }
+            Piece::Text(t) => out.push_str(&esc(&t)),
+            Piece::Math { src, display } => math(&mut out, &src, display),
         }
+        out.push_str(close);
     }
     out
 }
@@ -732,5 +749,30 @@ mod tests {
             r#"Solve &lt;b&gt; <span class="tex" data-display="0">x^2 &lt; 1</span> or <span class="tex" data-display="1">\frac{1}{2}</span>"#
         );
         assert_eq!(tx("between $5 and $10"), "between $5 and $10");
+    }
+}
+
+#[cfg(test)]
+mod markup_tests {
+    use super::tx;
+
+    #[test]
+    fn light_markdown_becomes_tags_and_the_rest_is_escaped() {
+        assert_eq!(
+            tx("**bold** <i> *it* `c<d`"),
+            "<strong>bold</strong> &lt;i&gt; <em>it</em> <code>c&lt;d</code>"
+        );
+        assert_eq!(
+            tx("**$x^2$**"),
+            r#"<strong><span class="tex" data-display="0">x^2</span></strong>"#
+        );
+    }
+
+    #[test]
+    fn scripts_without_dollars_are_typeset() {
+        assert_eq!(
+            tx("H_2O"),
+            r#"H<span class="tex" data-display="0">_2</span>O"#
+        );
     }
 }

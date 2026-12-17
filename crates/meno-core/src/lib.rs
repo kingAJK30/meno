@@ -12,6 +12,7 @@ pub mod grade;
 pub mod ingest;
 pub mod input;
 pub mod llm;
+pub mod markup;
 pub mod mastery;
 pub mod meta;
 pub mod model;

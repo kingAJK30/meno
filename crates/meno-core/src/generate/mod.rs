@@ -156,7 +156,7 @@ const SCHEMA: &str = r#"Reply with ONLY a JSON array. Each element is one of:
 Exactly one option is correct in a choice question.
 In a cloze, put the real missing term inside the double braces (as {{Everest}} above), never a placeholder such as "answer" or "blank".
 A cloze is one sentence (two at most), taken or adapted from the notes, never a whole paragraph.
-Write mathematics as TeX between dollar signs, for example $x^2 + 1$ or $\frac{a}{b}$.
+Write mathematics as TeX between dollar signs, for example $x^2 + 1$ or $\frac{a}{b}$; always use dollar signs for formulas, exponents and subscripts ($10^{-3}$, $H_2O$), and plain words for everything else. The only formatting allowed is **bold** for a key term, *italic* and `code`; no headings, tables or links.
 Every element also has "rote": true when the question is a fact to memorise (a term, name, date, number or formula) and false when it asks why or how, or to apply, compare or explain; and "concepts": one or two short topic names (two to four words) from the notes, for example "concepts":["Cell respiration"]. Never leave out "rote" or "concepts".
 Every element is one complete JSON object that starts with {"type":..., and every [ and { you open is closed."#;
 

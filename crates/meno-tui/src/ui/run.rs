@@ -41,7 +41,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App, run: &Run) {
     ])
     .areas(inner);
     f.render_widget(
-        Paragraph::new(prompt_text(d))
+        Paragraph::new(rich(&d.display_prompt()))
             .style(bold())
             .wrap(Wrap { trim: false }),
         prompt_area,
@@ -96,10 +96,7 @@ fn draw_feedback(f: &mut Frame, area: Rect, d: &ItemDraft, fb: &Feedback, spin: 
     match &fb.explanation {
         Explanation::Ready(why) => {
             lines.push(Line::from(""));
-            lines.push(Line::from(vec![
-                Span::styled("Why: ", dim()),
-                Span::raw(tx(why)),
-            ]));
+            lines.extend(labeled("Why: ", why));
         }
         Explanation::Pending => {
             lines.push(Line::from(""));
@@ -109,14 +106,11 @@ fn draw_feedback(f: &mut Frame, area: Rect, d: &ItemDraft, fb: &Feedback, spin: 
     }
     for q in &fb.followups {
         lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled("You asked: ", dim()),
-            Span::raw(tx(&q.question)),
-        ]));
-        lines.push(match &q.answer {
-            Some(a) => Line::from(tx(a)),
-            None => Line::from(format!("{spin} Thinking…")).style(dim()),
-        });
+        lines.extend(labeled("You asked: ", &q.question));
+        match &q.answer {
+            Some(a) => lines.extend(rich(a)),
+            None => lines.push(Line::from(format!("{spin} Thinking…")).style(dim())),
+        }
     }
     if let Some(src) = &fb.source {
         lines.push(Line::from(""));
@@ -167,10 +161,7 @@ fn draw_back(f: &mut Frame, area: Rect, d: &ItemDraft) {
     ])];
     if let Some(why) = &d.explanation {
         lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled("Why: ", dim()),
-            Span::raw(tx(why)),
-        ]));
+        lines.extend(labeled("Why: ", why));
     }
     lines.push(Line::from(""));
     lines.push(Line::from("How well did you remember?").style(bold()));

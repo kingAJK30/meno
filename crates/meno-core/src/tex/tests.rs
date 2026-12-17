@@ -295,3 +295,29 @@ fn display_and_plain_differ_only_by_style_not_by_structure() {
     assert_eq!(render(src), "(x+1)/2 + √y");
     assert_eq!(render_plain(src), "x+1/2 + sqrt(y)");
 }
+
+#[test]
+fn scripts_in_math_become_unicode() {
+    assert_eq!(
+        render("$x_1$ $H_2O$ $10^{-3}$ $v_{max}$"),
+        "x₁ H₂O 10⁻³ vₘₐₓ"
+    );
+    assert_eq!(render(r"$\text{m s}^{-1}$"), "m s⁻¹");
+}
+
+#[test]
+fn scripts_written_without_dollars_are_set_too() {
+    assert_eq!(render("H_2O and x^2 and 10^{-3}"), "H₂O and x² and 10⁻³");
+    assert_eq!(render("2^n and e^x"), "2ⁿ and eˣ");
+    // Identifiers and prose are left alone.
+    assert_eq!(
+        render("my_variable and snake_case"),
+        "my_variable and snake_case"
+    );
+    assert_eq!(render("a ^ b and _x"), "a ^ b and _x");
+}
+
+#[test]
+fn bare_scripts_are_not_applied_when_grading() {
+    assert_eq!(render_plain("x^2"), "x^2");
+}

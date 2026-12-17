@@ -35,7 +35,56 @@ fn bold() -> Style {
 
 /// TeX math rendered as Unicode, for display. The stored text stays TeX.
 pub fn tx(s: &str) -> String {
-    meno_core::tex::render(s)
+    meno_core::markup::plain(s)
+}
+
+/// Model text with its light markdown set as styles: bold, italic, code.
+/// Math is rendered as Unicode. Lines are split at newlines.
+pub fn rich(s: &str) -> Vec<Line<'static>> {
+    use meno_core::markup::{display, parse};
+    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    for seg in parse(s) {
+        let mut style = Style::new();
+        if seg.bold {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        if seg.italic {
+            style = style.add_modifier(Modifier::ITALIC);
+        }
+        if seg.code {
+            style = style.fg(Color::Yellow);
+        }
+        let text = if seg.code {
+            match &seg.piece {
+                meno_core::markup::Piece::Text(t) => t.clone(),
+                p => display(p),
+            }
+        } else {
+            display(&seg.piece)
+        };
+        for (i, part) in text.split('\n').enumerate() {
+            if i > 0 {
+                lines.push(Vec::new());
+            }
+            if !part.is_empty() {
+                if let Some(last) = lines.last_mut() {
+                    last.push(Span::styled(part.to_string(), style));
+                }
+            }
+        }
+    }
+    lines.into_iter().map(Line::from).collect()
+}
+
+/// `rich` text with a dim label in front of its first line.
+pub fn labeled(label: &str, s: &str) -> Vec<Line<'static>> {
+    let mut lines = rich(s);
+    if let Some(first) = lines.first_mut() {
+        first
+            .spans
+            .insert(0, Span::styled(label.to_string(), dim()));
+    }
+    lines
 }
 
 /// The answer as text, for showing what was expected.
