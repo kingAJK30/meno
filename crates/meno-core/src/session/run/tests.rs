@@ -33,6 +33,7 @@ struct FakeEnv {
     unclear: Vec<ItemId>,
     followed: Vec<String>,
     explained_right: Vec<bool>,
+    rules: Vec<String>,
 }
 
 impl FakeEnv {
@@ -60,6 +61,7 @@ impl FakeEnv {
             unclear: vec![],
             followed: vec![],
             explained_right: vec![],
+            rules: vec![],
         }
     }
 
@@ -105,6 +107,10 @@ impl RunEnv for FakeEnv {
             return Err("locked".into());
         }
         self.deleted.push(item);
+        Ok(())
+    }
+    fn add_rule(&mut self, _deck: DeckId, rule: &str) -> Result<(), String> {
+        self.rules.push(rule.to_string());
         Ok(())
     }
     fn generate(&mut self, ask: Ask, deck: DeckId, _misses: Vec<ItemDraft>, count: usize) -> bool {
@@ -510,6 +516,33 @@ fn e_asks_the_host_to_edit_and_the_edit_reaches_every_waiting_copy() {
     fixed.prompt = "fixed?".into();
     run.item_edited(shown, fixed);
     assert_eq!(run.item().unwrap().draft.prompt, "fixed?");
+}
+
+#[test]
+fn c_turns_a_critique_into_a_rule_and_replaces_the_question() {
+    let mut env = FakeEnv::new();
+    let mut run = start(RunKind::Endless, THREE, &mut env);
+    let shown = run.item().unwrap().id;
+    typ(&mut run, &mut env, "nope");
+    key(&mut run, &mut env, KeyCode::Enter);
+    assert_eq!(
+        key(&mut run, &mut env, KeyCode::Char('c')),
+        Signal::Continue,
+        "not while the model is still checking the answer"
+    );
+    key(&mut run, &mut env, KeyCode::Char('n'));
+    assert_eq!(
+        key(&mut run, &mut env, KeyCode::Char('c')),
+        Signal::Critique
+    );
+    run.critique("  no date questions ", &mut env);
+    assert_eq!(env.rules, ["no date questions"]);
+    assert_eq!(env.deleted, [shown]);
+    assert_ne!(run.item().map(|i| i.id), Some(shown));
+    assert!(
+        env.reviews.is_empty(),
+        "a critiqued question is not an answer"
+    );
 }
 
 #[test]

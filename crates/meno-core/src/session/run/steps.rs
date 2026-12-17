@@ -164,6 +164,7 @@ impl Run {
             KeyCode::Char('n') => self.decide(false, env),
             KeyCode::Char('e') => return self.edit_current(),
             KeyCode::Char('u') => return self.mark_unclear(env),
+            KeyCode::Char('c') if fb.verdict().is_some() => return Signal::Critique,
             KeyCode::Char('f') if matches!(fb.explanation, Explanation::Ready(_)) => {
                 return Signal::Followup
             }
@@ -232,6 +233,34 @@ impl Run {
         }
         self.questions.exclude(id);
         env.notify("Question deleted".into(), false);
+        self.top_up(env);
+        self.present_next(env)
+    }
+
+    /// The learner critiqued this question ("no date questions"): the note
+    /// becomes a standing rule of the deck, the question is removed, and the
+    /// next one is shown (a replacement is written under the new rule).
+    pub fn critique(&mut self, text: &str, env: &mut dyn RunEnv) -> Signal {
+        let text = text.trim();
+        let Some((id, deck)) = self.item().map(|i| (i.id, i.deck_id)) else {
+            return Signal::Continue;
+        };
+        if text.is_empty() {
+            return Signal::Continue;
+        }
+        if let Err(e) = env.add_rule(deck, text) {
+            env.notify(e, true);
+            return Signal::Continue;
+        }
+        if let Err(e) = env.delete_item(id) {
+            env.notify(e, true);
+            return Signal::Continue;
+        }
+        self.questions.exclude(id);
+        env.notify(
+            "Noted: new questions will follow that rule, and this one is gone".into(),
+            false,
+        );
         self.top_up(env);
         self.present_next(env)
     }

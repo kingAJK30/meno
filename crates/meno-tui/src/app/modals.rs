@@ -29,6 +29,7 @@ pub enum Purpose {
     EndRun,
     /// A question about the explanation of a wrong answer.
     FollowUp,
+    Critique,
 }
 
 pub enum Modal {
@@ -400,6 +401,11 @@ impl App {
             Purpose::FollowUp => {
                 self.with_run(|run, env| run.ask_followup(&value, env));
             }
+            Purpose::Critique => {
+                if let Some(signal) = self.with_run(|run, env| run.critique(&value, env)) {
+                    self.settle(signal);
+                }
+            }
             Purpose::Export(deck) | Purpose::ExportShare(deck) if !value.is_empty() => {
                 let progress = matches!(purpose, Purpose::Export(_));
                 match files::export_archive_file(
@@ -450,6 +456,7 @@ impl App {
             Purpose::EndRun => self.finish_run(),
             Purpose::NewDeck
             | Purpose::FollowUp
+            | Purpose::Critique
             | Purpose::Export(_)
             | Purpose::ExportShare(_)
             | Purpose::ExportAnki(_) => {}

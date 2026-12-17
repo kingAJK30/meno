@@ -194,6 +194,9 @@ impl Desk<'_> {
     }
 }
 
+/// The most standing rules a deck keeps.
+pub const MAX_RULES: usize = 12;
+
 impl RunEnv for Desk<'_> {
     fn settings(&self) -> RunSettings {
         RunSettings {
@@ -260,6 +263,22 @@ impl RunEnv for Desk<'_> {
 
     fn delete_item(&mut self, item: ItemId) -> Result<(), String> {
         self.store.delete_item(item).map_err(text)
+    }
+
+    fn add_rule(&mut self, deck: DeckId, rule: &str) -> Result<(), String> {
+        let mut style = self.store.deck_style(deck).map_err(text)?;
+        let rule: String = rule.split_whitespace().collect::<Vec<_>>().join(" ");
+        let rule: String = rule.chars().take(140).collect();
+        if !style.avoid.iter().any(|r| r.eq_ignore_ascii_case(&rule)) {
+            if style.avoid.len() >= MAX_RULES {
+                return Err(format!(
+                    "A deck keeps {MAX_RULES} rules. Remove one first (m on the deck screen)"
+                ));
+            }
+            style.avoid.push(rule);
+            self.store.set_deck_style(deck, &style).map_err(text)?;
+        }
+        Ok(())
     }
 
     fn generate(&mut self, ask: Ask, deck: DeckId, misses: Vec<ItemDraft>, count: usize) -> bool {

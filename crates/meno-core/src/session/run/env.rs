@@ -71,6 +71,11 @@ pub trait RunEnv {
     /// Delete a question for good.
     fn delete_item(&mut self, item: ItemId) -> Result<(), String>;
 
+    /// Remember a standing rule for the deck's new questions, from a critique.
+    fn add_rule(&mut self, _deck: DeckId, _rule: &str) -> Result<(), String> {
+        Err("Rules are not available here".into())
+    }
+
     /// Ask the model for new questions for a deck. Returns whether a request was made.
     fn generate(&mut self, ask: Ask, deck: DeckId, misses: Vec<ItemDraft>, count: usize) -> bool;
 
