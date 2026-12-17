@@ -5,42 +5,129 @@ use crate::app::Modal;
 use meno_core::config::QuestionType;
 use ratatui::widgets::Clear;
 
-const HELP: &str = "How Meno works
+const HELP_LIBRARY: &str = "Library
 
-  Add your notes to a deck and your AI model writes questions from
-  them. Study asks them endlessly, choosing what you need most.
-  Flashcards and Tests are there too, under the deck's keys below.
+  Study
+    Enter   study the selected deck, endlessly
+    F       flashcards for every deck
+    o       open the deck
 
-Library
-  Enter study       o open the deck       N new deck (from notes, or a file)
-  F flashcards for every deck             S stats      s settings
-  D delete deck     q quit
+  Make and manage
+    N       new deck (from your notes, or from a file)
+    D       delete the deck
 
-Deck
-  n study           m question style (how hard, which kinds)
-  a add notes       Enter edit a question      + add a question
-  d delete a question                          Tab questions / notes
-  g write questions (add more, or replace them all from the notes)
-  e export (a backup, a copy to share, or for Anki)
-  f flashcards      D delete deck              Esc back
+  Elsewhere
+    S stats      s settings      q quit
 
-Studying
-  Enter checks your answer      Ctrl-G I don't know
-  After an answer:  Enter next   e edit   d delete (press twice)
-                    u the question is unclear   f ask about the explanation
-                    c critique it (it is removed, and the note becomes a rule)
-                    y / n overrule the mark
-  Flashcards:  Space shows the answer, then 1 Again  2 Hard  3 Good  4 Easy
-  Esc ends the session; what you answered is kept.
+Press any key to close.";
 
-Settings
-  Enter changes a setting and saves it at once. t tests the connection.
+const HELP_CATEGORIES: &str = "Deck
+
+  Study
+    n       study this deck, endlessly
+    f       flashcards
+    t       write new questions while studying, on or off
+
+  Write
+    g       write questions (add more, or replace them all from the notes)
+    a       add notes
+    m       question style: how hard, which kinds, and the rules from critiques
+    e       export (a backup, a copy to share, or for Anki)
+
+  Categories (this list)
+    c       new category        r  rename it (a name that exists merges them)
+    d       delete it           T  let the model group them into broad ones
+    l       every question      Tab  notes      Esc  back
+
+Press any key to close.";
+
+const HELP_QUESTIONS: &str = "Questions
+
+  Enter   edit the question
+  +       add a question
+  d       delete the question
+
+  Tab     the notes        Esc  back to the categories
+
+Press any key to close.";
+
+const HELP_NOTES: &str = "Notes
+
+  a       add notes (a file, a folder, or several files with Space)
+  d       delete the note; its questions are kept
+
+  Tab     back to the list        Esc  back
+
+Press any key to close.";
+
+const HELP_ANSWER: &str = "Answering
+
+  Enter   check your answer
+  Ctrl-G  I don't know
+  Esc     end the session; what you answered is kept
+
+Press any key to close.";
+
+const HELP_FEEDBACK: &str = "After an answer
+
+  Enter   next question
+  y / n   overrule the mark
+  f       ask about the explanation
+
+  e       edit the question          d  delete it (press twice)
+  u       the question is unclear    c  critique it: it is removed,
+                                        and your note becomes a rule
+
+  Esc     end the session; what you answered is kept
+
+Press any key to close.";
+
+const HELP_CARDS: &str = "Flashcards
+
+  Space   show the answer
+  1 Again   2 Hard   3 Good   4 Easy
+  Esc     end the session; what you answered is kept
+
+Press any key to close.";
+
+const HELP_SETTINGS: &str = "Settings
+
+  Enter   change a setting (it is saved at once)
+  t       test the connection to your model
+  Esc     back
+
+Press any key to close.";
+
+const HELP_OTHER: &str = "Meno
+
+  Esc     back
+  ?       help for the screen you are on
 
 The deck file format is described in docs/decks.md.
 
 Press any key to close.";
 
-pub(super) fn draw(f: &mut Frame, m: &Modal) {
+/// The help for the screen under the modal: only the keys that work there.
+pub(super) fn help_for(screen: &crate::app::Screen) -> &'static str {
+    use crate::app::{Pane, Screen, Step};
+    match screen {
+        Screen::Library(_) => HELP_LIBRARY,
+        Screen::Deck(dv) => match dv.focus {
+            Pane::Categories => HELP_CATEGORIES,
+            Pane::Questions => HELP_QUESTIONS,
+            Pane::Notes => HELP_NOTES,
+        },
+        Screen::Run(run) => match run.active().map(|a| &a.step) {
+            Some(Step::Feedback(_)) => HELP_FEEDBACK,
+            Some(Step::Front | Step::Back) => HELP_CARDS,
+            _ => HELP_ANSWER,
+        },
+        Screen::Settings(_) => HELP_SETTINGS,
+        _ => HELP_OTHER,
+    }
+}
+
+pub(super) fn draw(f: &mut Frame, m: &Modal, screen: &crate::app::Screen) {
     let area = f.area();
     match m {
         Modal::FilePicker(p) => draw_picker(f, p),
@@ -103,10 +190,11 @@ pub(super) fn draw(f: &mut Frame, m: &Modal) {
             );
         }
         Modal::Help => {
-            let r = centered(area, 78, 34);
+            let text = help_for(screen);
+            let r = centered(area, 72, text.lines().count() as u16 + 2);
             f.render_widget(Clear, r);
             f.render_widget(
-                Paragraph::new(HELP)
+                Paragraph::new(text)
                     .block(Block::new().borders(Borders::ALL).title(" Help "))
                     .wrap(Wrap { trim: false }),
                 r,

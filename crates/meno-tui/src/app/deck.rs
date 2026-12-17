@@ -223,6 +223,7 @@ impl App {
         let notes = self.store.notes(id)?;
         let sel = sel.min(rows.len().saturating_sub(1));
         // Refreshing the deck that is already open keeps the cursor where it was.
+        let fresh = !matches!(&self.screen, Screen::Deck(old) if old.deck.id == id);
         let (focus, left, note_sel, cat_sel) = match &self.screen {
             Screen::Deck(old) if old.deck.id == id => {
                 (old.focus, old.left, old.note_sel, old.cat_sel)
@@ -267,6 +268,16 @@ impl App {
                 .deck_generates(id)?
                 .unwrap_or(self.cfg.study.generate_in_endless),
         });
+        if fresh {
+            if let Screen::Deck(dv) = &self.screen {
+                let n = dv.categories.len();
+                if n > meno_core::categories::TOO_MANY {
+                    self.set_status(format!(
+                        "This deck has {n} narrow topics. Press T to merge them into a few broad categories"
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 

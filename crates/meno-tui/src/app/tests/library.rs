@@ -197,25 +197,37 @@ fn the_keys_left_off_the_footer_still_work_and_are_in_the_help() {
     // The help names them.
     t.key('?');
     let help = t.text_at(120, 40);
-    for word in [
-        "stats",
-        "settings",
-        "flashcards",
-        "question style",
-        "export",
-        "overrule the mark",
-    ] {
+    for word in ["stats", "settings", "flashcards", "new deck"] {
         assert!(help.contains(word), "help should mention {word:?}:\n{help}");
     }
     t.key('x');
-    // A key left off the footer still works, and `?` is there while reading feedback too.
+    // The deck's help is about the deck, not the library.
     t.open_deck();
+    t.key('?');
+    let help = t.text_at(120, 40);
+    for word in ["question style", "export", "categories"] {
+        assert!(
+            help.contains(word),
+            "the deck help should mention {word:?}:\n{help}"
+        );
+    }
+    assert!(
+        !help.contains("new deck"),
+        "and not the library's keys:\n{help}"
+    );
+    t.key('x');
+    // A key left off the footer still works, and `?` is there while reading feedback too.
     t.key('n');
     t.type_str("zzz");
     t.enter();
     assert!(t.app.modal.is_none());
     t.key('?');
     assert!(t.app.modal.is_some(), "? opens the help after an answer");
+    let help = t.text_at(120, 40);
+    assert!(
+        help.contains("overrule the mark") && help.contains("critique"),
+        "{help}"
+    );
     t.key('x');
     assert!(t.in_feedback(), "and closing it returns to the answer");
 }

@@ -135,7 +135,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_status(f, status, app);
     f.render_widget(Paragraph::new(hint).style(dim()), hints);
     if let Some(m) = &app.modal {
-        modals::draw(f, m);
+        modals::draw(f, m, &app.screen);
     }
 }
 
