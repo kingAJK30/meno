@@ -4,6 +4,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## Unreleased
 
+(Release candidate: 0.9.0-rc.6, 2026-12-16.)
+
 ### Added
 - **`meno uninstall`.** Lists what it will remove and asks first. Your decks and settings are kept unless you pass `--purge`; for a copy installed with brew, scoop or nix it prints that tool's own uninstall command instead. Ollama and Tesseract are left alone.
 - **Categories.** A deck's mastery is kept under ten to fifteen broad categories that the model proposes when questions are first written from your notes, and every question goes under one. On the deck screen you can add, rename, merge and delete them (`c`, `r`, `d`), or have the model group a deck's many narrow topics into a few (`T`). The categories are chosen from excerpts spread over all of your notes, so a long document (a course description, a textbook) is covered from end to end;; `P` finds categories for anything the current ones miss. The first batch of questions is spread over the whole document as well. The deck screen now leads with them; the list of questions is one key away (`l`). Questions are chosen so every category gets its turn before the weakest is pressed again. See ADR 0016.
