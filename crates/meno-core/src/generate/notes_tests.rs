@@ -268,3 +268,77 @@ fn harder_levels_may_derive_an_answer_from_the_notes_but_easy_must_quote_it() {
     );
     assert!(!easy.contains("follow directly"));
 }
+
+fn slow() -> LlmError {
+    LlmError::Unreachable("operation timed out".into())
+}
+
+fn two_groups() -> [NoteGroup; 2] {
+    [
+        NoteGroup {
+            chunks: vec!["a".into()],
+            note: Some(1),
+        },
+        NoteGroup {
+            chunks: vec!["b".into()],
+            note: Some(2),
+        },
+    ]
+}
+
+#[test]
+fn a_slow_group_is_asked_again_for_fewer_questions() {
+    let llm = FakeLlm::new([Err(slow()), Ok(one("Quick?")), Ok(PASS.into())]);
+    let group = &two_groups()[..1];
+    let got = generate_from_notes(&llm, "D", &[], &[], 4, group, &cfg()).unwrap();
+    assert_eq!(got.report.accepted.len(), 1);
+    assert_eq!(got.failed_groups, 0, "the retry worked");
+    let seen = llm.seen.lock().unwrap();
+    assert!(
+        seen[0][1].content.contains("Write 6 "),
+        "{}",
+        seen[0][1].content
+    );
+    assert!(
+        seen[1][1].content.contains("Write 3 "),
+        "{}",
+        seen[1][1].content
+    );
+}
+
+#[test]
+fn a_group_that_stays_too_slow_is_skipped_and_counted() {
+    let llm = FakeLlm::new([Err(slow()), Ok(one("Second?")), Ok(PASS.into())]);
+    let got = generate_from_notes(&llm, "D", &[], &[], 2, &two_groups(), &cfg()).unwrap();
+    assert_eq!(got.report.accepted.len(), 1);
+    assert_eq!(got.failed_groups, 1);
+    let all_slow = FakeLlm::new([Err(slow()), Err(slow()), Err(slow())]);
+    let e = generate_from_notes(&all_slow, "D", &[], &[], 2, &two_groups(), &cfg());
+    assert!(
+        e.unwrap_err().is_timeout(),
+        "nothing written: the error is reported"
+    );
+}
+
+#[test]
+fn each_group_is_reported_as_soon_as_it_is_done() {
+    let llm = FakeLlm::new([
+        Ok(one("One?")),
+        Ok(PASS.into()),
+        Ok(one("Two?")),
+        Ok(PASS.into()),
+    ]);
+    let mut seen = Vec::new();
+    generate_from_notes_with(
+        &llm,
+        "D",
+        &[],
+        &[],
+        2,
+        &two_groups(),
+        &cfg(),
+        &mut |r, n| seen.push((r.accepted.len(), n.to_vec())),
+    )
+    .unwrap();
+    assert_eq!(seen, vec![(1, vec![Some(1)]), (1, vec![Some(2)])]);
+}

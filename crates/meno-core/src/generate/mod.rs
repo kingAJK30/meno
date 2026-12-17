@@ -76,7 +76,7 @@ mod from_notes;
 mod parse;
 mod tutor;
 
-pub use from_notes::{generate_from_notes, Grouped, NoteGroup};
+pub use from_notes::{generate_from_notes, generate_from_notes_with, Grouped, NoteGroup};
 use parse::{extract, parse_candidates};
 pub use tutor::{answer_followup, explain_right, explain_wrong, judge_answer, reword_question};
 

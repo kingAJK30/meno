@@ -16,6 +16,21 @@ pub struct Generation {
     pub notes: Vec<Option<NoteId>>,
     /// The questions this replaces (a rebuild); empty for plain generation.
     pub replacing: Vec<ItemId>,
+    /// Set when the job reports group by group: how far it has got.
+    pub progress: Option<Progress>,
+}
+
+/// How far a job that reports group by group has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    /// Questions written so far, this group included.
+    pub written: usize,
+    /// Questions asked for in all.
+    pub wanted: usize,
+    /// Groups the model was too slow to write.
+    pub failed_groups: usize,
+    /// This is the closing report: nothing more is coming.
+    pub last: bool,
 }
 
 /// What happened, and who needs to hear about it.
@@ -45,6 +60,7 @@ pub fn settle(store: &mut Store, done: Generation, live: bool) -> Settled {
         report,
         notes,
         replacing,
+        progress,
     } = done;
     let rebuilding = !replacing.is_empty();
     let report = match report {
@@ -80,6 +96,37 @@ pub fn settle(store: &mut Store, done: Generation, live: bool) -> Settled {
     if live {
         return Settled {
             outcome: Delivery::ForRun(added),
+            save_failed,
+        };
+    }
+    if let Some(p) = progress {
+        let (message, error) = if !p.last {
+            (
+                format!(
+                    "Wrote {} of {} questions for \"{deck_name}\" so far…",
+                    p.written, p.wanted
+                ),
+                false,
+            )
+        } else if p.failed_groups > 0 && p.written < p.wanted {
+            (
+                format!(
+                    "Added {} of {} questions to \"{deck_name}\": the model was too slow for the rest. Write more to try again",
+                    p.written, p.wanted
+                ),
+                true,
+            )
+        } else {
+            (
+                format!("Added {} questions to \"{deck_name}\"", p.written),
+                false,
+            )
+        };
+        return Settled {
+            outcome: Delivery::Told {
+                message,
+                error: error || save_failed.is_some(),
+            },
             save_failed,
         };
     }
@@ -189,6 +236,7 @@ mod tests {
             report,
             notes: vec![],
             replacing,
+            progress: None,
         }
     }
 

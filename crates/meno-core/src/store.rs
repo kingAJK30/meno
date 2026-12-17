@@ -1105,6 +1105,7 @@ mod failure_tests {
             report: Ok(report),
             notes: vec![None, None],
             replacing: old.clone(),
+            progress: None,
         };
         let r = settle(&mut s, done, false);
         let after: Vec<ItemId> = s.items(id).unwrap().iter().map(|i| i.id).collect();

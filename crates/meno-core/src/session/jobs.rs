@@ -7,14 +7,16 @@
 
 use std::sync::Arc;
 
-use super::settle::Generation;
+use super::settle::{Generation, Progress};
 use crate::config::{Config, LlmConfig};
+use crate::generate::Report;
 use crate::generate::{self, NoteGroup};
 use crate::grade::Verdict;
 use crate::llm::{Llm, LlmError, OpenAiClient};
 use crate::model::ItemDraft;
 use crate::store::{DeckId, ItemId, Store};
 use crate::study::SessionId;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Who a background reply is for. Every reply carries the `Ask` it was
 /// requested with, and is delivered only if its asker is still on screen.
@@ -105,10 +107,10 @@ pub struct Request {
 }
 
 /// How many chunks of notes one model call is written from.
-const CHUNKS_PER_GROUP: usize = 3;
+const CHUNKS_PER_GROUP: usize = 2;
 /// How many questions one group of notes is asked for, at most, so a long
 /// run is spread over several calls rather than packed into one.
-const QUESTIONS_PER_GROUP: usize = 6;
+const QUESTIONS_PER_GROUP: usize = 4;
 
 /// Ask the model, in the background, for new questions for a deck. A deck
 /// with notes has them written from the least-used parts of those notes.
@@ -282,40 +284,42 @@ fn flat<T>(r: Result<T, LlmError>) -> Result<T, String> {
 
 pub struct Jobs {
     sink: Sink,
-    pending: usize,
+    pending: Arc<AtomicUsize>,
+}
+
+fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
 }
 
 impl Jobs {
     pub fn new(sink: impl Fn(JobResult) + Send + Sync + 'static) -> Self {
         Self {
             sink: Arc::new(sink),
-            pending: 0,
+            pending: Arc::default(),
         }
     }
 
     /// Jobs started whose reply has not been handled yet.
     pub fn pending(&self) -> usize {
-        self.pending
+        self.pending.load(Ordering::SeqCst)
     }
 
     /// Call once for every reply handled.
     pub fn handled(&mut self) {
-        self.pending = self.pending.saturating_sub(1);
+        if self.pending.load(Ordering::SeqCst) > 0 {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     fn spawn(&mut self, f: impl FnOnce() -> JobResult + Send + 'static) {
-        self.pending += 1;
+        self.pending.fetch_add(1, Ordering::SeqCst);
         let sink = self.sink.clone();
         std::thread::spawn(move || {
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
-                    let what = p
-                        .downcast_ref::<&str>()
-                        .map(|s| s.to_string())
-                        .or_else(|| p.downcast_ref::<String>().cloned())
-                        .unwrap_or_default();
-                    JobResult::Crashed(what)
-                });
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+                .unwrap_or_else(|p| JobResult::Crashed(panic_text(p)));
             sink(result);
         });
     }
@@ -333,6 +337,88 @@ impl Jobs {
             style,
         } = job;
         let gen_cfg = cfg.generation.with_style(&style);
+        // Questions are reported group by group when nobody is waiting on the
+        // whole run and nothing is being replaced, so they appear as they are written.
+        if ask.is_none() && replacing.is_empty() {
+            let sink = self.sink.clone();
+            let pending = self.pending.clone();
+            pending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut written = 0;
+                    let deck_name_for = deck_name.clone();
+                    let sink_for = sink.clone();
+                    let pending_for = pending.clone();
+                    let made = flat(generate::generate_from_notes_with(
+                        llm.as_ref(),
+                        &deck_name,
+                        &existing,
+                        &misses,
+                        count,
+                        &groups,
+                        &gen_cfg,
+                        &mut |report, notes| {
+                            written += report.accepted.len();
+                            if report.accepted.is_empty() {
+                                return;
+                            }
+                            // Each group is a reply of its own, so it counts as a job.
+                            pending_for.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            sink_for(JobResult::Generated {
+                                done: Generation {
+                                    deck,
+                                    deck_name: deck_name_for.clone(),
+                                    report: Ok(Report {
+                                        accepted: report.accepted.clone(),
+                                        ..Report::default()
+                                    }),
+                                    notes: notes.to_vec(),
+                                    replacing: Vec::new(),
+                                    progress: Some(Progress {
+                                        written,
+                                        wanted: count,
+                                        failed_groups: 0,
+                                        last: false,
+                                    }),
+                                },
+                                ask: None,
+                            });
+                        },
+                    ));
+                    let (report, written, failed_groups) = match made {
+                        Ok(g) => (
+                            Ok(Report {
+                                accepted: Vec::new(),
+                                rejected: g.report.rejected,
+                                malformed: g.report.malformed,
+                            }),
+                            g.report.accepted.len(),
+                            g.failed_groups,
+                        ),
+                        Err(e) => (Err(e), 0, 0),
+                    };
+                    JobResult::Generated {
+                        done: Generation {
+                            deck,
+                            deck_name,
+                            report,
+                            notes: Vec::new(),
+                            replacing: Vec::new(),
+                            progress: Some(Progress {
+                                written,
+                                wanted: count,
+                                failed_groups,
+                                last: true,
+                            }),
+                        },
+                        ask: None,
+                    }
+                }))
+                .unwrap_or_else(|p| JobResult::Crashed(panic_text(p)));
+                sink(outcome);
+            });
+            return;
+        }
         self.spawn(move || {
             let made = flat(generate::generate_from_notes(
                 llm.as_ref(),
@@ -354,6 +440,7 @@ impl Jobs {
                     report,
                     notes,
                     replacing,
+                    progress: None,
                 },
                 ask,
             }
