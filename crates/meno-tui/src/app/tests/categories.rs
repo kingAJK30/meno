@@ -143,7 +143,7 @@ fn tidy_is_refused_when_the_categories_are_already_few_enough() {
     t.open_deck();
     t.key('T');
     assert!(
-        t.status_text().contains("already within 10 to 15"),
+        t.status_text().contains("nothing to merge"),
         "{}",
         t.status_text()
     );
@@ -186,4 +186,29 @@ fn questions_are_filed_again_under_the_categories_the_model_picks() {
     let counts = t.app.store.category_counts(deck).unwrap();
     assert!(counts.contains(&("Energy".to_string(), 1)), "{counts:?}");
     assert!(counts.contains(&("Genetics".to_string(), 1)), "{counts:?}");
+}
+
+#[test]
+fn a_deck_with_no_categories_is_pointed_at_p_and_p_finds_them() {
+    let mut t = TestApp::new(
+        "# Deck: Bare\n\nQ: a?\nA: b\n",
+        quiet(),
+        vec![r#"["Energy","Genes","Cells"]"#],
+    );
+    let deck = t.app.store.decks().unwrap().remove(0).id;
+    t.app
+        .store
+        .add_note(deck, "n.md", "x", &["Mitochondria make ATP.".to_string()])
+        .unwrap();
+    t.open_deck();
+    t.key('T');
+    assert!(
+        t.status_text().contains("no categories yet"),
+        "{}",
+        t.status_text()
+    );
+    assert!(t.status_text().contains("Press P"), "{}", t.status_text());
+    t.key('P');
+    t.job();
+    assert_eq!(categories(&t), ["Cells", "Energy", "Genes"]);
 }

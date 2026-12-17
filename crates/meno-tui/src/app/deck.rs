@@ -602,10 +602,14 @@ impl App {
             Err(e) => return self.set_error(e.to_string()),
         };
         if names.len() <= meno_core::categories::MAX_CATEGORIES {
-            return self.set_status(format!(
-                "Only {} categories, which is already within 10 to 15. P finds more; r merges two",
-                names.len()
-            ));
+            let n = names.len();
+            return self.set_status(if n == 0 {
+                "This deck has no categories yet. Press P to find them in your notes".to_string()
+            } else if n < meno_core::categories::MIN_CATEGORIES {
+                format!("This deck has only {n} categories, so there is nothing to merge. Press P to find the rest in your notes")
+            } else {
+                format!("This deck has {n} categories, already within 10 to 15. r merges two")
+            });
         }
         self.jobs
             .consolidate(self.derived.llm.clone(), deck, name.to_string(), names);
