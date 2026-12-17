@@ -223,6 +223,21 @@ impl RunEnv for Desk<'_> {
         }
     }
 
+    fn mastery_change(
+        &self,
+        item: ItemId,
+        correct: bool,
+        signals: &crate::policy::Signals,
+    ) -> Vec<crate::mastery::MasteryChange> {
+        let Ok(Some(it)) = self.store.item(item) else {
+            return Vec::new();
+        };
+        let seen = self.store.memory_state(item).ok().flatten().is_some();
+        self.store
+            .mastery_change(it.deck_id, &it.draft, correct, seen, signals, Utc::now())
+            .unwrap_or_default()
+    }
+
     fn judge(&mut self, ask: Ask, item: &ItemDraft, answer: String) {
         self.jobs.judge(self.llm.clone(), ask, item.clone(), answer);
     }

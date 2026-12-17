@@ -72,6 +72,14 @@ pub fn faded(mastery: f64, last: DateTime<Utc>, now: DateTime<Utc>) -> f64 {
     mastery * 0.5f64.powf(days / HALF_LIFE_DAYS)
 }
 
+/// How one answer moved one concept: shown on the feedback screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MasteryChange {
+    pub name: String,
+    pub before: f64,
+    pub after: f64,
+}
+
 /// One concept's standing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConceptMastery {
@@ -95,6 +103,46 @@ fn from_ts(n: i64) -> DateTime<Utc> {
 }
 
 impl Store {
+    /// What one answer would do to each concept of `draft`: `(name, before, after)`.
+    /// Nothing is written; the answer is recorded later and moves the same way.
+    pub fn mastery_change(
+        &self,
+        deck: DeckId,
+        draft: &ItemDraft,
+        correct: bool,
+        seen_before: bool,
+        s: &Signals,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<MasteryChange>> {
+        let w = weight(draft, seen_before);
+        let mut out = Vec::new();
+        for name in concepts_of(draft) {
+            let (before, _) = self.concept_now(deck, &name, now)?;
+            out.push(MasteryChange {
+                after: updated(before, correct, w, s),
+                name,
+                before,
+            });
+        }
+        Ok(out)
+    }
+
+    /// A concept's mastery now (after fading) and how many answers back it.
+    fn concept_now(&self, deck: DeckId, name: &str, now: DateTime<Utc>) -> Result<(f64, i64)> {
+        let row: Option<(f64, i64, i64)> = self
+            .conn()
+            .query_row(
+                "SELECT mastery, evidence, updated_at FROM concept_state WHERE deck_id = ?1 AND name = ?2",
+                params![deck, name],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((m, n, at)) => (faded(m, from_ts(at), now), n),
+            None => (0.0, 0),
+        })
+    }
+
     /// Move the mastery of each concept of `draft` after an answer.
     pub fn apply_to_mastery(
         &self,
@@ -280,5 +328,26 @@ mod tests {
         assert!(m[1].mastery > m[0].mastery);
         assert_eq!(m[1].evidence, 3);
         assert!(overall(&m) > 0.0);
+    }
+
+    #[test]
+    fn a_preview_shows_the_move_and_writes_nothing() {
+        let mut s = Store::open_in_memory().unwrap();
+        let deck = s.import_deck(&Default::default()).unwrap();
+        let now = Utc::now();
+        let a = short("Why a?", &["concept:Alpha"]);
+        let sig = Signals::default();
+        let up = s.mastery_change(deck, &a, true, false, &sig, now).unwrap();
+        assert_eq!(up.len(), 1);
+        assert_eq!(up[0].before, 0.0);
+        assert!(up[0].after > 0.0);
+        assert!(
+            s.mastery(deck, now).unwrap().is_empty(),
+            "nothing was recorded"
+        );
+        s.apply_to_mastery(deck, &a, true, false, &sig, now)
+            .unwrap();
+        let down = s.mastery_change(deck, &a, false, false, &sig, now).unwrap();
+        assert!(down[0].after < down[0].before);
     }
 }

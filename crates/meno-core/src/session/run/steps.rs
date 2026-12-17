@@ -61,6 +61,7 @@ impl Run {
             followups: Vec::new(),
             second_look,
             why_for: None,
+            mastery: Vec::new(),
         });
         match mark {
             Mark::Judging => {
@@ -69,7 +70,10 @@ impl Run {
                 // waiting for the judge first doubles the wait.
                 self.explain_while_judging(env);
             }
-            Mark::Decided(_) => self.maybe_explain(env),
+            Mark::Decided(right) => {
+                self.refresh_mastery(right, env);
+                self.maybe_explain(env)
+            }
             Mark::Undecided => {}
         }
     }
@@ -104,7 +108,21 @@ impl Run {
             return;
         };
         fb.mark = Mark::Decided(right);
+        self.refresh_mastery(right, env);
         self.maybe_explain(env);
+    }
+
+    /// Work out how the marked answer moves the concepts, for the feedback screen.
+    fn refresh_mastery(&mut self, right: bool, env: &mut dyn RunEnv) {
+        let signals = self.signals(right);
+        let Phase::Active(Active {
+            item,
+            step: Step::Feedback(fb),
+        }) = &mut self.phase
+        else {
+            return;
+        };
+        fb.mastery = env.mastery_change(item.id, right, &signals);
     }
 
     /// Ask the model for the explanation of the shown answer as `right` or wrong,

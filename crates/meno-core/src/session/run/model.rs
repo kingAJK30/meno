@@ -79,6 +79,8 @@ pub struct Feedback {
     /// why the answer is right, `false` what was wrong. A reply for the other
     /// verdict, or an explanation for a mark that has since changed, is not used.
     pub why_for: Option<bool>,
+    /// How this answer moves the mastery of the question's concepts, once marked.
+    pub mastery: Vec<crate::mastery::MasteryChange>,
 }
 
 /// A question about an explanation, and the model's reply once it is in.

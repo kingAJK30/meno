@@ -482,3 +482,22 @@ fn explainers_are_told_to_be_neutral_and_not_to_invent_mistakes() {
     }
     assert!(seen[0][0].content.contains("do not invent a mistake"));
 }
+
+#[test]
+fn true_false_questions_are_turned_away_before_the_verifier() {
+    let tf = r#"[{"type":"short","question":"Is water wet?","answers":["True"]},
+        {"type":"choice","question":"Light is faster than sound?","options":[{"text":"True","correct":true},{"text":"False","correct":false}]},
+        {"type":"cloze","text":"Light is faster than sound: {{yes}}."}]"#;
+    let llm = FakeLlm::ok([tf]);
+    let req = GenRequest {
+        deck_name: "D",
+        existing: &[],
+        misses: &[],
+        count: 3,
+        notes: &[],
+    };
+    let r = generate(&llm, &req, &cfg()).unwrap();
+    assert!(r.accepted.is_empty());
+    assert_eq!(r.rejected.len(), 3);
+    assert!(r.rejected.iter().all(|x| x.reason.contains("guessing")));
+}

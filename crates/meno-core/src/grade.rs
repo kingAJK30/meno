@@ -257,6 +257,10 @@ impl Given {
 /// rather than panicking a study session, but fails loudly in development.
 pub fn grade_given(item: &crate::model::ItemDraft, given: &Given) -> Verdict {
     use crate::model::Kind;
+    if given.is_blank() {
+        // Giving up is a miss for every kind, including multiple choice.
+        return Verdict::Incorrect;
+    }
     match (&item.kind, given) {
         (Kind::Short { answers }, Given::Text(t)) => grade_short(t, answers),
         (Kind::Cloze, Given::Blanks(b)) => grade_cloze(b, &item.cloze_blanks()),
@@ -407,6 +411,24 @@ mod describe_tests {
         assert_eq!(
             Given::Blanks(vec!["a".into(), "b".into()]).describe(&cloze),
             "a; b"
+        );
+    }
+}
+
+#[cfg(test)]
+mod give_up_tests {
+    use super::*;
+    use crate::format::parse_deck;
+
+    #[test]
+    fn giving_up_on_multiple_choice_is_a_miss_not_a_crash() {
+        let d = parse_deck("Q: pick\n- [ ] a\n- [x] b\n")
+            .unwrap()
+            .items
+            .remove(0);
+        assert_eq!(
+            grade_given(&d, &Given::Text(String::new())),
+            Verdict::Incorrect
         );
     }
 }

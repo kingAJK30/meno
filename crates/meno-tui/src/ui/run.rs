@@ -65,6 +65,11 @@ fn draw_waiting(f: &mut Frame, area: Rect, spin: &str) {
     );
 }
 
+/// A 0 to 1 mastery as a whole percent.
+fn pct(m: f64) -> u32 {
+    (m * 100.0).round() as u32
+}
+
 fn draw_feedback(f: &mut Frame, area: Rect, d: &ItemDraft, fb: &Feedback, spin: &str) {
     let (head, style) = match fb.mark {
         Mark::Judging => (format!("{spin} Checking with the model…"), accent()),
@@ -93,6 +98,23 @@ fn draw_feedback(f: &mut Frame, area: Rect, d: &ItemDraft, fb: &Feedback, spin: 
             Span::styled(expected_text(d), Style::new().fg(Color::Green)),
         ]),
     ];
+    if !fb.mastery.is_empty() && fb.verdict().is_some() {
+        let mut spans = vec![Span::styled("Mastery:      ", dim())];
+        for (i, c) in fb.mastery.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled("  ·  ", dim()));
+            }
+            let (b, a) = (pct(c.before), pct(c.after));
+            let colour = match a.cmp(&b) {
+                std::cmp::Ordering::Greater => Color::Green,
+                std::cmp::Ordering::Less => Color::Red,
+                std::cmp::Ordering::Equal => Color::Reset,
+            };
+            spans.push(Span::raw(format!("{} {b}% → ", c.name)));
+            spans.push(Span::styled(format!("{a}%"), Style::new().fg(colour)));
+        }
+        lines.push(Line::from(spans));
+    }
     match &fb.explanation {
         Explanation::Ready(why) => {
             lines.push(Line::from(""));

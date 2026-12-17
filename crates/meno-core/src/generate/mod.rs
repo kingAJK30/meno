@@ -154,6 +154,7 @@ const SCHEMA: &str = r#"Reply with ONLY a JSON array. Each element is one of:
 {"type":"cloze","text":"Mount {{Everest}} is the highest mountain above sea level."}
 {"type":"choice","question":"...","options":[{"text":"...","correct":true},{"text":"...","correct":false},{"text":"...","correct":false}]}
 Exactly one option is correct in a choice question.
+Never write a true/false or yes/no question, and never make "true" or "false" an answer or an option: ask for the fact itself.
 In a cloze, put the real missing term inside the double braces (as {{Everest}} above), never a placeholder such as "answer" or "blank".
 A cloze is one sentence (two at most), taken or adapted from the notes, never a whole paragraph.
 Write mathematics as TeX between dollar signs, for example $x^2 + 1$ or $\frac{a}{b}$; always use dollar signs for formulas, exponents and subscripts ($10^{-3}$, $H_2O$), and plain words for everything else. The only formatting allowed is **bold** for a key term, *italic* and `code`; no headings, tables or links.
@@ -378,6 +379,26 @@ fn verify(
     })
 }
 
+/// A question the learner could pass by guessing between two words: a short
+/// answer or blank that is only true/false or yes/no, or a choice whose options
+/// are all such words.
+fn is_true_false(item: &ItemDraft) -> bool {
+    let word = |s: &str| {
+        matches!(
+            s.trim().trim_end_matches('.').to_lowercase().as_str(),
+            "true" | "false" | "yes" | "no" | "t" | "f"
+        )
+    };
+    match &item.kind {
+        Kind::Short { answers } => answers.iter().all(|a| word(a)),
+        Kind::Cloze => {
+            let blanks = item.cloze_blanks();
+            !blanks.is_empty() && blanks.iter().all(|b| word(b))
+        }
+        Kind::Choice { options } => options.iter().all(|o| word(&o.text)),
+    }
+}
+
 /// Generate, dedupe and verify new items. Returns at most `req.count` accepted.
 ///
 /// Errors only when the model server cannot be reached; individual bad
@@ -406,6 +427,15 @@ pub fn generate(
         .extend(unwanted.into_iter().map(|item| Rejected {
             item,
             reason: "not one of the question types asked for".into(),
+        }));
+
+    let (candidates, guessable): (Vec<_>, Vec<_>) =
+        candidates.into_iter().partition(|c| !is_true_false(c));
+    report
+        .rejected
+        .extend(guessable.into_iter().map(|item| Rejected {
+            item,
+            reason: "a true/false question can be passed by guessing".into(),
         }));
 
     let mut known = Known::new(req.existing);
