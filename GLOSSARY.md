@@ -15,6 +15,8 @@
 - **Deck file**: the older Markdown-like text format (and CSV/TSV) for a deck. Still imported; never written. Questions only. See **Deck archive**.
 - **Fact**: what a question tests, named by the first question written about it. A **variant** is a later question about the same fact in other words. Variants are how a learner is asked again without being able to answer by recognising the prompt. See ADR 0014.
 - **Rote** / **conceptual**: whether a question may be asked word for word again (a term, a date) or must be reworded each time (why, how). Written by the model as a tag, editable in the question editor.
+- **Category**: one of the four to eight broad topics a deck's questions are filed under, the learner's to add, rename, merge and delete. It is a concept (below) from a closed list. See ADR 0016.
+- **Rule**: a standing instruction for a deck's new questions that came from critiquing one ("no date questions").
 - **Concept**: a topic of the notes, kept as a `concept:Name` tag on its questions. **Mastery** is how well the learner has shown they know a concept, 0 to 1; the main measure of progress. See ADR 0015.
 - **Signals**: how an answer went beyond right or wrong (time, whether the explanation was read, a follow-up, giving up), recorded with the review and read by the selector.
 - **Unclear**: the learner's mark on a confusing question; it is reworded and not counted against them.

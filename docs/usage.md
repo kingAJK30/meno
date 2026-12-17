@@ -58,10 +58,13 @@ Shows the questions that are due, then new ones (default 10 per deck per session
 | Where | Keys |
 |---|---|
 | Library | `Enter` study (Endless) · `o` open the deck · `N` new deck (from notes, or from a deck file) · `F` flashcards for every deck · `S` stats · `s` settings · `D` delete deck · `?` help · `q` quit |
-| Deck | `n` study · `m` question style (how hard, which kinds) · `a` add notes · `Enter` edit the selected question · `+` add a question (in the editor `Ctrl-S` saves, `Esc` cancels; same format as a deck file) · `d` delete a question · `f` flashcards · `g` write questions (add more, or replace them all) · `t` new questions on or off for this deck · `e` export (a backup, a copy to share, or for Anki) · `Tab` switch between questions and notes · in the notes half `d` delete note · `D` delete deck · `?` help · `Esc` back |
+| Deck | `n` study · `m` question style (how hard, which kinds, and the rules from critiques; `x` removes a rule) · `a` add notes · `f` flashcards · `g` write questions (add more, or replace them all) · `t` new questions on or off for this deck · `e` export (a backup, a copy to share, or for Anki; a folder browser opens first) · `Tab` switch between the left half and the notes · `D` delete deck · `?` help · `Esc` back |
+| Deck, categories | `c` new category · `r` or `Enter` rename (a name that exists merges the two) · `d` delete (and say where its questions go) · `T` let the model group many narrow topics into a few broad ones · `l` the list of every question |
+| Deck, questions | `Enter` edit the selected question · `+` add a question (in the editor `Ctrl-S` saves, `Esc` cancels; same format as a deck file) · `d` delete a question · `Esc` back to the categories |
+| Deck, notes | `d` delete the note (its questions are kept) |
 | Flashcards | `Space` reveal · `1` Again · `2` Hard · `3` Good · `4` Easy · `e` edit · `d` delete (press twice) · `?` help |
-| Endless | `Enter` submit · `Ctrl-G` I don't know · then `Enter` next · `y`/`n` overrule the mark · `e` edit the question (`Ctrl-S` saves) · `d` delete it (press twice) · `u` the question is unclear · `f` ask about the explanation · `?` help · `Esc` end and see your score |
-| File picker | `↑↓` move · `Enter` open or choose · `Ctrl-D` add the whole folder (notes only) · `←` or `Backspace` parent folder · type to filter · `Tab` show all files · `Ctrl-H` hidden files · `~` home · `Esc` cancel |
+| Endless | `Enter` submit · `Ctrl-G` I don't know · then `Enter` next · `y`/`n` overrule the mark · `e` edit the question (`Ctrl-S` saves) · `d` delete it (press twice) · `u` the question is unclear · `c` critique it (it is removed, and your note becomes a rule for the deck) · `f` ask about the explanation · `?` help · `Esc` end and see your score |
+| File picker | `↑↓` move · `Enter` open or choose · `Space` tick a note, to add several at once (notes only; `Enter` then adds them all) · `Ctrl-D` add the whole folder (notes), or save the export in this folder (export) · `←` or `Backspace` parent folder · type to filter · `Tab` show all files · `Ctrl-H` hidden files · `~` home · `Esc` cancel |
 | Settings | `↑↓` select (sections are grouped) · `Enter` change a setting (it takes effect and is saved at once) · OCR languages: `↑↓` move · `Space` tick · `Enter` done · `t` test connection · `Esc` back |
 
 In endless mode, keys do nothing during the pause after a correct answer, and `Enter` on an empty answer is ignored, so a habitual second `Enter` can never answer the next question with nothing.
@@ -107,6 +110,9 @@ meno export DECK [-o FILE] [--no-progress | --anki]
                               or an Anki text file
 meno list                     list decks
 meno paths                    print the config and database locations
+meno uninstall [--purge] [-y] remove Meno: it lists what goes and asks first; your decks and
+                              settings stay unless --purge (a brew, scoop or nix install is
+                              pointed at its own uninstall command instead)
 ```
 
 `--config` and `--db` work with every command, which makes it easy to keep separate collections. By default your data lives in `~/.local/share/meno/meno.db` and your settings in `~/.config/meno/config.toml`; `meno paths` prints the real locations.

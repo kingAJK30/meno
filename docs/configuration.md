@@ -82,6 +82,7 @@ Everything else is a tuning knob and lives in the config file only (see the refe
 | `study.generate_in_endless` | `true` | Write new questions during an endless session; `false` studies only the deck as it is |
 | `study.second_look` | `true` | Also ask the model about a typed answer that looks plainly wrong, in case it only differs in wording (one extra model call per wrong answer) |
 | `study.explain_correct` | `true` | Also write why a right answer is right, not only what was wrong (one extra model call per answer) |
+| `study.export_dir` | empty | The folder the export browser opens in; empty means your Downloads folder (or home) |
 
 ## Nix modules
 

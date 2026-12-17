@@ -51,7 +51,7 @@ Options (pass them after `sh -s --` when piping):
   --help             this text
 
 It checks the download against the release's SHA-256 checksums. It asks before
-installing anything else, and uses sudo only for what you accept. To remove Meno, delete the program it installed; "meno paths"
+installing anything else, and uses sudo only for what you accept. To remove Meno, run "meno uninstall"; "meno paths"
 shows where your decks and settings are kept.
 HELP
 }
