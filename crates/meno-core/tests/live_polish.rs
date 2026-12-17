@@ -404,3 +404,44 @@ fn categories_cover_a_long_document_from_end_to_end() {
     println!("first batch reaches {} of 9 periods", periods_hit.len());
     assert!(periods_hit.len() >= 6);
 }
+
+/// Filing questions under categories again: how many land where a person would put them.
+#[test]
+#[ignore]
+fn refiling_puts_questions_under_the_right_category() {
+    use meno_core::categories::refile;
+    let cats: Vec<String> = [
+        "Voltage and current",
+        "Resistance and Ohm's law",
+        "Power and energy",
+        "Series and parallel circuits",
+        "Safety",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let qs: [(&str, usize); 10] = [
+        ("What unit is voltage measured in?", 0),
+        ("What is the rate of flow of charge called?", 0),
+        ("Which law states V = IR?", 1),
+        ("What happens to a metal's resistance as it heats up?", 1),
+        ("What is the formula for electrical power?", 2),
+        ("How much current does a 60 W bulb draw on 240 V?", 2),
+        (
+            "What is the total resistance of two resistors in series?",
+            3,
+        ),
+        ("Why are household sockets wired in parallel?", 3),
+        ("What does a fuse do when the current is too high?", 4),
+        ("What does earthing do?", 4),
+    ];
+    let prompts: Vec<String> = qs.iter().map(|(q, _)| q.to_string()).collect();
+    let got = refile(&client(120), &cats, &prompts).unwrap();
+    let right = got
+        .iter()
+        .zip(qs)
+        .filter(|(g, (_, want))| **g == Some(*want))
+        .count();
+    println!("refiled: {got:?}; {right} of {} where expected", qs.len());
+    assert!(right >= 8);
+}

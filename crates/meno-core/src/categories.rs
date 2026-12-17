@@ -231,6 +231,43 @@ impl Store {
         Ok(())
     }
 
+    /// Put a question under one category, replacing the categories it was under.
+    pub fn set_item_category(&self, item: crate::store::ItemId, name: &str) -> Result<()> {
+        let Some(it) = self.item(item)? else {
+            return Ok(());
+        };
+        let mut tags: Vec<String> = it
+            .draft
+            .tags
+            .into_iter()
+            .filter(|t| !t.starts_with(TAG))
+            .collect();
+        tags.insert(0, format!("{TAG}{name}"));
+        self.conn().execute(
+            "UPDATE items SET tags = ?1 WHERE id = ?2",
+            params![serde_json::to_string(&tags)?, item],
+        )?;
+        Ok(())
+    }
+
+    /// Forget mastery kept under names that are not categories of the deck.
+    pub fn drop_unlisted_mastery(&self, deck: DeckId) -> Result<()> {
+        let list = self.categories(deck)?;
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT name FROM concept_state WHERE deck_id = ?1")?;
+        let names: Vec<String> = stmt
+            .query_map([deck], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        for n in names.into_iter().filter(|n| !list.contains(n)) {
+            self.conn().execute(
+                "DELETE FROM concept_state WHERE deck_id = ?1 AND name = ?2",
+                params![deck, n],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Apply a merge plan (`(old name, new name)` pairs), such as the model's
     /// proposal for tidying a deck with many narrow topics.
     pub fn apply_merge(&mut self, deck: DeckId, plan: &[(String, String)]) -> Result<()> {
@@ -409,7 +446,71 @@ pub fn consolidate(
         Message::user(format!("Deck: {deck_name}\n\nTopics:\n- {}", names.join("\n- "))),
     ];
     let reply = llm.complete(&msgs)?;
-    Ok(parse_plan(&reply, names))
+    let plan = parse_plan(&reply, names);
+    // A grouping that squashes the deck into a handful of categories (or one) is
+    // worse than none: only a plan inside the asked-for range is offered.
+    let mut groups: Vec<&String> = plan.iter().map(|(_, n)| n).collect();
+    groups.sort();
+    groups.dedup();
+    let needs = MIN_CATEGORIES.min(names.len().saturating_sub(1));
+    Ok(if groups.len() < needs || groups.len() > MAX_CATEGORIES {
+        Vec::new()
+    } else {
+        plan
+    })
+}
+
+/// Ask the model which category each question belongs under. Questions go to
+/// the model in small batches; the answer is one category number each, and a
+/// question it cannot place (or a number out of range) comes back as `None`.
+pub fn refile(
+    llm: &dyn Llm,
+    categories: &[String],
+    prompts: &[String],
+) -> std::result::Result<Vec<Option<usize>>, LlmError> {
+    let list: String = categories
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{}. {c}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut out = Vec::with_capacity(prompts.len());
+    for batch in prompts.chunks(8) {
+        let qs: String = batch
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                format!(
+                    "{}. {}",
+                    i + 1,
+                    q.chars().take(220).collect::<String>().replace('\n', " ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let msgs = [
+            Message::system(
+                "You file study questions under categories. Reply with ONLY a JSON array of category numbers, one per question, in order. Pick the single category each question is most about.",
+            ),
+            Message::user(format!("Categories:\n{list}\n\nQuestions:\n{qs}")),
+        ];
+        let reply = llm.complete(&msgs)?;
+        let nums: Vec<Option<usize>> = json_slice(&reply, '[', ']')
+            .and_then(|j| serde_json::from_str::<Vec<serde_json::Value>>(j).ok())
+            .unwrap_or_default()
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .map(|n| n as usize)
+                    .filter(|n| (1..=categories.len()).contains(n))
+                    .map(|n| n - 1)
+            })
+            .collect();
+        for i in 0..batch.len() {
+            out.push(nums.get(i).copied().flatten());
+        }
+    }
+    Ok(out)
 }
 
 fn json_slice(reply: &str, open: char, close: char) -> Option<&str> {

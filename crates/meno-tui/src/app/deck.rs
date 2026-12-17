@@ -83,6 +83,7 @@ enum Act {
     AddCategory,
     Tidy,
     Propose,
+    Refile,
     ShowQuestions,
 }
 
@@ -108,6 +109,12 @@ const CATEGORIES: &[Binding<Act>] = &[
         "",
         "merge into broad categories",
         Act::Tidy
+    ),
+    bind!(
+        [KeyCode::Char('R')],
+        "",
+        "file the questions under the categories again",
+        Act::Refile
     ),
     bind!(
         [KeyCode::Char('P')],
@@ -427,6 +434,7 @@ impl App {
             }
             Act::Tidy => self.tidy_categories(deck_id, &name),
             Act::Propose => self.propose_categories(deck_id, &name),
+            Act::Refile => self.refile_questions(deck_id),
             Act::Down | Act::Up => {}
         }
     }
@@ -593,8 +601,11 @@ impl App {
             Ok(n) => n,
             Err(e) => return self.set_error(e.to_string()),
         };
-        if names.len() < 2 {
-            return self.set_status("There are too few categories to merge");
+        if names.len() <= meno_core::categories::MAX_CATEGORIES {
+            return self.set_status(format!(
+                "Only {} categories, which is already within 10 to 15. P finds more; r merges two",
+                names.len()
+            ));
         }
         self.jobs
             .consolidate(self.derived.llm.clone(), deck, name.to_string(), names);
@@ -720,5 +731,51 @@ impl App {
         } else {
             format!("Added {added} categories: {}", names.join(", "))
         });
+    }
+}
+
+impl App {
+    /// `R`: have the model file every question under the deck's categories again.
+    fn refile_questions(&mut self, deck: DeckId) {
+        let categories = self.store.categories(deck).unwrap_or_default();
+        if categories.len() < 2 {
+            return self.set_error("A deck needs at least two categories to file questions under");
+        }
+        let questions: Vec<_> = match self.store.items(deck) {
+            Ok(items) => items
+                .into_iter()
+                .map(|i| (i.id, i.draft.display_prompt()))
+                .collect(),
+            Err(e) => return self.set_error(e.to_string()),
+        };
+        if questions.is_empty() {
+            return self.set_status("There are no questions to file");
+        }
+        let n = questions.len();
+        self.jobs
+            .refile(self.derived.llm.clone(), deck, categories, questions);
+        self.set_status(format!("Filing {n} questions under the categories…"));
+    }
+
+    pub(super) fn on_refiled(
+        &mut self,
+        deck: DeckId,
+        filed: Result<Vec<(meno_core::store::ItemId, String)>, String>,
+    ) {
+        let filed = match filed {
+            Ok(f) => f,
+            Err(e) => return self.set_error(e),
+        };
+        for (item, name) in &filed {
+            if let Err(e) = self.store.set_item_category(*item, name) {
+                return self.set_error(e.to_string());
+            }
+        }
+        let _ = self.store.drop_unlisted_mastery(deck);
+        self.refresh_current();
+        self.set_status(format!(
+            "Filed {} questions under the categories",
+            filed.len()
+        ));
     }
 }

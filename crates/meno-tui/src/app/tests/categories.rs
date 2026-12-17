@@ -90,19 +90,27 @@ fn deleting_to_a_category_that_does_not_exist_says_so_and_changes_nothing() {
 
 #[test]
 fn the_model_can_propose_merging_narrow_topics_and_nothing_changes_until_yes() {
-    let plan = r#"{"Biology basics": ["Cells", "Genes"]}"#;
-    let mut t = TestApp::new(DECK, quiet(), vec![plan]);
+    let members: Vec<String> = (0..20).map(|i| format!("Topic {i}")).collect();
+    let plan: String = format!(
+        "{{{}}}",
+        (0..10)
+            .map(|g| format!("\"Group {g}\": {}", quoted(&members[g * 2..g * 2 + 2])))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let plan: &'static str = Box::leak(plan.into_boxed_str());
+    let mut t = TestApp::new(&wide(20), quiet(), vec![plan]);
     t.open_deck();
     t.key('T');
     t.job();
     assert!(
-        t.text().contains("Merge 2 topics into 1 categories"),
+        t.text().contains("Merge 20 topics into 10 categories"),
         "{}",
         t.text()
     );
-    assert_eq!(categories(&t), ["Cells", "Genes"], "not yet");
+    assert_eq!(categories(&t).len(), 20, "not yet");
     t.key('y');
-    assert_eq!(categories(&t), ["Biology basics"]);
+    assert_eq!(categories(&t).len(), 10);
 }
 
 #[test]
@@ -114,4 +122,68 @@ fn a_deck_with_many_narrow_topics_suggests_merging_them() {
     let mut t = TestApp::new(&src, quiet(), vec![]);
     t.open_deck();
     assert!(t.status_text().contains("Press T"), "{}", t.status_text());
+}
+
+fn quoted(names: &[String]) -> String {
+    let q: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    format!("[{}]", q.join(","))
+}
+
+fn wide(n: usize) -> String {
+    let mut src = String::from("# Deck: Wide\n");
+    for i in 0..n {
+        src.push_str(&format!("\nQ: q{i}?\nA: a\nTags: concept:Topic {i}\n"));
+    }
+    src
+}
+
+#[test]
+fn tidy_is_refused_when_the_categories_are_already_few_enough() {
+    let mut t = TestApp::new(DECK, quiet(), vec![]);
+    t.open_deck();
+    t.key('T');
+    assert!(
+        t.status_text().contains("already within 10 to 15"),
+        "{}",
+        t.status_text()
+    );
+    assert!(t.app.modal.is_none());
+}
+
+#[test]
+fn a_grouping_that_squashes_everything_into_one_category_is_never_offered() {
+    let all: Vec<String> = (0..20).map(|i| format!("Topic {i}")).collect();
+    let one = format!(r#"{{"History": {}}}"#, quoted(&all));
+    let one: &'static str = Box::leak(one.into_boxed_str());
+    let mut t = TestApp::new(&wide(20), quiet(), vec![one]);
+    t.open_deck();
+    t.key('T');
+    t.job();
+    assert!(t.app.modal.is_none(), "no confirmation for a bad plan");
+    assert!(
+        t.status_text().contains("didn't suggest"),
+        "{}",
+        t.status_text()
+    );
+    assert_eq!(categories(&t).len(), 20, "nothing changed");
+}
+
+#[test]
+fn questions_are_filed_again_under_the_categories_the_model_picks() {
+    let mut t = TestApp::new(
+        "# Deck: Bio\n\nQ: What makes ATP?\nA: m\nTags: concept:History\n\nQ: What holds DNA?\nA: n\nTags: concept:History\n",
+        quiet(),
+        vec!["[2, 3]"],
+    );
+    let deck = t.app.store.decks().unwrap().remove(0).id;
+    t.app
+        .store
+        .add_categories(deck, &["Energy".into(), "Genetics".into()])
+        .unwrap();
+    t.open_deck();
+    t.key('R');
+    t.job();
+    let counts = t.app.store.category_counts(deck).unwrap();
+    assert!(counts.contains(&("Energy".to_string(), 1)), "{counts:?}");
+    assert!(counts.contains(&("Genetics".to_string(), 1)), "{counts:?}");
 }

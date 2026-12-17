@@ -64,6 +64,11 @@ pub enum JobResult {
         first_batch: Option<usize>,
     },
     Connection(Result<Vec<String>, String>),
+    /// The model filed a deck's questions under its categories: `(item, category)`.
+    Refiled {
+        deck: DeckId,
+        filed: Result<Vec<(ItemId, String)>, String>,
+    },
     /// Categories the model found for the parts of a deck's notes that fit none.
     Proposed {
         deck: DeckId,
@@ -561,6 +566,34 @@ impl Jobs {
             deck,
             batch: crate::ingest::extract_all(&sources, &kit.readers()),
             first_batch,
+        });
+    }
+
+    /// Ask the model to file questions `(id, text)` under the deck's categories.
+    pub fn refile(
+        &mut self,
+        llm: Arc<dyn Llm>,
+        deck: DeckId,
+        categories: Vec<String>,
+        questions: Vec<(ItemId, String)>,
+    ) {
+        self.spawn(move || {
+            let prompts: Vec<String> = questions.iter().map(|(_, q)| q.clone()).collect();
+            JobResult::Refiled {
+                deck,
+                filed: flat(crate::categories::refile(
+                    llm.as_ref(),
+                    &categories,
+                    &prompts,
+                ))
+                .map(|picks| {
+                    questions
+                        .iter()
+                        .zip(picks)
+                        .filter_map(|((id, _), p)| p.map(|i| (*id, categories[i].clone())))
+                        .collect()
+                }),
+            }
         });
     }
 

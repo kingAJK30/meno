@@ -546,7 +546,7 @@ impl Inner {
                 }
                 JobResult::Connection(result) => self.on_connection(result),
                 // Merging categories is done from the terminal app.
-                JobResult::Consolidated { .. } | JobResult::Proposed { .. } => {}
+                JobResult::Consolidated { .. } | JobResult::Proposed { .. } | JobResult::Refiled { .. } => {}
             }
         }
     }
